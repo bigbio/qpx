@@ -119,6 +119,8 @@ class FragPipePsmAdapter(BaseConverter):
 
     def _load_psm_tsv(self, path: str) -> None:
         """Load FragPipe psm.tsv into DuckDB."""
+        # PSMs are loaded, and written, in the order of the file's lines.
+        self._conn.execute("SET preserve_insertion_order=true")
         self._conn.execute(
             sql_build(
                 """CREATE TABLE fragpipe_psms AS

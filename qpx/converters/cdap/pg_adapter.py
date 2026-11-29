@@ -84,6 +84,11 @@ class CdapPgAdapter(CdapBaseAdapter):
         first. This mirrors the pg-identity fix (bigbio/qpx#240) that keys
         ``pg_id`` on ``pg_accessions``; ``anchor_protein`` stays a descriptive
         leader selected deterministically.
+
+        An aggregate takes its rows in no fixed order: each group lists its
+        features in ``feature_id`` order, which the summed intensities and the
+        order of labels, accessions and scores follow, and the groups come out
+        in the order of their keys.
         """
         return (
             "WITH keyed AS (\n"
@@ -106,11 +111,12 @@ class CdapPgAdapter(CdapBaseAdapter):
             "    count(DISTINCT sequence) AS unique_sequence_count,\n"
             "    count(DISTINCT peptidoform) AS unique_peptidoform_count,\n"
             "    list(sequence) AS sequences,\n"
-            "    list(intensities) AS intensities_per_feature,\n"
-            "    list(pg_accessions) AS pg_accessions_per_feature,\n"
-            "    list(additional_scores) AS additional_scores_per_feature\n"
+            "    list(intensities ORDER BY feature_id) AS intensities_per_feature,\n"
+            "    list(pg_accessions ORDER BY feature_id) AS pg_accessions_per_feature,\n"
+            "    list(additional_scores ORDER BY feature_id) AS additional_scores_per_feature\n"
             "FROM keyed JOIN run_units USING (run_file_name)\n"
-            "GROUP BY pg_membership_key, unit_runs"
+            "GROUP BY pg_membership_key, unit_runs\n"
+            "ORDER BY pg_membership_key, unit_runs"
         )
 
     # ------------------------------------------------------------------

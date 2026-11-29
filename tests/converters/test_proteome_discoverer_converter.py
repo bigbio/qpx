@@ -196,6 +196,33 @@ def test_tied_hits_on_one_spectrum_keep_the_smallest_mass_error(tmp_path):
     assert psms[0]["observed_mz"] == pytest.approx(800.5)
 
 
+def test_reporter_values_are_added_in_value_order(tmp_path):
+    """A window gives the rows of a partition in no fixed order: added in value order, a sum keeps its last bit.
+
+    In scan order these values add up to 6817336.5 in float32, in value order to 6817336.0.
+    """
+    rows = [
+        _psm_row(**{"First Scan": str(100 + index), "Abundance 126": value})
+        for index, value in enumerate(["6805130.65", "8489.2", "3716.4"])
+    ]
+    feature = pq.read_table(_convert(tmp_path, rows) / "pd.feature.parquet").to_pylist()[0]
+    assert feature["intensities"][0] == {"label": "TMT126", "intensity": 6817336.0}
+
+
+def test_psms_and_features_follow_the_export_order(tmp_path):
+    """A window returns rows in no fixed order: PSMs are written in export order, features at the row of their PSM."""
+    sequences = ["ALPHAK", "BETAK", "GAMMAK", "DELTAK", "EPSILONK", "ZETAK", "ETAK", "THETAK"]
+    # Scans fall along the export, so a feature keeps the last PSM of its peptide.
+    rows = [
+        _psm_row(**{"First Scan": str(500 - row), "Annotated Sequence": sequence, "Modifications": ""})
+        for row, sequence in enumerate(sequences * 4)
+    ]
+    out = _convert(tmp_path, rows)
+
+    assert [psm["scan"] for psm in pq.read_table(out / "pd.psm.parquet").to_pylist()] == [[500 - row] for row in range(32)]
+    assert [feature["sequence"] for feature in pq.read_table(out / "pd.feature.parquet").to_pylist()] == sequences
+
+
 def test_pepmap_lists_the_proteins_of_every_converted_precursor(tmp_path):
     rows = [
         _psm_row(**{"Protein Accessions": "P99999"}),

@@ -15,12 +15,17 @@ _REPORTER_COLUMN = re.compile(r"^Abundance:? (\d{3}[NCD]?)$")
 _ABUNDANCE_COLUMN = re.compile(r"^Abundance:? ")
 # The candidates of one spectrum carry its reporter values, so a spectrum counts once,
 # for the precursor of its first candidate. A label-free abundance is the precursor's, so
-# there the precursors of a chimeric spectrum, at different m/z, count apart.
-_FEATURE_SQL = """SELECT * EXCLUDE (_best) FROM (
-    SELECT *, $aggregates, row_number() OVER (g ORDER BY _qvalue NULLS LAST, _scan) AS _best
+# there the precursors of a chimeric spectrum, at different m/z, count apart. A window holds
+# the rows it orders, so the windows take the columns they need and the PSMs they keep are
+# joined back; as a window returns its rows in no fixed order, features are written at the
+# export row of their PSM.
+_FEATURE_SQL = """SELECT * FROM pd_psms JOIN (
+    SELECT _row, $aggregates
     FROM (SELECT * FROM pd_psms WHERE $used QUALIFY row_number() OVER (PARTITION BY $spectrum ORDER BY $candidate) = 1)
     WINDOW g AS (PARTITION BY _run, _sequence, _modifications, _charge)
-) WHERE _best = 1"""
+    QUALIFY row_number() OVER (g ORDER BY _qvalue NULLS LAST, _scan, _row) = 1
+) USING (_row)
+ORDER BY _row"""
 
 
 def _feature_scores(scores: list[dict] | None) -> tuple[list[dict] | None, float | None]:
@@ -82,8 +87,9 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
         abundances are summed and the MS1 abundance is the largest.
         Rejected PSMs and those PD excluded from its quantification are left out.
         """
+        # Added in value order: a window adds the rows of a partition in no fixed order, which can change the last bit of a sum.
         sums = [
-            f'SUM(TRY_CAST("{column}" AS DOUBLE)) OVER g AS "_channel_{position}"'
+            f'list_sum(list_sort(list(TRY_CAST("{column}" AS DOUBLE)) OVER g)) AS "_channel_{position}"'
             for position, column in enumerate(self._channels)
         ]
         ms1_sql = f'MAX(TRY_CAST("{ms1}" AS DOUBLE)) OVER g' if ms1 else "CAST(NULL AS DOUBLE)"

@@ -197,6 +197,8 @@ class FragPipeFeatureAdapter(BaseConverter):
 
     def _load_feature_file(self, path: str) -> None:
         """Load combined_ion.tsv into DuckDB."""
+        # Ions are loaded, and written, in the order of the file's lines.
+        self._conn.execute("SET preserve_insertion_order=true")
         self._conn.execute(
             sql_build(
                 """CREATE TABLE fragpipe_features AS

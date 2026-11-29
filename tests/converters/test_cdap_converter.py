@@ -357,12 +357,12 @@ _MIN_PSM_HEADER = [
 ]
 
 
-def _write_psm(psm_dir, name, rows):
+def _write_psm(psm_dir, name, rows, columns=_MIN_PSM_HEADER):
     """Write a minimal CDAP ``.psm`` file from a list of dict rows."""
     psm_dir.mkdir(parents=True, exist_ok=True)
-    lines = ["\t".join(_MIN_PSM_HEADER)]
+    lines = ["\t".join(columns)]
     for row in rows:
-        lines.append("\t".join(str(row.get(col, "")) for col in _MIN_PSM_HEADER))
+        lines.append("\t".join(str(row.get(col, "")) for col in columns))
     (psm_dir / name).write_text("\n".join(lines) + "\n")
 
 
@@ -518,6 +518,83 @@ def test_cdap_pg_distinct_groups_sharing_leader(tmp_path):
     # Not collapsed to a single leader-keyed group.
     assert frozenset({"P1", "P2"}) != frozenset({"P1", "P3"})
     assert len(memberships) == 2
+
+
+# Two features of one group, their proteins listed in different orders.
+_ONE_GROUP_TWO_ORDERS = [
+    _base_row(PeptideSequence="PEPTIDEA", Protein="P1(pre=K,post=A);P2(pre=K,post=A);P3(pre=K,post=A)"),
+    _base_row(PeptideSequence="PEPTIDED", Protein="P1(pre=K,post=A);P3(pre=K,post=A);P2(pre=K,post=A)"),
+]
+
+
+def test_cdap_psms_follow_the_order_of_the_files_and_their_lines(tmp_path):
+    """Files are read in parallel: the PSMs are written file by file, in name order, each in line order."""
+    from qpx.converters.cdap.psm_adapter import CdapPsmAdapter
+
+    names = [f"study_{index:02d}.psm" for index in range(8)]
+    for index, name in enumerate(names):
+        _write_psm(tmp_path / "psm", name, [_base_row(ScanNum=str(index * 10_000 + line)) for line in range(1, 5_001)])
+    out = tmp_path / "study.psm.parquet"
+    with CdapPsmAdapter() as adapter:
+        adapter.convert(psm_dir=str(tmp_path / "psm"), output_path=str(out))
+
+    scans = [scan[0] for scan in pq.read_table(out, columns=["scan"]).column("scan").to_pylist()]
+    assert scans == [index * 10_000 + line for index in range(8) for line in range(1, 5_001)]
+
+
+def test_cdap_channel_sums_do_not_follow_the_psm_order(tmp_path):
+    """Added in one order, these reporter values round to 6817336.5 in float32; in the other, to 6817336.0."""
+    from qpx.converters.cdap.feature_adapter import CdapFeatureAdapter
+
+    rows = [
+        _base_row(ScanNum=str(1000 + index), **{"TMT11-126C": f"{value}/0.1"})
+        for index, value in enumerate(["6805130.65", "8489.2", "3716.4"])
+    ]
+    tables = []
+    for name, ordered in (("forward", rows), ("reverse", rows[::-1])):
+        _write_psm(tmp_path / name, "group.psm", ordered, [*_MIN_PSM_HEADER, "TMT11-126C"])
+        out = tmp_path / f"{name}.feature.parquet"
+        with CdapFeatureAdapter() as adapter:
+            adapter.convert(psm_dir=str(tmp_path / name), output_path=str(out))
+        tables.append(pq.read_table(out))
+    assert tables[0].column("intensities").to_pylist() == tables[1].column("intensities").to_pylist()
+
+
+def test_cdap_features_come_out_in_key_order_whatever_the_psm_order(tmp_path):
+    from qpx.converters.cdap.feature_adapter import CdapFeatureAdapter
+
+    tables = []
+    for name, rows in (("forward", _ONE_GROUP_TWO_ORDERS), ("reverse", _ONE_GROUP_TWO_ORDERS[::-1])):
+        _write_psm(tmp_path / name, "group.psm", rows)
+        out = tmp_path / f"{name}.feature.parquet"
+        with CdapFeatureAdapter() as adapter:
+            adapter.convert(psm_dir=str(tmp_path / name), output_path=str(out))
+        tables.append(pq.read_table(out))
+
+    assert tables[0].column("sequence").to_pylist() == ["PEPTIDEA", "PEPTIDED"]
+    assert tables[0].equals(tables[1])
+
+
+def test_cdap_pg_does_not_follow_the_order_of_the_features(tmp_path):
+    """A group lists its features in feature_id order: the order of its accessions, taken from them, stays put."""
+    from qpx.converters.cdap.feature_adapter import CdapFeatureAdapter
+    from qpx.converters.cdap.pg_adapter import CdapPgAdapter
+
+    _write_psm(tmp_path / "psm", "group.psm", _ONE_GROUP_TWO_ORDERS)
+    features = tmp_path / "group.feature.parquet"
+    with CdapFeatureAdapter() as adapter:
+        adapter.convert(psm_dir=str(tmp_path / "psm"), output_path=str(features))
+    table = pq.read_table(features)
+    reversed_features = tmp_path / "reversed.feature.parquet"
+    pq.write_table(table.take(list(range(table.num_rows))[::-1]), reversed_features)
+
+    pgs = []
+    for path in (features, reversed_features):
+        out = tmp_path / path.name.replace("feature", "pg")
+        with CdapPgAdapter() as adapter:
+            adapter.convert(feature_path=str(path), output_path=str(out))
+        pgs.append(pq.read_table(out))
+    assert pgs[0].equals(pgs[1])
 
 
 class TestCdapPeptidoform:

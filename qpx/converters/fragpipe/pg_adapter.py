@@ -276,6 +276,8 @@ class FragPipePgAdapter(BaseConverter):
 
     def _load_protein_file(self, path: str) -> None:
         """Load combined_protein.tsv into DuckDB."""
+        # Protein groups are loaded, and written, in the order of the file's lines.
+        self._conn.execute("SET preserve_insertion_order=true")
         self._conn.execute(
             sql_build(
                 """CREATE TABLE fragpipe_proteins AS
