@@ -593,13 +593,11 @@ def _aggregate_channel_rows_sql(row_sql: str, target_schema: pa.Schema) -> str:
 
 def _build_additional_intensities_sql(r: dict, _has, label_expr: str = "'LFQ'") -> str:
     """Build SQL for the additional_intensities nested column."""
-    candidates = [
-        ("PG.MaxLFQ", "pg_maxlfq"),
-    ]
-    if "normalize_intensity" in r:
-        candidates.append((r["normalize_intensity"], "normalize_intensity"))
-    if "ms1_area" in r:
-        candidates.append((r["ms1_area"], "ms1_area"))
+    candidates = [("PG.MaxLFQ", "pg_maxlfq")]
+    # Precursor.Translated and Ms1.Translated are in DIA-NN 1.8 reports.
+    for name in ("normalize_intensity", "ms1_area", "precursor_translated", "ms1_translated"):
+        if name in r:
+            candidates.append((r[name], name))
     entries, checks = [], []
     for col, name in candidates:
         if _has(col):

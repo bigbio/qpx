@@ -1600,6 +1600,64 @@ def test_diann_feature_zero_quantities_are_not_measured_zeros(tmp_path, missing_
     ]
 
 
+def test_diann_feature_translated_quantities_of_a_1_8_report(tmp_path):
+    """DIA-NN 1.8 reports Precursor.Translated and Ms1.Translated; a 0 is left out as for the other quantities."""
+    quantified, unquantified = _two_precursor_report_rows()
+    quantified.update({"Precursor.Translated": 120.0, "Ms1.Translated": 0.0})
+    unquantified.update({"Precursor.Translated": 0.0, "Ms1.Translated": 60.0})
+
+    rows = {row["sequence"]: row for row in _feature_rows_single_run(tmp_path, [quantified, unquantified])}
+
+    assert rows["PEPTIDEK"]["additional_intensities"] == [
+        {
+            "label": "LFQ",
+            "intensities": [
+                {"intensity_name": "pg_maxlfq", "intensity_value": 900.0},
+                {"intensity_name": "precursor_translated", "intensity_value": 120.0},
+            ],
+        }
+    ]
+    assert rows["PEPTIDER"]["additional_intensities"] == [
+        {
+            "label": "LFQ",
+            "intensities": [
+                {"intensity_name": "pg_maxlfq", "intensity_value": 900.0},
+                {"intensity_name": "ms1_translated", "intensity_value": 60.0},
+            ],
+        }
+    ]
+
+
+def test_plexdia_feature_translated_quantities_follow_each_channel(tmp_path):
+    """Each plexDIA channel keeps its own Precursor.Translated and Ms1.Translated, under its label."""
+    from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
+
+    report_path, _, sdrf_path = _write_plexdia_inputs(tmp_path)
+    report = pd.read_csv(report_path, sep="\t")
+    # The rows are the L and the H channel; the H channel's translated quantity is 0.
+    report["Precursor.Translated"] = [110.0, 0.0]
+    report["Ms1.Translated"] = [55.0, 66.0]
+    report.to_csv(report_path, sep="\t", index=False)
+    output_path = tmp_path / "plexdia.feature.parquet"
+    with DiannFeatureAdapter() as adapter:
+        adapter.convert(
+            diann_report=str(report_path),
+            output_path=str(output_path),
+            sdrf_path=str(sdrf_path),
+            qvalue_threshold=0.01,
+        )
+
+    (row,) = read_view_table(output_path).to_pylist()
+    assert [entry["label"] for entry in row["additional_intensities"]] == ["H", "L"]
+    assert {
+        entry["label"]: {item["intensity_name"]: item["intensity_value"] for item in entry["intensities"]}
+        for entry in row["additional_intensities"]
+    } == {
+        "H": {"pg_maxlfq": 1800.0, "ms1_translated": 66.0},
+        "L": {"pg_maxlfq": 900.0, "precursor_translated": 110.0, "ms1_translated": 55.0},
+    }
+
+
 @pytest.mark.parametrize(("zero_channels", "expected"), [(["H"], {"L": 100.0, "H": None}), (["L", "H"], {"L": None, "H": None})])
 def test_plexdia_feature_unquantified_channel_keeps_its_label(tmp_path, zero_channels, expected):
     """MSV000093870 (plexDIA) reports Precursor.Quantity = 0 on 13.2 % of its channel rows."""

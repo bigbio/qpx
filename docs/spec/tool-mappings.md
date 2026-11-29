@@ -108,7 +108,7 @@ The Protein Group view captures protein-level quantification and inference resul
 | `feature_counts` | --- | Precursor.Quantity | --- |
 | `global_qvalue` | Q-value | Global.PG.Q.Value | --- |
 | `intensities` | Intensity [exp]; Intensity L/M/H [exp] (SILAC); Reporter intensity | PG.Quantity | Intensity [exp] |
-| `additional_intensities` | LFQ intensity, iBAQ, MS/MS count; Ratio X/Y [normalized] [exp] (SILAC) | PG.Normalised, PG.MaxLFQ | MaxLFQ (Unique) Intensity, Unique Intensity, Spectral Count, Unique Spectral Count, Total Spectral Count [exp] |
+| `additional_intensities` | LFQ intensity, iBAQ, MS/MS count; Ratio X/Y [normalized] [exp] (SILAC) | PG.MaxLFQ, PG.Normalised, PG.TopN, Genes.MaxLFQ, Genes.MaxLFQ.Unique, Genes.TopN, Genes.Quantity, Genes.Normalised | MaxLFQ (Unique) Intensity, Unique Intensity, Spectral Count, Unique Spectral Count, Total Spectral Count [exp] |
 | `is_decoy` | Reverse | Decoy (`--report-decoys`; accessions prefixed `DECOY_`) | --- |
 | `contaminant` | Potential contaminant | --- | --- |
 

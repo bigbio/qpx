@@ -237,7 +237,10 @@ def test_pg_zero_maxlfq_is_null_and_warns(tmp_path, caplog):
 
 
 def test_pg_carries_the_spec_mapped_quantities_and_scores(tmp_path):
-    """pg.md maps PG.Normalised, PG.TopN, Genes.MaxLFQ(.Unique) and the QuantUMS qualities."""
+    """pg.md maps PG.Normalised, PG.TopN, Genes.MaxLFQ(.Unique) and the QuantUMS qualities.
+
+    DIA-NN 1.8 reports Genes.Quantity and Genes.Normalised too.
+    """
     row = _row(
         **{
             "PG.Quantity": 1000.0,
@@ -245,6 +248,8 @@ def test_pg_carries_the_spec_mapped_quantities_and_scores(tmp_path):
             "PG.TopN": 0.0,
             "Genes.MaxLFQ": 880.0,
             "Genes.MaxLFQ.Unique": 870.0,
+            "Genes.Quantity": 860.0,
+            "Genes.Normalised": 850.0,
             "PG.MaxLFQ.Quality": 0.8,
             "Genes.MaxLFQ.Quality": 0.7,
             "Lib.PG.Q.Value": 0.005,
@@ -257,7 +262,14 @@ def test_pg_carries_the_spec_mapped_quantities_and_scores(tmp_path):
     additional = {entry["intensity_name"]: entry["intensity_value"] for entry in pg["additional_intensities"][0]["intensities"]}
     scores = {score["score_name"]: (score["score_value"], score["higher_better"]) for score in pg["additional_scores"]}
     assert pg["intensity"] == 1000.0
-    assert additional == {"maxlfq": 900.0, "normalize_intensity": 950.0, "genes_maxlfq": 880.0, "genes_maxlfq_unique": 870.0}
+    assert additional == {
+        "maxlfq": 900.0,
+        "normalize_intensity": 950.0,
+        "genes_maxlfq": 880.0,
+        "genes_maxlfq_unique": 870.0,
+        "genes_quantity": 860.0,
+        "genes_normalize_intensity": 850.0,
+    }
     assert scores["pg_maxlfq_quality"] == (pytest.approx(0.8), True)
     assert scores["genes_maxlfq_quality"] == (pytest.approx(0.7), True)
     assert scores["lib_pg_qvalue"] == (pytest.approx(0.005), False)

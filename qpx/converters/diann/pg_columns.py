@@ -40,6 +40,9 @@ _ADDITIONAL_QUANTITIES = (
     ("genes_maxlfq", "genes_maxlfq"),
     ("genes_maxlfq_unique", "genes_maxlfq_unique"),
     ("genes_topn", "genes_topn"),
+    # DIA-NN 1.8 reports.
+    ("genes_quantity", "genes_quantity"),
+    ("genes_normalised", "genes_normalize_intensity"),
 )
 
 

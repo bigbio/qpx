@@ -127,7 +127,7 @@ The `convert` command group provides converters for multiple proteomics software
 
 | Converter | Options | What sets the peak | If it runs out of memory |
 | --- | --- | --- | --- |
-| `diann` | `--max-memory` | DuckDB, plus Arrow columns of about one million report rows at a time; the pg view is converted after the features. A Parquet report of 270 runs peaked at 1.9 GiB by default, as with `8GB` or `2GB` | Lower `--max-memory` and put `--temp-dir` on a large disk. Convert a Parquet report rather than a TSV one |
+| `diann` | `--max-memory` | DuckDB, plus Arrow columns of about one million report rows at a time; the pg view is converted after the features. A Parquet report of 270 runs peaked at 2.1 GiB by default, as with `8GB` or `2GB` | Lower `--max-memory` and put `--temp-dir` on a large disk. Convert a Parquet report rather than a TSV one |
 | `spectronaut`, `cdap`, `quantms-msstats` | `--max-memory` | DuckDB plus one batch of Python rows | Lower `--max-memory` and put `--temp-dir` on a large disk |
 | `proteome-discoverer` | `--max-memory` | DuckDB holds the PSM export twice, once per view; `Proteins.txt` is read whole in pandas | Lower `--max-memory`, then use a machine with more RAM |
 | `fragpipe` | `--max-memory` | DuckDB, batches in pandas and the protein table | Lower `--max-memory`, then use a machine with more RAM |

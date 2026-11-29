@@ -77,6 +77,8 @@ _PG_EXTRA_COLS = [
     ('"Genes.MaxLFQ"', "genes_maxlfq"),
     ('"Genes.MaxLFQ.Unique"', "genes_maxlfq_unique"),
     ('"Genes.TopN"', "genes_topn"),
+    ('"Genes.Quantity"', "genes_quantity"),
+    ('"Genes.Normalised"', "genes_normalised"),
     ('"PG.MaxLFQ.Quality"', "pg_maxlfq_quality"),
     ('"Genes.MaxLFQ.Quality"', "genes_maxlfq_quality"),
     ('"Lib.PG.Q.Value"', "lib_pg_qvalue"),
