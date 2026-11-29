@@ -19,8 +19,10 @@ from qpx.core.scores import field_ontology_entries, score_ontology_entries
 
 logger = logging.getLogger(__name__)
 
-# Rows per DuckDB->pandas batch.
-_BATCH_SIZE = 200_000
+# Rows per DuckDB->pandas batch: a batch is held as Python objects until it is written.
+_BATCH_SIZE = 50_000
+# A protein group carries the values of all its features, so fewer of them make a batch.
+_PG_BATCH_SIZE = 5_000
 
 
 class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
@@ -144,7 +146,9 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
             duckdb_memory=self._max_memory,
             duckdb_threads=self._max_cpus,
         ) as adapter:
-            adapter.convert(feature_path=str(feature_path), output_path=str(pg_path), chunksize=_BATCH_SIZE, run_units=run_units)
+            adapter.convert(
+                feature_path=str(feature_path), output_path=str(pg_path), chunksize=_PG_BATCH_SIZE, run_units=run_units
+            )
             ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=PG))
         logger.info("CDAP PG conversion complete")
 

@@ -50,7 +50,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
         """The members and gene of each master protein, from the Proteins export."""
         self._protein_groups, self._genes = groups, genes
 
-    def convert(self, output_path: str, *, chunksize: int = 100_000) -> bool:
+    def convert(self, output_path: str, *, chunksize: int = 20_000) -> bool:
         """Write the features; returns whether the export held any quantity."""
         self._pepmap = {}
         self._channels = self._reporter_columns()

@@ -8,6 +8,7 @@ Usage:
     qpxc info --dataset ...
 """
 
+import gc
 import logging
 
 import click
@@ -52,6 +53,9 @@ qpx_main.add_command(migrate_cmd, name="migrate")
 
 def main():
     """Entry point for the ``qpxc`` console script."""
+    # A conversion keeps many objects for its whole run: a full collection, which scans them all, runs a tenth as often.
+    young, middle, _ = gc.get_threshold()
+    gc.set_threshold(young, middle, 100)
     qpx_main()
 
 

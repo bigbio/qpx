@@ -28,7 +28,7 @@ class ProteomeDiscovererPsmAdapter(PdPsmTable):
 
     _site_columns: dict[str, str] = {}
 
-    def convert(self, output_path: str, *, rank1_only: bool = False, chunksize: int = 100_000) -> None:
+    def convert(self, output_path: str, *, rank1_only: bool = False, chunksize: int = 20_000) -> None:
         """Write the loaded PSMs; of the hits an engine repeats on one spectrum, the best one stays."""
         columns = self.get_table_columns("pd_psms")
         self._site_columns = {
