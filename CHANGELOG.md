@@ -91,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--structures` of `convert cdap`, `convert maxquant`, `convert openms-consensus` and `query sql`, and `--structure` of `info schema`, `query filter`, `query head` and `validate`, are `--view`, as on `transform relayout`. Where several views are allowed it is repeated (`--view psm --view feature`) instead of taking a comma-separated list; `query sql` now rejects a name that is not a view.
   - `--spectral-data` of `convert maxquant` is `--include-spectra`, as on `convert mzidentml` and `pdc2qpx`.
 - The container image is built on Debian 13 (trixie) instead of Debian 12 (bookworm).
+- QPX requires pyarrow 21 or later instead of 14.0 (`pyproject.toml` and `environment.yml`): writers cast struct columns by field name, which earlier pyarrow refuses when the fields come in another order than the schema's.
 
 ### Removed
 
