@@ -18,6 +18,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 
 # Stamped in the footer of every file with derived ids. It moves when the bytes or
 # the hash below change; a change of composite shows in ``identity_composite``.
@@ -70,3 +75,116 @@ def derive_composite_id(row: dict, composite: tuple[str, ...]) -> int:
     """Derive the id of a row from its persisted values of the *composite* fields, in that order."""
     unordered = tuple(index for index, field in enumerate(composite) if field in SET_VALUED_FIELDS)
     return derive_id([row[field] for field in composite], unordered_list_indices=unordered)
+
+
+# Rows encoded and hashed per pass of derive_composite_ids, bounding the bytes held at once.
+_ROWS_PER_PASS = 1 << 20
+# Joins the elements of one list into a lookup key; a list holding it is encoded row by row.
+_ELEMENT_SEPARATOR = "\x1f"
+
+
+def _encoded_once(keys: pa.Array, values_of, encode=_CANONICAL_JSON.encode) -> pa.Array:
+    """The canonical JSON of each row, encoded once per distinct key; *values_of* gives the dictionary's Python values."""
+    encoded = pc.dictionary_encode(keys)
+    fragments = pa.array([encode(value) for value in values_of(encoded.dictionary)], pa.string())
+    return pc.take(fragments, encoded.indices)
+
+
+def _float_json(value: float) -> str:
+    """The canonical JSON of a float: its repr when finite, as the encoder writes it, without building an encoder per value."""
+    return float.__repr__(value) if math.isfinite(value) else _CANONICAL_JSON.encode(value)
+
+
+def _list_fragments(values: pa.Array, unordered: bool) -> pa.Array | None:
+    """The canonical JSON of each list of strings or integers; None when an element is null or holds the separator."""
+    items = pc.list_flatten(values)
+    if items.null_count:
+        return None
+    if pa.types.is_integer(items.type):
+        parse = int
+        items = pc.cast(items, pa.string())
+    elif pa.types.is_string(items.type) or pa.types.is_large_string(items.type):
+        parse = str
+        if pc.any(pc.match_substring(items, _ELEMENT_SEPARATOR)).as_py():
+            return None
+    else:
+        return None
+    lengths = pc.list_value_length(values)
+    offsets = np.zeros(len(values) + 1, dtype=np.int64)
+    np.cumsum(pc.fill_null(lengths, 0).to_numpy(), out=offsets[1:])
+    if parse is int and not unordered:
+        # The JSON of an ordered list of integers is their decimal digits, comma separated, in brackets.
+        joined = pc.binary_join(pa.LargeListArray.from_arrays(pa.array(offsets), items), ",")
+        return pc.if_else(pc.equal(lengths, 0), "[]", pc.binary_join_element_wise("[", joined, "]", ""))
+    keys = pc.binary_join(pa.LargeListArray.from_arrays(pa.array(offsets), items), _ELEMENT_SEPARATOR)
+    unordered_indices = (0,) if unordered else ()
+
+    def lists(dictionary: pa.Array) -> list:
+        # An empty key also stands for an empty list, replaced below; a list of integers is never empty-keyed.
+        return [
+            [parse(item) for item in key.split(_ELEMENT_SEPARATOR)] if key or parse is str else []
+            for key in dictionary.to_pylist()
+        ]
+
+    encoded = pc.dictionary_encode(keys)
+    fragments = pa.array(
+        [canonical([value], unordered_list_indices=unordered_indices)[1:-1].decode() for value in lists(encoded.dictionary)],
+        pa.string(),
+    )
+    return pc.if_else(pc.equal(lengths, 0), "[]", pc.take(fragments, encoded.indices))
+
+
+def _fragments(values: pa.Array, unordered: bool) -> pa.Array | None:
+    """The canonical JSON of each value, null where it is null; None for a type only the row-wise encoder takes."""
+    dtype = values.type
+    if pa.types.is_string(dtype) or pa.types.is_large_string(dtype):
+        return _encoded_once(values, pa.Array.to_pylist)
+    if pa.types.is_boolean(dtype):
+        return pc.if_else(values, "true", "false")
+    if pa.types.is_integer(dtype):
+        return pc.cast(values, pa.string())
+    if pa.types.is_float32(dtype) or pa.types.is_float64(dtype):
+        # Keyed by the bits, so that -0.0 and 0.0 keep their own encoding.
+        bits, floats = (pa.int32(), np.float32) if pa.types.is_float32(dtype) else (pa.int64(), np.float64)
+        return _encoded_once(values.view(bits), lambda dictionary: dictionary.to_numpy().view(floats).tolist(), _float_json)
+    if pa.types.is_list(dtype) or pa.types.is_large_list(dtype):
+        return _list_fragments(values, unordered)
+    return None
+
+
+def _hashes(rows: pa.Array) -> np.ndarray:
+    """The signed 64-bit BLAKE2b id of each row's canonical bytes, as derive_id computes it."""
+    offsets = np.frombuffer(rows.buffers()[1], dtype=np.int32, count=len(rows) + 1, offset=rows.offset * 4).tolist()
+    data = rows.buffers()[2].to_pybytes()
+    blake2b = hashlib.blake2b
+    digests = b"".join([blake2b(data[start:end], digest_size=8).digest() for start, end in zip(offsets, offsets[1:])])
+    return np.frombuffer(digests, dtype=">i8").astype(np.int64)
+
+
+def derive_composite_ids(columns: dict, composite: tuple[str, ...], num_rows: int) -> np.ndarray | None:
+    """derive_composite_id of every row, from *columns*, the persisted composite fields (None for an absent field).
+
+    Each column is encoded with the same JSON encoder, once per distinct value, and
+    the rows are hashed as derive_id hashes them. None when a field holds a type
+    or a value (a null list element, a separator in a list element) that only the
+    row-wise derive_composite_id encodes.
+    """
+    ids = []
+    for start in range(0, num_rows, _ROWS_PER_PASS):
+        length = min(_ROWS_PER_PASS, num_rows - start)
+        fragments = []
+        for field in composite:
+            column = columns[field]
+            if column is None:
+                fragments.append(pa.scalar("null"))
+                continue
+            part = column.slice(start, length)
+            part = _fragments(part.combine_chunks() if isinstance(part, pa.ChunkedArray) else part, field in SET_VALUED_FIELDS)
+            if part is None:
+                return None
+            fragments.append(pc.fill_null(part, "null"))
+        rows = pc.binary_join_element_wise("[", pc.binary_join_element_wise(*fragments, ","), "]", "")
+        if isinstance(rows, pa.Scalar):
+            rows = pa.array([rows.as_py()] * length, pa.string())
+        ids.append(_hashes(rows))
+    return np.concatenate(ids) if ids else np.zeros(0, dtype=np.int64)

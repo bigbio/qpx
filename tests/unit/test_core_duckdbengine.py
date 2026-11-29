@@ -2,12 +2,13 @@
 
 import os
 
+import duckdb
 import pandas as pd
 import pyarrow as pa
 import pytest
 
 from qpx.core.convert import QueryResult
-from qpx.core.engine import DuckDBEngine, create_connection, create_engine, duckdb_defaults
+from qpx.core.engine import DuckDBEngine, create_connection, create_engine, duckdb_defaults, scratch_connection
 from qpx.core.parquet_io import (
     parquet_row_count,
     read_parquet_metadata,
@@ -126,6 +127,25 @@ def test_command_removes_the_spill_folder_it_left_empty(tmp_path, monkeypatch):
         (busy / "spill.tmp").write_bytes(b"")
     assert not (tmp_path / ".tmp").exists()
     assert kept.is_dir() and busy.is_dir()
+
+
+def test_short_queries_of_a_block_share_one_database_that_the_block_closes():
+    """scratch_connection gives cursors on one database inside a block, closed at its end, and its own database outside."""
+    with duckdb_defaults():
+        first, second = scratch_connection(), scratch_connection()
+        first.execute("CREATE TABLE shared AS SELECT 1 AS x")
+        assert second.execute("SELECT x FROM shared").fetchall() == [(1,)]
+        first.close()
+    with pytest.raises(duckdb.ConnectionException):
+        second.execute("SELECT 1")
+    own, other = scratch_connection(), scratch_connection()
+    try:
+        own.execute("CREATE TABLE shared AS SELECT 1 AS x")
+        with pytest.raises(duckdb.CatalogException):
+            other.execute("SELECT x FROM shared")
+    finally:
+        own.close()
+        other.close()
 
 
 def test_lazy_query(feature_parquet):

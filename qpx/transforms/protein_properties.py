@@ -375,6 +375,15 @@ def _rewrite_batch_rows(parquet: pq.ParquetFile, group: int) -> int:
     return max(1, min(rows, _REWRITE_BATCH_BYTES // per_row))
 
 
+def rewritten_schema(parquet: pq.ParquetFile, footer: dict[bytes, bytes | None] | None = None) -> tuple[pa.Schema, str]:
+    """The schema, with its footer keys, and the compression of a rewrite of *parquet* by :func:`_rewrite_view`."""
+    schema, compression = _stamped_schema(parquet.schema_arrow)
+    # Keys added after the first batch, such as identity_source, are in the file's footer only.
+    added = {key: value for key, value in (parquet.metadata.metadata or {}).items() if key != b"ARROW:schema"}
+    metadata = {**added, **schema.metadata, **(footer or {})}
+    return schema.with_metadata({key: value for key, value in metadata.items() if value is not None}), compression
+
+
 def _rewrite_view(source: Path, destination: Path, fill_batch, footer: dict[bytes, bytes | None] | None = None) -> None:
     """Rewrite a view in bounded batches, keeping its schema and footer identity.
 
@@ -388,11 +397,7 @@ def _rewrite_view(source: Path, destination: Path, fill_batch, footer: dict[byte
     from qpx.writers.encoding import SampledParquetWriter
 
     parquet = pq.ParquetFile(source)
-    schema, compression = _stamped_schema(parquet.schema_arrow)
-    # Keys added after the first batch, such as identity_source, are in the file's footer only.
-    added = {key: value for key, value in (parquet.metadata.metadata or {}).items() if key != b"ARROW:schema"}
-    metadata = {**added, **schema.metadata, **(footer or {})}
-    schema = schema.with_metadata({key: value for key, value in metadata.items() if value is not None})
+    schema, compression = rewritten_schema(parquet, footer)
     # The same encoding every QPX writer uses (per-column encodings measured on the
     # first rows, zstd level, format 2.6). A bare compression= kept the footer
     # identity but silently re-encoded the file with pyarrow defaults.

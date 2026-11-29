@@ -18,6 +18,7 @@ from qpx.writers import (
     SampleWriter,
     encoding,
 )
+from qpx.writers.derived import _distinct_group_ids, _row_group_ids
 from tests.conftest import (
     make_dataset_record,
     make_feature_record,
@@ -422,6 +423,27 @@ class TestAtomicWrites:
         assert path.read_bytes() == good_bytes
         assert [p.name for p in tmp_path.iterdir()] == [path.name]
 
+    @pytest.mark.parametrize("batches", [1, 2], ids=["at-close", "at-next-write"])
+    def test_write_thread_failure_raises_and_publishes_nothing(self, tmp_path, monkeypatch, batches):
+        """A row group that fails on the write thread raises in the caller, and nothing is published."""
+        path = tmp_path / "write-thread.feature.parquet"
+        self._write_one(path)
+        good_bytes = path.read_bytes()
+
+        def fail(writer, table, row_group_size=None):
+            """Simulate a full disk while a row group is written."""
+            raise OSError("disk full")
+
+        monkeypatch.setattr(encoding, "ROW_GROUP_ROWS", 1)
+        monkeypatch.setattr(pq.ParquetWriter, "write_table", fail)
+        with pytest.raises(OSError, match="disk full"):
+            with FeatureWriter(str(path), batch_size=self.BATCH) as writer:
+                for index in range(batches):
+                    writer.write_batch([make_feature_record(sequence=f"S{index}", peptidoform=f"S{index}")])
+
+        assert path.read_bytes() == good_bytes
+        assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
     def test_two_writers_in_one_process_do_not_share_a_staging_file(self, tmp_path, monkeypatch):
         """The staging name must be unique per writer, not per process."""
         monkeypatch.setattr(encoding, "ROW_GROUP_ROWS", 1)
@@ -431,3 +453,24 @@ class TestAtomicWrites:
             second.write_batch([make_feature_record(sequence="SECOND", peptidoform="SECOND")])
             staging_files = list(tmp_path.glob(f".{path.name}.*.tmp"))
             assert len(staging_files) == 2, "two writers share a staging file"
+
+
+_MEMBERSHIPS = [["P2", "P1"], ["P1", "P2"], [], None, ["P1"], ["P1", "P1"], ["P3;P4", "P5"], ["P1", "P2"]]
+
+
+@pytest.mark.parametrize("as_structs", [False, True], ids=["pg", "feature"])
+def test_distinct_group_ids_match_the_row_wise_ids(as_structs):
+    """Hashing each distinct membership once gives every row the group id the row-wise path gives it."""
+    if as_structs:
+        member = pa.struct([("accession", pa.string()), ("is_unique", pa.bool_())])
+        values = [None if entry is None else [{"accession": acc, "is_unique": None} for acc in entry] for entry in _MEMBERSHIPS]
+        array = pa.array(values, pa.list_(member))
+    else:
+        array = pa.array(_MEMBERSHIPS, pa.list_(pa.string()))
+    column = pa.chunked_array([array[:3], array[3:]])
+
+    assert _distinct_group_ids(column).to_pylist() == _row_group_ids(column).to_pylist()
+
+
+def test_distinct_group_ids_leave_a_separator_to_the_row_wise_ids():
+    assert _distinct_group_ids(pa.chunked_array([pa.array([["P1\x1fP2"]], pa.list_(pa.string()))])) is None

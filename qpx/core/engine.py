@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import re
+import threading
 from pathlib import Path
 
 import duckdb
@@ -37,6 +38,10 @@ def _validate_set_value(value: str, name: str) -> str:
 # connection that does not set its own.
 _command_resources: dict[str, str | int | Path | None] = {}
 
+# The in-memory database of each open duckdb_defaults block, innermost last, opened by scratch_connection.
+_block_databases: list[duckdb.DuckDBPyConnection | None] = []
+_block_databases_lock = threading.Lock()
+
 # DuckDB's spill folder of an in-memory database, in the working directory.
 SPILL_FOLDER = ".tmp"
 
@@ -55,14 +60,20 @@ def duckdb_defaults(
     DuckDB creates the spill folder on the first spill; DuckDB 2.0 removes it only when
     the connection that created it closes last, so connections sharing it can leave it
     empty behind. A folder the block created is removed at its end once it is empty.
+    The database of the block's short queries (see scratch_connection) closes first.
     """
     spill = Path(temp_directory or SPILL_FOLDER)
     spill_existed = spill.exists()
     previous = dict(_command_resources)
     _command_resources.update(memory_limit=memory_limit, threads=threads, temp_directory=temp_directory)
+    _block_databases.append(None)
     try:
         yield
     finally:
+        with _block_databases_lock:
+            database = _block_databases.pop()
+        if database is not None:
+            database.close()
         _command_resources.clear()
         _command_resources.update(previous)
         if not spill_existed:
@@ -333,6 +344,22 @@ def create_connection(
     conn = duckdb.connect(":memory:")
     _set_resources(conn, memory_limit, threads, temp_directory)
     return conn
+
+
+def scratch_connection() -> duckdb.DuckDBPyConnection:
+    """A connection for a short query, such as a check of a written file, which the caller closes.
+
+    Inside a ``duckdb_defaults`` block it is a cursor on one in-memory database that the block
+    opens on first use and closes at its end: opening a database takes about 8 ms, a cursor
+    0.1 ms. Other cursors see the tables and views it creates, so a query keeps its own in
+    temporary ones (``register``, ``CREATE TEMP VIEW``). Outside a block it is a database of its own.
+    """
+    with _block_databases_lock:
+        if _block_databases:
+            if _block_databases[-1] is None:
+                _block_databases[-1] = create_connection()
+            return _block_databases[-1].cursor()
+    return create_connection()
 
 
 def create_converter_connection(
