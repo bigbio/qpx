@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Optional
 
 import duckdb
-import pandas as pd
 from sdrf_pipelines.converters.channel_map import CHANNEL_LABELS
 
 from qpx.converters.maxquant.constants import MQ_LABEL_LETTERS
@@ -68,25 +66,6 @@ def ratio_entries(row: dict, multiplet: dict[str, str], letter: str, experiment:
     return entries
 
 
-def multiplet_intensities(row: dict, multiplet: dict[str, str], run_labels: Optional[set[str]]) -> tuple:
-    """One evidence intensity per SILAC label the SDRF assigns in the run, and each label's ratios as numerator.
-
-    MaxQuant leaves the label intensities empty when the partners cannot be
-    told apart (no labelled residue); the labels then have null intensities.
-    """
-    intensities: list[dict] = []
-    additional_intensities: list[dict] = []
-    for letter, label in multiplet.items():
-        if run_labels is not None and label not in run_labels:
-            continue
-        value = safe_float(row.get(f"Intensity {letter}"))
-        intensities.append({"label": label, "intensity": value if value is not None and value > 0 else None})
-        entries = ratio_entries(row, multiplet, letter)
-        if entries:
-            additional_intensities.append({"label": label, "intensities": entries})
-    return intensities, additional_intensities or None
-
-
 def identified_states(conn: duckdb.DuckDBPyConnection, columns: set[str], evidence_path: str) -> dict[int, list[int]]:
     """evidence ``id`` -> the SILAC labeling states identified by MS/MS, from the loaded ``evidence`` table.
 
@@ -113,22 +92,3 @@ def identified_states(conn: duckdb.DuckDBPyConnection, columns: set[str], eviden
         params,
     ).fetchall()
     return dict(rows)
-
-
-def identified_labels(evidence_ids, state, multiplet: dict[str, str], states_by_evidence: dict) -> Optional[list[str]]:
-    """Labels of the SILAC partners identified by MS/MS; ``None`` when no labeling state is known.
-
-    *evidence_ids* are the evidence rows behind a feature, looked up in
-    *states_by_evidence*; without it, the row's own ``Labeling State`` *state*.
-    """
-    if states_by_evidence:
-        states = {
-            found
-            for evidence_id in evidence_ids
-            if pd.notna(evidence_id)
-            for found in states_by_evidence.get(int(evidence_id), ())
-        }
-    else:
-        states = {int(state)} if pd.notna(state) and state >= 0 else set()
-    letters = list(multiplet)
-    return [multiplet[letters[found]] for found in sorted(states)] or None

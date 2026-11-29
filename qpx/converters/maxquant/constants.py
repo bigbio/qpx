@@ -10,6 +10,7 @@ from typing import Optional
 
 from qpx.converters.localization import parse_site_probabilities
 from qpx.converters.ptm import (
+    PEPTIDE_CACHE_SIZE,
     build_proforma,
     compute_precursor_mz,
     modification_tag,
@@ -219,7 +220,6 @@ def fixed_modification_sites(sequence: str, mods: list[tuple[int, str]], fixed_m
     return sites
 
 
-@lru_cache(maxsize=8192)
 def to_proforma(modified_sequence: Optional[str], fixed_mods: FixedMods = (), label_mods: LabelMods = ()) -> str:
     """Convert a MaxQuant Modified sequence to ProForma notation.
 
@@ -237,6 +237,12 @@ def to_proforma(modified_sequence: Optional[str], fixed_mods: FixedMods = (), la
     SILAC *label_mods* of a labelled PSM go on every matching residue, beside any
     other modification there.
     """
+    # One cache entry for a peptide, whether or not the call passes the default labels.
+    return _to_proforma(modified_sequence, fixed_mods, label_mods)
+
+
+@lru_cache(maxsize=PEPTIDE_CACHE_SIZE)
+def _to_proforma(modified_sequence: Optional[str], fixed_mods: FixedMods, label_mods: LabelMods) -> str:
     if not isinstance(modified_sequence, str) or not modified_sequence.strip("_"):
         return ""
     sequence, mods = split_modified_sequence(modified_sequence.strip("_"))

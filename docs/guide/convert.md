@@ -123,7 +123,7 @@ The `convert` command group provides converters for multiple proteomics software
 
 ## Memory {#memory}
 
-`--max-memory` limits DuckDB's buffer pool. Above that limit DuckDB spills to `--temp-dir`, so a *lower* limit usually gives a lower peak, while the Python side of the converter comes on top in every case.
+`--max-memory` limits DuckDB's buffer pool. Above that limit DuckDB spills to `--temp-dir`, so a *lower* limit usually gives a lower peak, while the Python side of the converter comes on top in every case. With `--max-memory` or `--max-cpus`, `maxquant` also converts the protein groups after the features instead of on a thread beside them, a lower peak for a little more time.
 
 | Converter | Options | What sets the peak | If it runs out of memory |
 | --- | --- | --- | --- |
@@ -131,7 +131,7 @@ The `convert` command group provides converters for multiple proteomics software
 | `spectronaut`, `cdap`, `quantms-msstats` | `--max-memory` | DuckDB plus one batch of Python rows | Lower `--max-memory` and put `--temp-dir` on a large disk |
 | `proteome-discoverer` | `--max-memory` | DuckDB holds the PSM export twice, once per view; `Proteins.txt` is read whole in pandas | Lower `--max-memory`, then use a machine with more RAM |
 | `fragpipe` | `--max-memory` | DuckDB, batches in pandas and the protein table | Lower `--max-memory`, then use a machine with more RAM |
-| `maxquant` | `--max-memory`, with no real effect | Python batches of 100,000 rows and the deduplicated tables | Use a machine with more RAM; a larger `--max-memory` does not help |
+| `maxquant` | `--max-memory`, `--max-cpus` | Batches of 100,000 rows, the deduplicated tables, and `proteinGroups.txt` converted beside the features. PXD001819 peaked at 1.4 GiB by default and at 1.1 GiB with `1GB` | Set `--max-memory`, then use a machine with more RAM |
 | `mzidentml` | None | The parsed document and the spectra index | Use a machine with more RAM |
 | `openms-consensus` | `--streaming` | The in-memory reader peaks near 7× the file size. The streaming reader is the default above 1 GB | Force `--streaming` |
 
@@ -509,7 +509,7 @@ Depending on `--view`:
 
 **Issue**: Memory errors with large evidence files
 
-- **Solution**: Use a machine with more RAM: `--max-memory` does not change MaxQuant's peak ([Memory](#memory))
+- **Solution**: Set `--max-memory`, which converts `proteinGroups.txt` after the features rather than beside them, then use a machine with more RAM ([Memory](#memory))
 
 **Issue**: Missing Q-value information
 

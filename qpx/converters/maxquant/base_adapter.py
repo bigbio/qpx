@@ -8,16 +8,27 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Sequence
 
+import duckdb
+import numpy as np
 import pandas as pd
+import pyarrow as pa
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import label_unimod, normalize_label, plex_for_columns, read_sdrf_labels
-from qpx.converters.maxquant.constants import FixedMods, parameters_fixed_mods, sdrf_fixed_mods, summary_fixed_mods
+from qpx.converters.columnar import by_distinct, joint_codes, value_codes
+from qpx.converters.maxquant.constants import (
+    FixedMods,
+    mq_calculated_mz,
+    parameters_fixed_mods,
+    sdrf_fixed_mods,
+    summary_fixed_mods,
+)
 from qpx.converters.maxquant.protein_fields import parse_genes
 from qpx.converters.utils import canonical_accession, safe_float
 from qpx.core.files import run_file_stem
+from qpx.core.sql import sql_build
 
 _REPORTER_COLUMN = re.compile(r"Reporter intensity (?:corrected )?(\d+)(?: .+)?")
 
@@ -45,6 +56,74 @@ class MaxQuantBaseAdapter(BaseConverter):
             P55011  →  P55011  (returned as-is)
         """
         return canonical_accession(pid)
+
+    def _experiment_runs(self, evidence: str, params: Sequence = ()) -> dict[str, list[str]]:
+        """Map each MaxQuant *Experiment* to its member *Raw file* names, read from the relation *evidence*.
+
+        proteinGroups.txt reports intensities per Experiment (e.g. ``Intensity
+        <experiment>`` / ``Reporter intensity N <experiment>``), but a single
+        Experiment can span several raw files (fractions, technical replicates).
+        run.parquet, feature.parquet and psm.parquet are all keyed by the raw
+        file name, so ``grouped_runs`` must expand each Experiment to its raw
+        files to survive the sample join.
+
+        Without an ``Experiment`` column, MaxQuant was set up without experiment
+        names and all raw files are one experiment, keyed ``""``.
+
+        Experiments and their raw files come in name order: ``DISTINCT`` returns
+        them in an order that changes with DuckDB's threads, and the site rows
+        of each site follow the experiments.
+
+        Returns an empty dict when the evidence lacks the required columns, in
+        which case callers try the SDRF mapping.
+        """
+        try:
+            columns = self._conn.execute(sql_build("SELECT * FROM $evidence LIMIT 0", evidence=evidence), params).description
+            experiment = '"Experiment"' if "Experiment" in {column[0] for column in columns} else "''"
+            rows = self._conn.execute(
+                sql_build(
+                    'SELECT DISTINCT $experiment AS experiment, "Raw file" AS raw_file FROM $evidence '
+                    'WHERE $experiment IS NOT NULL AND "Raw file" IS NOT NULL',
+                    experiment=experiment,
+                    evidence=evidence,
+                ),
+                params,
+            ).fetchall()
+        except duckdb.Error:
+            self.logger.warning(
+                "Could not read Experiment/Raw file from evidence.txt; trying the SDRF mapping",
+                exc_info=True,
+            )
+            return {}
+
+        mapping: dict[str, list[str]] = {}
+        for experiment, raw_file in rows:
+            exp = str(experiment)
+            rf = str(raw_file)
+            bucket = mapping.setdefault(exp, [])
+            if rf not in bucket:
+                bucket.append(rf)
+        mapping = {experiment: sorted(mapping[experiment]) for experiment in sorted(mapping)}
+        self.logger.info("Mapped %d MaxQuant experiment(s) to raw files", len(mapping))
+        return mapping
+
+    @staticmethod
+    def _precursor_mz(
+        batch: pa.RecordBatch, peptidoforms: tuple[list, np.ndarray], charges: tuple[list, np.ndarray], mass: str
+    ) -> np.ndarray:
+        """Theoretical m/z of each row, NaN for none, once per distinct peptidoform, charge and *mass* column value.
+
+        *peptidoforms* and *charges* hold the distinct values and each row's index
+        among them. A peptidoform of no known mass takes MaxQuant's mass.
+        """
+        masses, mass_values = by_distinct(batch, [mass], lambda row: safe_float(row.get(mass)))
+        codes = [value_codes(peptidoforms[0])[peptidoforms[1]], charges[1], masses]
+        precursors, first = joint_codes(codes, batch.num_rows)
+        values = [
+            mq_calculated_mz(peptidoforms[0][peptidoforms[1][row]], charges[0][charges[1][row]], mass_values[masses[row]])
+            for row in first
+        ]
+        return np.array(values, dtype=np.float64)[precursors]
 
     @classmethod
     def _protein_list(cls, cell) -> list[str]:

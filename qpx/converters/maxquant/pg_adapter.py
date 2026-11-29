@@ -17,7 +17,6 @@ import re
 from pathlib import Path
 from typing import Optional
 
-import duckdb
 import pandas as pd
 
 from qpx.converters.base import resolve_columns
@@ -78,8 +77,10 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
             )
     """
 
-    def __init__(self, **kwargs):
+    def __init__(self, experiment_runs: Optional[dict[str, list[str]]] = None, **kwargs):
+        """*experiment_runs* is the Experiment -> raw files mapping of the evidence, when already read from it."""
         super().__init__(**kwargs)
+        self._evidence_runs = experiment_runs
         self._experiment_to_runs: dict[str, list[str]] = {}
         self._sdrf_experiment_to_runs: dict[str, list[str]] | None = None
         # Dropped-TMT-channel warnings already emitted (once per experiment).
@@ -118,7 +119,9 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         """
         # Step 0: Build Experiment -> [run_file_name] mapping from evidence.txt,
         # with the SDRF source-name grouping as a fallback source.
-        self._experiment_to_runs = self._build_experiment_to_runs(evidence_path)
+        self._experiment_to_runs = (
+            self._build_experiment_to_runs(evidence_path) if self._evidence_runs is None else self._evidence_runs
+        )
         self._sdrf_experiment_to_runs = experiment_runs_from_sdrf(sdrf_path)
 
         # Step 1: Load proteinGroups.txt into DuckDB
@@ -161,6 +164,8 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
 
     def _load_protein_groups(self, path: str) -> None:
         """Load proteinGroups.txt into DuckDB."""
+        # Protein groups are loaded, and written, in the order of the file's lines.
+        self._conn.execute("SET preserve_insertion_order=true")
         self._conn.execute(
             "CREATE TABLE protein_groups AS SELECT * FROM read_csv_auto($1,"
             " delim='\\t', header=true, auto_detect=true, null_padding=true)",
@@ -169,10 +174,14 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         count = self._conn.execute("SELECT COUNT(*) FROM protein_groups").fetchall()[0][0]
         self.logger.info("Loaded %s MaxQuant protein groups", f"{count:,}")
 
-    def write_sites(self, sites_files, evidence_file, sdrf_file, writer) -> None:
-        """Write ``Sites.txt`` tables, which name experiments, with each experiment's runs from the evidence or SDRF."""
+    def write_sites(self, sites_files, evidence_file, sdrf_file, writer, experiment_runs=None) -> None:
+        """Write ``Sites.txt`` tables, which name experiments, with each experiment's runs from the evidence or SDRF.
+
+        *experiment_runs* is the mapping of *evidence_file*, when already read from it.
+        """
         sdrf = str(sdrf_file) if sdrf_file else None
-        experiment_runs = self._build_experiment_to_runs(str(evidence_file) if evidence_file else None)
+        if experiment_runs is None:
+            experiment_runs = self._build_experiment_to_runs(str(evidence_file) if evidence_file else None)
         experiment_runs = experiment_runs or experiment_runs_from_sdrf(sdrf)
         if not experiment_runs:
             raise ValueError("Sites.txt names experiments, not runs: convert it with --evidence-file or --sdrf-file")
@@ -180,66 +189,15 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
             convert_sites_file(Path(path), experiment_runs, lambda columns: self._load_sdrf(sdrf, columns), writer)
 
     def _build_experiment_to_runs(self, evidence_path: Optional[str]) -> dict[str, list[str]]:
-        """Map each MaxQuant *Experiment* to its member *Raw file* names.
+        """Each MaxQuant *Experiment* of the evidence.txt at *evidence_path* and its raw files; empty without one.
 
-        proteinGroups.txt reports intensities per Experiment (e.g. ``Intensity
-        <experiment>`` / ``Reporter intensity N <experiment>``), but a single
-        Experiment can span several raw files (fractions, technical replicates).
-        run.parquet, feature.parquet and psm.parquet are all keyed by the raw
-        file name, so ``grouped_runs`` must expand each Experiment to its raw
-        files to survive the sample join.
-
-        Without an ``Experiment`` column, MaxQuant was set up without experiment
-        names and all raw files are one experiment, keyed ``""``.
-
-        Returns an empty dict when *evidence_path* is ``None`` or lacks the
-        required columns, in which case callers try the SDRF mapping.
+        See :meth:`_experiment_runs`.
         """
         if not evidence_path:
             return {}
-        try:
-            columns = self._conn.execute(
-                "SELECT * FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true) LIMIT 0",
-                [evidence_path],
-            ).description
-            if "Experiment" in {column[0] for column in columns}:
-                rows = self._conn.execute(
-                    """
-                    SELECT DISTINCT "Experiment" AS experiment, "Raw file" AS raw_file
-                    FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true,
-                                       null_padding=true)
-                    WHERE "Experiment" IS NOT NULL AND "Raw file" IS NOT NULL
-                    """,
-                    [evidence_path],
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    """
-                    SELECT DISTINCT '' AS experiment, "Raw file" AS raw_file
-                    FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true,
-                                       null_padding=true)
-                    WHERE "Raw file" IS NOT NULL
-                    """,
-                    [evidence_path],
-                ).fetchall()
-        except duckdb.Error:
-            self.logger.warning(
-                "Could not read Experiment/Raw file from evidence.txt; trying the SDRF mapping",
-                exc_info=True,
-            )
-            return {}
-
-        mapping: dict[str, list[str]] = {}
-        for experiment, raw_file in rows:
-            exp = str(experiment)
-            rf = str(raw_file)
-            bucket = mapping.setdefault(exp, [])
-            if rf not in bucket:
-                bucket.append(rf)
-        for bucket in mapping.values():
-            bucket.sort()
-        self.logger.info("Mapped %d MaxQuant experiment(s) to raw files", len(mapping))
-        return mapping
+        return self._experiment_runs(
+            "read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)", [evidence_path]
+        )
 
     def _lookup_runs(self, experiment: str) -> list[str] | None:
         """Resolve an Experiment token to its member run files, or ``None``.
