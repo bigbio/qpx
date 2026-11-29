@@ -6,17 +6,23 @@ Provides common data-loading helpers used by both
 
 from __future__ import annotations
 
-import os
-import tempfile
+import logging
 from typing import Iterator
 
+import duckdb
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 from sdrf_pipelines.converters.diann.constants import PLEXDIA_REGISTRY
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import normalize_label, read_sdrf_labels
+from qpx.core.engine import TempFile
 from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
 from qpx.core.sql import escape_path, sql_build, validate_identifier
+from qpx.writers.parallel_parquet import parquet_writer
+
+logger = logging.getLogger(__name__)
 
 # DIA-NN channel name and mass offset of each canonical plexDIA label, from the
 # sdrf-pipelines registry that builds DIA-NN's --channels (MTRAQ4 -> "4", SILAC
@@ -32,7 +38,88 @@ _CHANNEL_MASSES = dict(_PLEXDIA_CHANNELS.values())
 # DIA-NN 2.5 report peaks at 4.3 GB with it, against 6.9 GB in one batch.
 BATCH_ROWS = 1_000_000
 
+# Rows per row group of a report's temporary Parquet copy, DuckDB's own row group size.
+_COPY_ROW_GROUP_ROWS = 122_880
+
+# Threads that copy a gzipped report: DuckDB decompresses it on one thread, which four keep
+# busy, and every further thread only holds more rows (PXD036609 ten times over: 2.3 s and
+# 1.2 GiB on four threads, 2.4 s and 2.8 GiB on 24).
+_GZIP_COPY_THREADS = 4
+
 # Raw-file extensions stripped from a report ``Run`` to give ``run_file_name``.
+
+
+def copy_report(conn: duckdb.DuckDBPyConnection, path: str) -> TempFile | None:
+    """Copy a DIA-NN report that DuckDB would scan slowly to a temporary Parquet file; returns it, or ``None``.
+
+    A view over a TSV (or gzipped TSV) report would parse the text again for every
+    query. A Parquet report is read in place, DuckDB scanning only the columns and row
+    groups a query needs, unless its row groups are larger than four of the copy's:
+    DuckDB scans a file one row group per thread, and DIA-NN writes its report in row
+    groups of millions of rows whose column chunks are one page each, so every batch of
+    runs would decode the whole report on a few threads, holding the columns of each
+    group whole. The copy, in *conn*'s ``temp_directory``, keeps the report's rows in
+    order and their values; the caller removes it.
+    """
+    is_parquet = path.endswith(".parquet")
+    if is_parquet:
+        metadata = pq.read_metadata(path)
+        if all(metadata.row_group(i).num_rows <= 4 * _COPY_ROW_GROUP_ROWS for i in range(metadata.num_row_groups)):
+            return None
+    copy = TempFile.create(conn, "qpx_diann_report_", ".parquet")
+    try:
+        if is_parquet:
+            _copy_parquet(path, copy.path)
+        else:
+            _copy_tsv(conn, path, copy.path)
+    except BaseException:
+        copy.remove()
+        raise
+    logger.info("DIA-NN report copied to %s", copy.path)
+    return copy
+
+
+def _copy_tsv(conn: duckdb.DuckDBPyConnection, path: str, copy: str) -> None:
+    """Write the TSV (or gzipped TSV) report *path* to *copy* in its order, a gzipped one on at most :data:`_GZIP_COPY_THREADS` threads."""
+    threads = conn.execute("SELECT current_setting('threads')").fetchone()[0]
+    capped = path.endswith(".gz") and threads > _GZIP_COPY_THREADS
+    if capped:
+        conn.execute(sql_build("SET threads=$val", val=str(_GZIP_COPY_THREADS)))
+    try:
+        conn.execute(
+            sql_build(
+                "COPY (SELECT * FROM read_csv_auto('$path', delim='\t', header=true, auto_detect=true, "
+                "null_padding=true)) TO '$copy' (FORMAT parquet, PRESERVE_ORDER true)",
+                path=escape_path(path),
+                copy=escape_path(copy),
+            )
+        )
+    finally:
+        if capped:
+            conn.execute(sql_build("SET threads=$val", val=str(threads)))
+
+
+def _copy_parquet(path: str, copy: str) -> None:
+    """Write the Parquet file *path* to *copy* in row groups of :data:`_COPY_ROW_GROUP_ROWS` rows, a group of each column read at a time.
+
+    Only the string columns are dictionary-encoded: the numbers of a report are mostly
+    distinct, so their dictionaries would be built to be dropped, and their plain pages
+    are smaller and scan faster (PXD071205: a 952 rather than 1139 MB copy, written in
+    0.9 rather than 1.4 s, and the conversion 0.7 s faster).
+    """
+    with pq.ParquetFile(path) as report:
+        schema = report.schema_arrow
+        strings = [
+            field.name
+            for field in schema
+            if pa.types.is_string(field.type) or pa.types.is_large_string(field.type) or pa.types.is_dictionary(field.type)
+        ]
+        writer = parquet_writer(copy, schema, use_dictionary=strings)
+        try:
+            for batch in report.iter_batches(batch_size=_COPY_ROW_GROUP_ROWS):
+                writer.write_table(pa.Table.from_batches([batch]), row_group_size=_COPY_ROW_GROUP_ROWS)
+        finally:
+            writer.close()
 
 
 def run_name_sql(run_expr: str) -> str:
@@ -116,45 +203,35 @@ class DiaNNBaseAdapter(BaseConverter):
     once rather than duplicated across the feature and PG adapters.
     """
 
-    # Temporary Parquet copy of a TSV report, removed on close.
-    _report_copy: str | None = None
+    # Temporary copy of the report (see copy_report), removed on close.
+    _report_copy: TempFile | None = None
 
     def _load_diann_report(self, path: str) -> None:
         """Expose a DIA-NN report to DuckDB as the ``report`` view.
 
-        A Parquet report is read in place: DuckDB scans only the columns and row
-        groups a query needs, as fast as a materialized table and in less memory.
-        A TSV (or gzipped TSV) report is first converted once to a temporary
-        Parquet file in DuckDB's ``temp_directory``, since a view over the text
-        would re-parse it for every batch of runs. The copy is removed when the
-        adapter closes. If the ``report`` relation already exists it is skipped.
+        The view reads the report, or the copy that :func:`copy_report` makes of a
+        report DuckDB would scan slowly, removed when the adapter closes. It numbers
+        the rows (``file_row_number``), which a copy keeps: DuckDB returns query rows
+        in no fixed order, so a pick of a group's first row in report order needs the
+        number to be reproducible. If the ``report`` relation already exists it is skipped.
         """
         if self._table_exists("report"):
             self.logger.debug("report already loaded -- skipping reload")
             return
-        if not path.endswith(".parquet"):
-            temp_dir = self._conn.execute("SELECT current_setting('temp_directory')").fetchone()[0]
-            os.makedirs(temp_dir, exist_ok=True)
-            handle, self._report_copy = tempfile.mkstemp(prefix="qpx_diann_report_", suffix=".parquet", dir=temp_dir)
-            os.close(handle)
-            self._conn.execute(
-                sql_build(
-                    "COPY (SELECT * FROM read_csv_auto('$path', delim='\t', header=true, auto_detect=true, "
-                    "null_padding=true)) TO '$copy' (FORMAT parquet)",
-                    path=escape_path(path),
-                    copy=escape_path(self._report_copy),
-                )
+        self._report_copy = copy_report(self._conn, path)
+        self._conn.execute(
+            sql_build(
+                "CREATE VIEW report AS SELECT * FROM read_parquet('$path', file_row_number=true)",
+                path=escape_path(self._report_copy.path if self._report_copy else path),
             )
-            self.logger.info("DIA-NN report copied to %s", self._report_copy)
-            path = self._report_copy
-        self._conn.execute(sql_build("CREATE VIEW report AS SELECT * FROM read_parquet('$path')", path=escape_path(path)))
+        )
         self.logger.info("DIA-NN report view created")
 
     def close(self):
-        """Close the connection and remove the temporary copy of a TSV report."""
+        """Close the connection and remove the temporary copy of the report."""
         super().close()
         if self._report_copy:
-            os.remove(self._report_copy)
+            self._report_copy.remove()
             self._report_copy = None
 
     def _run_batches(self, run_col: str, runs: list[str], batch_rows: int) -> Iterator[list[str]]:

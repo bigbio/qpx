@@ -6,6 +6,7 @@ import pytest
 
 from qpx.converters.diann.feature_sql import _CV_MAPPINGS as DIANN_CV
 from qpx.converters.diann.feature_sql import _SCORE_MAPPINGS as DIANN_SCORES
+from qpx.converters.diann.feature_sql import _TYPED_SCORES as DIANN_TYPED
 from qpx.converters.diann.pg_adapter import _ADDITIONAL_SCORES as DIANN_PG_SCORES
 from qpx.converters.diann.pg_adapter import _CHANNEL_SCORES as DIANN_CHANNEL_SCORES
 from qpx.converters.fragpipe.pg_adapter import FragPipePgAdapter
@@ -15,7 +16,9 @@ from qpx.converters.proteome_discoverer.reports import _SCORES as PD_SCORES
 from qpx.converters.spectronaut.feature_adapter import _CV_MAPPINGS as SN_CV
 from qpx.converters.spectronaut.feature_adapter import _SCORE_MAPPINGS as SN_SCORES
 from qpx.converters.spectronaut.fragments import _SCORES as SN_FRAGMENT_SCORES
+from qpx.core.scores import normalize_score_name
 from qpx.core.struct_tables import FIXED_STRUCT_TABLES
+from qpx.writers.derived import FEATURE_SCORE_COLUMNS
 
 _TYPED = {"precursor_qvalue", "global_qvalue"}
 _PD_SCORES = [(name, higher) for _, name, higher in PD_SCORES]
@@ -37,6 +40,17 @@ def test_layout_matches_converter_mappings(creator, view, scores, cv):
     table = FIXED_STRUCT_TABLES[creator][view]
     assert [(entry["name"], entry["higher_better"]) for entry in table["additional_scores"]] == scores
     assert [entry["name"] for entry in table.get("cv_params", [])] == cv
+
+
+def test_diann_feature_query_fills_exactly_the_typed_scores():
+    """The DIA-NN query fills the typed q-values and packs the other scores, which no typed column takes."""
+    taken = {
+        name
+        for _, name, _ in DIANN_SCORES
+        for column, fills in FEATURE_SCORE_COLUMNS.items()
+        if fills(normalize_score_name(name)) or normalize_score_name(name) == column
+    }
+    assert taken == set(DIANN_TYPED)
 
 
 def _annotations(scores: list[dict], cv: list[dict] | None) -> tuple[list, list]:

@@ -14,12 +14,14 @@ Key schema changes:
 from __future__ import annotations
 
 import logging
-import math
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
 
 from qpx.converters.base import resolve_columns
 from qpx.converters.diann.base_adapter import (
@@ -28,9 +30,21 @@ from qpx.converters.diann.base_adapter import (
     decoy_protein_group_sql,
     run_name_sql,
 )
+from qpx.converters.diann.pg_columns import (
+    _ADDITIONAL_QUANTITIES,
+    _ADDITIONAL_SCORES,
+    _CHANNEL_SCORES,
+    _additional_scores,
+    _batch_codes,
+    _BatchCodes,
+    _canonical_pg_membership,
+    _intensity_columns,
+    _record_columns,
+    _text,
+)
 from qpx.converters.mappings import get_field_mappings
-from qpx.converters.utils import is_contaminant_accession
 from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
+from qpx.core.query import _escape_sql_string
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.writers.pg import PgWriter
 
@@ -75,210 +89,116 @@ _PRECURSOR_QVALUE_COL = "Q.Value"
 # Present when DIA-NN ran with --report-decoys (1 = decoy precursor).
 _DECOY_COL = "Decoy"
 
-# DIA-NN decoy protein-accession prefixes (mirrors feature_adapter is_decoy logic).
-_DECOY_PREFIXES = ("DECOY_", "decoy_", "rev_", "REV_")
-
-# Proteotypic flags as they appear after ``astype(str)`` for int, float and bool columns.
+# Proteotypic flags in a text column: int, float and bool flags as they print.
 _PROTEOTYPIC_VALUES = ("1", "1.0", "True")
-
-# Protein-group scores DIA-NN repeats on every precursor row of a group and
-# channel, with whether higher is better. A plexDIA report gives each channel its
-# own. Older reports may omit any of them.
-_CHANNEL_SCORES = {
-    "global_qvalue": False,
-    "pg_qvalue": False,
-    "gg_qvalue": False,
-    "pg_pep": False,
-    "lib_pg_qvalue": False,
-    "protein_qvalue": False,
-    "pg_maxlfq_quality": True,
-    "genes_maxlfq_quality": True,
-}
-
-# Protein-group scores carried in additional_scores (pg.md); pg_qvalue is the flat column only.
-_ADDITIONAL_SCORES = ("pg_pep", "lib_pg_qvalue", "protein_qvalue", "pg_maxlfq_quality", "genes_maxlfq_quality")
-
-# Additional protein-group quantities and their intensity names (pg.md). PG.MaxLFQ
-# ("lfq") is the primary intensity instead when the report has no PG.Quantity.
-_ADDITIONAL_QUANTITIES = (
-    ("lfq", "maxlfq"),
-    ("pg_normalised", "normalize_intensity"),
-    ("pg_topn", "topn"),
-    ("genes_maxlfq", "genes_maxlfq"),
-    ("genes_maxlfq_unique", "genes_maxlfq_unique"),
-    ("genes_topn", "genes_topn"),
-)
 
 # Protein-group quantities, aggregated per (group, run, channel).
 _QUANTITY_COLUMNS = ("pg_quantity_raw", *(alias for alias, _ in _ADDITIONAL_QUANTITIES))
 
-_GROUP_KEYS = ["pg_membership_key", "run_file_name"]
+# The relation a batch's report rows are registered as for the aggregation queries.
+_ROWS_VIEW = "diann_pg_batch_rows"
+
+# One row per (protein group, run): its smallest producer representation, the
+# batch positions of its first rows in report order with a name and with a gene,
+# and its distinct stripped sequences and features, overall and among proteotypic
+# rows.
+_GROUPS_SQL = f"""
+    SELECT
+        _key,
+        _run,
+        min(_raw) AS _leader,
+        arg_min(_row, _order) FILTER (WHERE _has_names) AS _names_row,
+        arg_min(_row, _order) FILTER (WHERE _has_genes) AS _genes_row,
+        count(DISTINCT _sequence) AS total_sequences,
+        count(DISTINCT _sequence) FILTER (WHERE _proteotypic) AS unique_sequences,
+        count(DISTINCT _feature) AS total_features,
+        count(DISTINCT _feature) FILTER (WHERE _proteotypic) AS unique_features
+    FROM {_ROWS_VIEW}
+    WHERE _key >= 0
+    GROUP BY _key, _run
+    ORDER BY _key, _run
+"""
 
 
-def _pg_members(value) -> list[str]:
-    """Return the deduplicated, sorted protein-group membership."""
-    if pd.isna(value):
-        return []
-    return sorted({part.strip() for part in str(value).split(";") if part.strip()})
+def _best_sql(column: str, higher_better: bool) -> str:
+    """SQL for a score's best value in a group; a zero best keeps the sign of the first zero in report order."""
+    best = f"{'max' if higher_better else 'min'}({column})"
+    return f"CASE WHEN {best} = 0 THEN arg_min({column}, _order) FILTER (WHERE {column} = 0) ELSE {best} END AS {column}"
 
 
-def _canonical_pg_membership(value) -> str:
-    """Return one order-independent key for a DIA-NN protein group."""
-    return ";".join(_pg_members(value))
+# One row per (protein group, run, channel). PG.Quantity / PG.MaxLFQ are
+# protein-group-level values that DIA-NN repeats identically on every precursor
+# row of a group within a run and channel, so a group's rows should agree. When
+# annotation noise merges rows that disagree on the quantity, picking the "first"
+# row makes the emitted intensity depend on SQL row order, which is undefined. The
+# max of the measured values is deterministic, order-independent, and equal to the
+# shared value in the normal (consistent) case; the conflict flag keeps a real
+# disagreement visible. A score takes its best value.
+_CHANNELS_SQL = (
+    "SELECT _key, _run, _label, "
+    + ", ".join(
+        [f"max({column}) AS {column}, min({column}) < max({column}) AS _conflict_{column}" for column in _QUANTITY_COLUMNS]
+        + [_best_sql(column, higher_better) for column, higher_better in _CHANNEL_SCORES.items()]
+    )
+    + f" FROM {_ROWS_VIEW} WHERE _key >= 0 AND _label >= 0 GROUP BY _key, _run, _label ORDER BY _key, _run, _label"
+)
 
 
-def _numeric(series: pd.Series) -> pd.Series:
+def _codes(values: pa.ChunkedArray) -> pa.Array:
+    """One integer per distinct value, null for null, to count distinct values by."""
+    return pc.dictionary_encode(values.combine_chunks()).indices
+
+
+def _floats(values: pa.ChunkedArray) -> np.ndarray:
+    """A float column as float64, NaN for null."""
+    return pc.fill_null(values, np.nan).to_numpy()
+
+
+def _numeric(column: pa.ChunkedArray) -> np.ndarray:
     """Vectorised ``safe_float``: float64 values, NaN where missing or not numeric."""
-    return pd.to_numeric(series, errors="coerce").astype("float64")
+    if pa.types.is_string(column.type) or pa.types.is_large_string(column.type):
+        return pd.to_numeric(column.to_pandas(), errors="coerce").to_numpy(dtype="float64")
+    return _floats(pc.cast(column, pa.float64(), safe=False))
 
 
-def _positive(series: pd.Series) -> pd.Series:
+def _positive(column: pa.ChunkedArray) -> np.ndarray:
     """Positive quantities as float64, NaN for missing, NaN, zero or negative values.
 
     DIA-NN writes 0 for a quantity it did not compute: QuantUMS (DIA-NN 2.x)
     reports ``PG.MaxLFQ = 0`` for an identified group it could not quantify, and
     leaves the group's pg_matrix cell empty. pg.md represents that sentinel as null.
     """
-    values = _numeric(series)
-    return values.where(values > 0)
+    values = _numeric(column)
+    return np.where(values > 0, values, np.nan)
 
 
-def _optional(value: float) -> float | None:
-    """Map a NaN from a float64 column to None."""
-    return None if math.isnan(value) else value
+def _proteotypic(column: pa.ChunkedArray) -> pa.ChunkedArray:
+    """Whether DIA-NN flags each row proteotypic: 1 in a numeric column, true in a boolean one, or their text."""
+    if pa.types.is_boolean(column.type):
+        flags = column
+    elif pa.types.is_integer(column.type) or pa.types.is_floating(column.type):
+        flags = pc.equal(column, 1)
+    else:
+        flags = pc.is_in(pc.cast(column, pa.string()), value_set=pa.array(_PROTEOTYPIC_VALUES))
+    return pc.fill_null(flags, False)
 
 
-def _split_annotation(value) -> list[str] | None:
-    """Split a ``;``-separated name/gene annotation, None when absent."""
-    return str(value).split(";") if pd.notna(value) and value else None
+def _annotated(column: pa.ChunkedArray) -> pa.ChunkedArray:
+    """Whether each row has a non-empty name or gene annotation."""
+    return pc.fill_null(pc.not_equal(_text(column), ""), False)
 
 
-def _aggregate_groups(frame: pd.DataFrame) -> pd.DataFrame:
-    """Aggregate one value per (protein group, run) for the fields shared by its channels.
-
-    The leader is taken from the smallest producer representation so it does not
-    depend on row order. Names and genes take the first non-empty value, so
-    inconsistent per-precursor annotations do not split a group into
-    duplicate-identity records. Counts are distinct stripped sequences and
-    precursors, overall and among proteotypic rows.
-    """
-    proteotypic = frame["proteotypic"].astype(str).isin(_PROTEOTYPIC_VALUES)
-    feature_col = "precursor_id" if "precursor_id" in frame.columns else "stripped_sequence"
-    # Rank the distinct producer representations once, so the smallest per group
-    # is an integer minimum instead of a string comparison per group.
-    leader_codes, leader_sources = pd.factorize(frame["pg_accessions"], sort=True)
-    groups = (
-        frame.assign(
-            leader_code=leader_codes,
-            pg_names=frame["pg_names"].where(frame["pg_names"] != ""),
-            gg_accessions=frame["gg_accessions"].where(frame["gg_accessions"] != ""),
-            unique_sequence=frame["stripped_sequence"].where(proteotypic),
-            unique_feature=frame[feature_col].where(proteotypic),
-        )
-        .groupby(_GROUP_KEYS, sort=True, dropna=False)
-        .agg(
-            leader_code=("leader_code", "min"),
-            pg_names=("pg_names", "first"),
-            gg_accessions=("gg_accessions", "first"),
-            total_sequences=("stripped_sequence", "nunique"),
-            unique_sequences=("unique_sequence", "nunique"),
-            total_features=(feature_col, "nunique"),
-            unique_features=("unique_feature", "nunique"),
-        )
-    )
-    groups["leader_source"] = np.asarray(leader_sources)[groups.pop("leader_code").to_numpy()]
-    return groups
-
-
-def _matrix_fallback(groups: pd.DataFrame, pg_matrix_indexed: pd.DataFrame) -> list[float | None]:
-    """Return each group's PG matrix quantity, None when missing, NaN, zero or negative."""
-    runs = groups.index.get_level_values("run_file_name")
+def _matrix_fallback(keys: list[str], runs: list[str], pg_matrix_indexed: pd.DataFrame) -> np.ndarray:
+    """Return each (group, run) pair's PG matrix quantity, NaN when missing, NaN, zero or negative."""
+    runs = pd.Index(runs)
     matrix_runs = [run for run in runs.unique() if run in pg_matrix_indexed.columns]
-    values = np.full(len(groups), np.nan)
+    values = np.full(len(keys), np.nan)
     if matrix_runs:
-        rows = pg_matrix_indexed.index.get_indexer(groups.index.get_level_values("pg_membership_key"))
+        rows = pg_matrix_indexed.index.get_indexer(keys)
         cols = pd.Index(matrix_runs).get_indexer(runs)
         found = (rows >= 0) & (cols >= 0)
         values[found] = pg_matrix_indexed[matrix_runs].to_numpy(dtype="float64")[rows[found], cols[found]]
-    return [None if math.isnan(value) or value <= 0 else value for value in values.tolist()]
-
-
-def _channel_quantities(label: str, values: dict[str, float | None]) -> tuple[dict, dict | None]:
-    """Build one channel's intensity and additional-intensity entries.
-
-    Raw PG.Quantity is preferred for the primary value. Reports that omit it use
-    MaxLFQ as a compatibility fallback; the experimental channel remains the
-    label, while "maxlfq" is recorded as the algorithm name in
-    additional_intensities. A channel with no quantity keeps its label with a
-    null intensity, since the group was identified in the run.
-    """
-    raw_quantity, maxlfq = values["pg_quantity_raw"], values["lfq"]
-    primary = raw_quantity if raw_quantity is not None else maxlfq
-    intensity = {"label": label, "intensity": primary, "cv_params": None}
-    if primary is not None:
-        method = "PG.Quantity" if raw_quantity is not None else "PG.MaxLFQ"
-        intensity["cv_params"] = [{"cv_name": "quantification_method", "cv_value": method}]
-    entries = [
-        {"intensity_name": name, "intensity_value": values[alias]}
-        for alias, name in _ADDITIONAL_QUANTITIES
-        if values[alias] is not None and not (alias == "lfq" and raw_quantity is None)
-    ]
-    return intensity, {"label": label, "intensities": entries} if entries else None
-
-
-def _membership_fields(key: str) -> tuple[list[str], bool, bool]:
-    """Return the members, decoy flag and contaminant flag of a canonical membership key.
-
-    A PG made up ENTIRELY of decoy proteins is a decoy group. DIA-NN reports a
-    decoy precursor under its target's protein group and flags it only in the
-    ``Decoy`` column, so ``_process_batch`` selects those accessions with a
-    ``DECOY_`` prefix; the prefix also covers decoy entries of a target-decoy FASTA.
-    """
-    members = _pg_members(key)
-    is_decoy = all(acc.startswith(_DECOY_PREFIXES) for acc in members)
-    return members, is_decoy, any(is_contaminant_accession(acc) for acc in members)
-
-
-def _pg_record(
-    row,
-    channel,
-    membership: tuple[list[str], bool, bool],
-    quantities: tuple[dict, dict | None],
-    additional_scores: list[dict] | None,
-) -> dict:
-    """Build one natural pg record from an aggregated (protein group, run) row and one of its channels."""
-    pg_accessions, is_decoy, contaminant = membership
-    intensity, additional = quantities
-    gg_accessions = _split_annotation(row.gg_accessions)
-    peptide_count = max(row.total_sequences, 1)
-    return {
-        "pg_accessions": pg_accessions,
-        "pg_names": _split_annotation(row.pg_names),
-        "gg_accessions": gg_accessions,
-        "gg_names": gg_accessions,  # Gene symbols serve as both accession and name
-        "gg_qvalue": _optional(channel.gg_qvalue),
-        "anchor_protein": row.leader_source.split(";", 1)[0].strip() or pg_accessions[0],
-        "grouped_runs": [row.run_file_name],
-        "global_qvalue": _optional(channel.global_qvalue),
-        "pg_qvalue": _optional(channel.pg_qvalue),
-        "intensities": [intensity],
-        "additional_intensities": [additional] if additional else None,
-        "is_decoy": is_decoy,
-        "contaminant": contaminant,
-        "peptides": [{"protein_name": acc, "peptide_count": peptide_count} for acc in pg_accessions],
-        "peptide_counts": {
-            "unique_sequences": row.unique_sequences,
-            "total_sequences": row.total_sequences,
-        },
-        "feature_counts": {
-            "unique_features": row.unique_features,
-            "total_features": row.total_features,
-        },
-        "sequence_coverage": None,
-        "molecular_weight": None,
-        "additional_scores": additional_scores,
-        "cv_params": None,
-    }
+    return np.where(values > 0, values, np.nan)
 
 
 class DiannPgAdapter(DiaNNBaseAdapter):
@@ -342,21 +262,29 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         runs = self._get_unique_runs()
 
         quantified = 0
-        with PgWriter(output_path, creator=creator, struct_tables="diann") as writer:
+        batches = list(self._run_batches(validate_identifier(self._resolved_pg["run_file_name"]), runs, batch_rows))
+        # A worker thread queries the next batch's rows, on its own cursor, while this one is aggregated and written.
+        with (
+            PgWriter(output_path, creator=creator, struct_tables="diann") as writer,
+            self._conn.cursor() as cursor,
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="qpx-diann-pg-batch") as pool,
+        ):
+
+            def query(batch_runs: list[str]) -> pa.Table:
+                return cursor.sql(self._build_batch_sql(batch_runs, report_cols, channel_col, qvalue_threshold)).to_arrow_table()
+
+            pending = pool.submit(query, batches[0]) if batches else None
             done = 0
-            for batch_runs in self._run_batches(validate_identifier(self._resolved_pg["run_file_name"]), runs, batch_rows):
+            for index, batch_runs in enumerate(batches):
                 self.logger.info("Processing PG runs %d-%d of %d", done + 1, done + len(batch_runs), len(runs))
                 done += len(batch_runs)
-                records = self._process_batch(
-                    batch_runs,
-                    pg_matrix_indexed,
-                    report_cols,
-                    channel_col,
-                    qvalue_threshold=qvalue_threshold,
-                )
-                if records:
-                    quantified += sum(record["intensities"][0]["intensity"] is not None for record in records)
-                    writer.write_batch(records)
+                report = pending.result()
+                pending = pool.submit(query, batches[index + 1]) if index + 1 < len(batches) else None
+                table = self._process_batch(report, pg_matrix_indexed, writer.record_schema, channel_col)
+                if table is not None:
+                    entries = table.column("intensities").combine_chunks().flatten()
+                    quantified += len(entries) - entries.field("intensity").null_count
+                    writer.write_record_table(table)
 
         if runs and not quantified:
             self.logger.warning(
@@ -435,6 +363,7 @@ class DiannPgAdapter(DiaNNBaseAdapter):
                 select_parts.append(f'"{raw_name}" AS {alias}')
         if channel_col:
             select_parts.append("cl.canonical_label AS channel_label")
+        select_parts.append("report.file_row_number AS report_row")
 
         # Push run_file_name extension stripping into SQL
         run_col = r["run_file_name"]
@@ -472,7 +401,7 @@ class DiannPgAdapter(DiaNNBaseAdapter):
                 threshold=str(float(qvalue_threshold)),
             )
 
-        placeholders = ", ".join(["?" for _ in runs])
+        placeholders = ", ".join(f"'{_escape_sql_string(str(run))}'" for run in runs)
         channel_join = ""
         if channel_col:
             channel_join = sql_build(
@@ -495,86 +424,151 @@ class DiannPgAdapter(DiaNNBaseAdapter):
 
     def _process_batch(
         self,
-        runs: list[str],
+        report: pa.Table,
         pg_matrix_indexed: pd.DataFrame | None,
-        actual_report_cols: set[str],
+        schema: pa.Schema,
         channel_col: str | None = None,
-        qvalue_threshold: Optional[float] = None,
-    ) -> list[dict]:
-        """Process a batch of runs for PG quantification."""
-        stmt = self._build_batch_sql(runs, actual_report_cols, channel_col, qvalue_threshold)
-        report_df = self._conn.execute(stmt, runs).df()
+    ) -> pa.Table | None:
+        """Aggregate the *report* rows of a batch of runs, as ``_build_batch_sql`` selects them, into natural pg records on *schema*, None when it has none.
 
-        if report_df.empty:
-            return []
-
-        # Use SQL-computed clean run names
-        report_df["run_file_name"] = report_df["run_file_name_clean"]
-        report_df.drop(columns=["run_file_name_clean"], inplace=True)
-        # Canonicalise each distinct producer representation once, not once per row.
-        raw_groups = report_df["pg_accessions"]
-        report_df["pg_membership_key"] = raw_groups.map({raw: _canonical_pg_membership(raw) for raw in raw_groups.unique()})
-        report_df = report_df[report_df["pg_membership_key"] != ""]
-
-        # Aggregate per protein group per run — one record per (pg_accessions, run).
-        # Grouping additionally on pg_names/gg_accessions would split a single
-        # protein group into multiple records when DIA-NN emits inconsistent
-        # name/gene annotations across a group's precursor rows; those records
-        # share the same (pg_accessions, grouped_runs, label) identity and would
-        # collide on pg_id. Names/genes are instead derived within the group
-        # (first non-null), so annotation noise no longer splits a group.
-        groups = _aggregate_groups(report_df)
-        channels = self._aggregate_channels(report_df, groups.index)
-        fallback = None
-        if pg_matrix_indexed is not None and "channel_label" not in report_df.columns:
-            fallback = _matrix_fallback(groups, pg_matrix_indexed)
-        return self._build_pg_records(groups, channels, fallback)
-
-    def _aggregate_channels(self, frame: pd.DataFrame, group_index: pd.MultiIndex) -> pd.DataFrame:
-        """Collapse each (group, run, channel) to one quantity and one value per score.
-
-        PG.Quantity / PG.MaxLFQ are protein-group-level values that DIA-NN repeats
-        identically on every precursor row of a group within a run and channel,
-        so a group's rows should agree. When annotation noise merges rows that
-        disagree on the quantity, picking the "first" row makes the emitted
-        intensity depend on SQL row order, which is undefined. The max of the
-        measured values is deterministic, order-independent, and equal to the
-        shared value in the normal (consistent) case; a warning keeps a real
-        disagreement visible. A score takes its best value. Rows are indexed by
-        the group's position in *group_index* and the label.
+        There is one record per (protein group, run, channel). Grouping additionally
+        on pg_names/gg_accessions would split a single protein group into multiple
+        records when DIA-NN emits inconsistent name/gene annotations across a
+        group's precursor rows; those records share the same (pg_accessions,
+        grouped_runs, label) identity and would collide on pg_id. Names/genes are
+        instead derived within the group (first non-empty in report order), so
+        annotation noise no longer splits a group.
         """
-        present = [column for column in _QUANTITY_COLUMNS if column in frame.columns]
-        values = pd.DataFrame({column: _positive(frame[column]) for column in present}, index=frame.index)
-        for column in _CHANNEL_SCORES:
-            values[column] = _numeric(frame[column]) if column in frame.columns else float("nan")
-        values["group"] = frame.groupby(_GROUP_KEYS, sort=True, dropna=False).ngroup()
-        values["label"] = frame["channel_label"] if "channel_label" in frame.columns else "LFQ"
-        grouped = values.groupby(["group", "label"], sort=True)
-        channels = pd.DataFrame(index=grouped.size().index)
-        conflicting = np.zeros(len(channels), dtype=bool)
-        for column in _QUANTITY_COLUMNS:
-            channels[column] = grouped[column].max() if column in present else float("nan")
-            if column in present:
-                conflicting |= (grouped[column].nunique() > 1).to_numpy()
-        for column, higher_better in _CHANNEL_SCORES.items():
-            channels[column] = grouped[column].max() if higher_better else grouped[column].min()
-        if conflicting.any():
-            self._warn_conflicting_quantities(values, channels.index[conflicting], present, group_index)
-        return channels
+        codes = _batch_codes(report, channel_col)
+        if codes is None:
+            return None
+        quantities = {column: _positive(report.column(column)) for column in _QUANTITY_COLUMNS if column in report.column_names}
+        groups, channels = self._aggregate(report, codes.row_key, codes.raw_rank, codes.run_rank, codes.label_rank, quantities)
+        if channels.num_rows == 0:
+            return None
+
+        group_key = groups.column("_key").to_numpy()
+        group_run = groups.column("_run").to_numpy()
+        runs = len(codes.run_names)
+        owner = np.searchsorted(
+            group_key * runs + group_run, channels.column("_key").to_numpy() * runs + channels.column("_run").to_numpy()
+        )
+        self._warn_batch_conflicts(channels, codes, quantities)
+        values = {column: _floats(channels.column(column)) for column in _QUANTITY_COLUMNS}
+        if pg_matrix_indexed is not None and not channel_col:
+            fallback = _matrix_fallback(
+                [codes.keys[k] for k in group_key], [codes.run_names[r] for r in group_run], pg_matrix_indexed
+            )
+            values["lfq"] = np.where(np.isnan(values["lfq"]), fallback[owner], values["lfq"])
+        labels = pa.array(codes.labels, pa.string()).take(channels.column("_label").to_numpy())
+        columns = {
+            **_record_columns(schema, report, groups, channels, codes, owner),
+            **_intensity_columns(schema, labels, values),
+            "additional_scores": _additional_scores(schema, self._batch_scores(channels)),
+        }
+        return pa.Table.from_arrays(
+            [columns[field.name] if field.name in columns else pa.nulls(channels.num_rows, field.type) for field in schema],
+            schema=schema,
+        )
+
+    def _warn_batch_conflicts(self, channels: pa.Table, codes: _BatchCodes, quantities: dict[str, np.ndarray]) -> None:
+        """Warn about the pg records of *channels* whose report rows disagree on a quantity."""
+        conflicts = np.column_stack(
+            [pc.fill_null(channels.column(f"_conflict_{column}"), False).to_numpy() for column in _QUANTITY_COLUMNS]
+        )
+        if not conflicts.any():
+            return
+        key = channels.column("_key").to_numpy()
+        run = channels.column("_run").to_numpy()
+        label = channels.column("_label").to_numpy()
+        runs, labels = len(codes.run_names), len(codes.labels)
+        row_codes = (codes.row_key * runs + codes.run_rank) * labels + codes.label_rank
+        channel_codes = (key * runs + run) * labels + label
+        self._warn_conflicting_quantities(
+            np.where((codes.row_key >= 0) & (codes.label_rank >= 0), row_codes, -1),
+            quantities,
+            [(channel_codes[i], codes.keys[key[i]], codes.run_names[run[i]]) for i in np.flatnonzero(conflicts.any(axis=1))],
+        )
+
+    def _batch_scores(self, channels: pa.Table) -> np.ndarray:
+        """The additional scores of each pg record of *channels*, a column per name; the names found are noted."""
+        scores = np.column_stack([_floats(channels.column(name)) for name in _ADDITIONAL_SCORES])
+        if channels.column("pg_qvalue").null_count < channels.num_rows:
+            # The pg_qvalue column takes the CV term of the score of that name in the ontology.
+            self._discovered_scores.add("pg_qvalue")
+        self._discovered_scores.update(name for name, found in zip(_ADDITIONAL_SCORES, ~np.isnan(scores).all(axis=0)) if found)
+        return scores
+
+    def _aggregate(
+        self,
+        report: pa.Table,
+        row_key: np.ndarray,
+        raw_rank: np.ndarray,
+        run_rank: np.ndarray,
+        label_rank: np.ndarray,
+        quantities: dict[str, np.ndarray],
+    ) -> tuple[pa.Table, pa.Table]:
+        """Aggregate the report rows per (protein group, run) and per (protein group, run, channel).
+
+        Rows are keyed by the ranks of their group key, run, producer representation
+        and label, -1 where they have none; *quantities* holds each report quantity
+        column, NaN where not positive. Both results are ordered by those ranks.
+        A pick of a group's first row follows the report's row order.
+        """
+        rows = report.num_rows
+        sequences = _codes(report.column("stripped_sequence"))
+        features = _codes(report.column("precursor_id")) if "precursor_id" in report.column_names else sequences
+        missing = pa.nulls(rows, pa.float64())
+        table = pa.table(
+            {
+                "_key": row_key,
+                "_run": run_rank,
+                "_raw": raw_rank,
+                "_label": label_rank,
+                "_row": np.arange(rows),
+                "_order": report.column("report_row"),
+                "_has_names": _annotated(report.column("pg_names")),
+                "_has_genes": _annotated(report.column("gg_accessions")),
+                "_sequence": sequences,
+                "_feature": features,
+                "_proteotypic": _proteotypic(report.column("proteotypic")),
+                **{
+                    column: pa.array(quantities[column], from_pandas=True) if column in quantities else missing
+                    for column in _QUANTITY_COLUMNS
+                },
+                **{
+                    column: pa.array(_numeric(report.column(column)), from_pandas=True)
+                    if column in report.column_names
+                    else missing
+                    for column in _CHANNEL_SCORES
+                },
+            }
+        )
+        self._conn.register(_ROWS_VIEW, table)
+        groups = self._conn.sql(_GROUPS_SQL).to_arrow_table()
+        channels = self._conn.sql(_CHANNELS_SQL).to_arrow_table()
+        self._conn.unregister(_ROWS_VIEW)
+        return groups, channels
 
     def _warn_conflicting_quantities(
         self,
-        values: pd.DataFrame,
-        conflicts: pd.MultiIndex,
-        present: list[str],
-        group_index: pd.MultiIndex,
+        row_codes: np.ndarray,
+        quantities: dict[str, np.ndarray],
+        conflicts: list[tuple[int, str, str]],
     ) -> None:
-        """Warn for each (group, run, channel) whose finite quantities disagree."""
-        rows = values[values["group"].isin(conflicts.get_level_values("group"))]
-        for (group, _label), channel_rows in rows.groupby(["group", "label"], sort=True):
-            pg_acc, run_file_name = group_index[group]
-            for column in present:
-                finite = sorted(set(channel_rows[column].dropna().tolist()))
+        """Warn for each conflicting (group, run, channel) about each quantity whose positive values disagree.
+
+        *row_codes* gives each report row's channel code, -1 for none; *conflicts*
+        holds the code, group key and run of each conflicting channel, in channel
+        order; *quantities* holds each report quantity column, NaN where not positive.
+        """
+        order = np.argsort(row_codes, kind="stable")
+        ordered = row_codes[order]
+        for code, pg_acc, run_file_name in conflicts:
+            rows = order[np.searchsorted(ordered, code, "left") : np.searchsorted(ordered, code, "right")]
+            for column, values in quantities.items():
+                found = values[rows]
+                finite = sorted(set(found[~np.isnan(found)].tolist()))
                 if len(finite) > 1:
                     self.logger.warning(
                         "Protein group %s in run %s has conflicting %s values %s; using max (%s) deterministically.",
@@ -584,41 +578,3 @@ class DiannPgAdapter(DiaNNBaseAdapter):
                         finite,
                         finite[-1],
                     )
-
-    def _build_pg_records(
-        self,
-        groups: pd.DataFrame,
-        channels: pd.DataFrame,
-        fallback: list[float | None] | None,
-    ) -> list[dict]:
-        """Build one natural pg record per channel of each (protein group, run) row of *groups*.
-
-        *fallback* holds the label-free PG matrix quantity of each group, used for
-        a missing MaxLFQ.
-        """
-        group_rows = list(groups.reset_index().itertuples(index=False))
-        membership = {key: _membership_fields(key) for key in groups.index.unique("pg_membership_key")}
-        records: list[dict] = []
-        for channel in channels.reset_index().itertuples(index=False):
-            row = group_rows[channel.group]
-            values = {column: _optional(getattr(channel, column)) for column in _QUANTITY_COLUMNS}
-            if values["lfq"] is None and fallback is not None:
-                values["lfq"] = fallback[channel.group]
-            quantities = _channel_quantities(str(channel.label), values)
-            records.append(
-                _pg_record(row, channel, membership[row.pg_membership_key], quantities, self._additional_scores(channel))
-            )
-        return records
-
-    def _additional_scores(self, channel) -> list[dict] | None:
-        """Return the PG scores without a dedicated pg column, tracking their names."""
-        if _optional(channel.pg_qvalue) is not None:
-            # The pg_qvalue column takes the CV term of the score of that name in the ontology.
-            self._discovered_scores.add("pg_qvalue")
-        scores = []
-        for name in _ADDITIONAL_SCORES:
-            value = _optional(getattr(channel, name))
-            if value is not None:
-                self._discovered_scores.add(name)
-                scores.append({"score_name": name, "score_value": value, "higher_better": _CHANNEL_SCORES[name]})
-        return scores or None

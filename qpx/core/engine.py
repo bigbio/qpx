@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import re
+import tempfile
 import threading
 from pathlib import Path
 
@@ -80,6 +81,47 @@ def duckdb_defaults(
             # Spill files of a connection still open keep the folder.
             with contextlib.suppress(OSError):
                 spill.rmdir()
+
+
+class TempFile:
+    """A new empty file in a connection's ``temp_directory``, for a copy of an input.
+
+    DuckDB removes only a spill folder it created itself, so :meth:`remove` also removes
+    the folder once it is empty if :meth:`create` created it. Remove the file after closing the
+    connections that spill there: one that spilled fails its next spill once the folder is gone.
+    """
+
+    def __init__(self, path: str, created_folder: str | None):
+        self.path = path
+        self._created_folder = created_folder
+
+    @classmethod
+    def create(cls, conn: duckdb.DuckDBPyConnection, prefix: str, suffix: str) -> TempFile:
+        """Create the file in *conn*'s ``temp_directory``, and the folder if it is missing."""
+        folder = os.path.abspath(conn.execute("SELECT current_setting('temp_directory')").fetchone()[0])
+        created_folder = None
+        while True:
+            try:
+                handle, path = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=folder)
+                break
+            except FileNotFoundError:
+                if os.path.islink(folder):
+                    raise  # it links to a missing folder, which making the folder cannot fix
+                # Missing, or removed since by another process that had made it and emptied it;
+                # another process may also make it again first.
+                with contextlib.suppress(FileExistsError):
+                    os.makedirs(folder)
+                created_folder = folder
+        os.close(handle)
+        return cls(path, created_folder)
+
+    def remove(self) -> None:
+        """Remove the file, and the folder if this created it and nothing else is left in it."""
+        os.remove(self.path)
+        if self._created_folder:
+            # Spill files of a connection still open keep the folder.
+            with contextlib.suppress(OSError):
+                os.rmdir(self._created_folder)
 
 
 def _set_resources(

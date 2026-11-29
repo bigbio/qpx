@@ -44,18 +44,13 @@ def _write_diann_views(converter, options: dict, prefix: str) -> None:
     qvalue_threshold = options["qvalue_threshold"]
     pg_matrix_path = options["pg_matrix_path"]
     project_accession = options["project_accession"]
-    converter.convert_features(
+    converter.convert_features_and_pg(
         mzml_info_folder=mzml_info_folder,
         qvalue_threshold=qvalue_threshold,
         output_folder=output_folder,
         output_prefix=output_prefix,
         fragments=options["fragments"],
-    )
-    converter.convert_pg(
         pg_matrix_path=pg_matrix_path,
-        output_folder=output_folder,
-        output_prefix=output_prefix,
-        qvalue_threshold=qvalue_threshold,
     )
 
     converter.convert_mz(
@@ -173,6 +168,7 @@ def convert_diann_cmd(**kwargs):
     prefix = output_prefix or "diann"
 
     from qpx.converters.diann import DiaNNConverter
+    from qpx.transforms.accession_normalizer import ACCESSION_VIEWS, written_bare
 
     converter = DiaNNConverter(
         report_path=report_path,
@@ -181,9 +177,10 @@ def convert_diann_cmd(**kwargs):
         max_cpus=max_cpus,
         diann_log=str(diann_log) if diann_log else None,
     )
-    _write_diann_views(converter, kwargs, prefix)
-
-    _finish_conversion(output_folder, prefix, project_accession, metadata, fasta=fasta, mudata=mudata)
+    # A FASTA fills protein properties from the accessions as converted, before they are normalized.
+    with written_bare(output_folder, prefix, () if fasta else ACCESSION_VIEWS):
+        _write_diann_views(converter, kwargs, prefix)
+        _finish_conversion(output_folder, prefix, project_accession, metadata, fasta=fasta, mudata=mudata)
 
     click.echo(f"DIA-NN conversion complete. Output: {output_folder}")
 

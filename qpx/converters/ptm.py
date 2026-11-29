@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import logging
 import math
+import operator
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Mapping
-from functools import lru_cache
+from functools import lru_cache, reduce
 from typing import NamedTuple, Optional, Tuple
 
 # ---------------------------------------------------------------------------
@@ -747,6 +748,9 @@ def from_proforma(
         (``{name, accession, positions}``) per QPX schema, or ``None``
         if no modifications.
     """
+    if peptidoform == sequence and "(" not in peptidoform:
+        # An unmodified peptide, which _from_proforma_impl returns without modifications.
+        return peptidoform, None
     if meta is None and site_scores is None:
         return _from_proforma_cached(peptidoform, sequence)
     return _from_proforma_impl(peptidoform, sequence, meta, site_scores)
@@ -764,6 +768,10 @@ def _sum_sequence_mass(modified_seq: str) -> Optional[float]:
     as well as the ProForma N-term separator ``-`` and the ``?`` that ends
     modifications of unknown position.
     """
+    if modified_seq.isascii() and modified_seq.isalpha() and modified_seq.isupper():
+        # Residues only: the same left-to-right sum, without the per-character branches.
+        masses = list(map(AA_MASS.get, modified_seq))
+        return None if None in masses else reduce(operator.add, masses, 0.0)
     mass = 0.0
     i = 0
     n = len(modified_seq)
@@ -789,7 +797,17 @@ def _sum_sequence_mass(modified_seq: str) -> Optional[float]:
     return mass
 
 
-@lru_cache(maxsize=16384)
+# The distinct peptidoforms of a whole dataset, which its views look up in turn.
+PEPTIDE_CACHE_SIZE = 1 << 17
+
+
+@lru_cache(maxsize=PEPTIDE_CACHE_SIZE)
+def _neutral_mass(modified_seq: str) -> Optional[float]:
+    """Neutral mass of *modified_seq*, ``None`` when a modification has no known mass."""
+    mass = _sum_sequence_mass(modified_seq)
+    return None if mass is None else mass + WATER_MASS
+
+
 def compute_precursor_mz(modified_seq: str, charge: int) -> Optional[float]:
     """Compute theoretical precursor m/z for a modified peptide.
 
@@ -805,10 +823,9 @@ def compute_precursor_mz(modified_seq: str, charge: int) -> Optional[float]:
     """
     if not modified_seq or charge <= 0:
         return None
-    mass = _sum_sequence_mass(modified_seq)
-    if mass is None:
+    neutral_mass = _neutral_mass(modified_seq)
+    if neutral_mass is None:
         return None
-    neutral_mass = mass + WATER_MASS
     return (neutral_mass + charge * PROTON_MASS) / charge
 
 

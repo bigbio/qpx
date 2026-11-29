@@ -127,7 +127,7 @@ The `convert` command group provides converters for multiple proteomics software
 
 | Converter | Options | What sets the peak | If it runs out of memory |
 | --- | --- | --- | --- |
-| `diann` | `--max-memory` | DuckDB, plus Python columns of about one million report rows at a time. A 10× Parquet report peaked at 3.8 GB by default or with `8GB`, and at 2.4 GB with `2GB` | Lower `--max-memory` and put `--temp-dir` on a large disk. Convert a Parquet report rather than a TSV one |
+| `diann` | `--max-memory` | DuckDB, plus Arrow columns of about one million report rows at a time; the pg view is converted after the features. A Parquet report of 270 runs peaked at 1.9 GiB by default, as with `8GB` or `2GB` | Lower `--max-memory` and put `--temp-dir` on a large disk. Convert a Parquet report rather than a TSV one |
 | `spectronaut`, `cdap`, `quantms-msstats` | `--max-memory` | DuckDB plus one batch of Python rows | Lower `--max-memory` and put `--temp-dir` on a large disk |
 | `proteome-discoverer` | `--max-memory` | DuckDB holds the PSM export twice, once per view; `Proteins.txt` is read whole in pandas | Lower `--max-memory`, then use a machine with more RAM |
 | `fragpipe` | `--max-memory` | DuckDB, batches in pandas and the protein table | Lower `--max-memory`, then use a machine with more RAM |
@@ -228,7 +228,7 @@ Output files generated:
 
 **Issue**: Out of memory errors with large files
 
-- **Solution**: Lower `--max-memory`, do not raise it: see [Memory](#memory). A Parquet report is read in place; a TSV report is first converted once to a temporary Parquet file in the temp directory (`--temp-dir`).
+- **Solution**: Lower `--max-memory`, do not raise it: see [Memory](#memory). A TSV report, or a Parquet report with row groups of more than about 500,000 rows (DIA-NN writes millions per group), is first copied once to a temporary Parquet file in the temp directory (`--temp-dir`); other Parquet reports are read in place.
 
 **Issue**: Slow processing
 

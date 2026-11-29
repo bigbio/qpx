@@ -45,6 +45,9 @@ _CV_MAPPINGS = [
     ("Precursor.Lib.Index", "diann_precursor_lib_index"),
 ]
 
+# The scores of _SCORE_MAPPINGS stored as the typed feature columns of their name, not in additional_scores.
+_TYPED_SCORES = ("precursor_qvalue", "global_qvalue")
+
 # Ion mobility fields and cv columns. For data acquired without ion mobility
 # separation, DIA-NN reports IM (IM.Start / IM.Stop), Predicted.IM and
 # Predicted.iIM as 0; DIA-NN 1.8 also writes iIM = 0, while DIA-NN 2.x reports a
@@ -215,22 +218,28 @@ def _build_ion_mobility_select_parts(resolved: dict, report_cols: set[str]) -> l
 
 # The proteins each target peptidoform maps to. A DIA-NN decoy precursor carries
 # a mutated sequence under its parent's proteins, so decoy rows are left out.
+# The report rows are reduced to their distinct precursor and Protein.Ids before the join,
+# so each Protein.Ids string is split once per precursor rather than once per run.
 _PEPMAP_SQL = """
+    WITH precursor_ids AS (
+        SELECT DISTINCT r.$mod_col AS modified_sequence, r.$seq_col AS sequence, r.$chg_col AS charge, r.$ids_col AS ids
+        FROM report r
+        WHERE r.$run_col IN ({run_placeholders})
+          $qvalue_filter
+          $target_filter
+          AND r.$pg_col IS NOT NULL
+    )
     SELECT lk.peptidoform,
            any_value(lk.sequence) AS sequence,
            list_sort(list_distinct(list_filter(
-               list_transform(flatten(list(string_split(r.$ids_col, ';'))), lambda x: trim(x)),
+               list_transform(flatten(list(string_split(p.ids, ';'))), lambda x: trim(x)),
                lambda x: x <> ''
            ))) AS accessions
-    FROM report r
+    FROM precursor_ids p
     JOIN precursor_lookup lk
-        ON r.$mod_col = lk.modified_sequence
-        AND r.$seq_col = lk.sequence
-        AND r.$chg_col = lk.charge
-    WHERE r.$run_col IN ({run_placeholders})
-      $qvalue_filter
-      $target_filter
-      AND r.$pg_col IS NOT NULL
+        ON p.modified_sequence = lk.modified_sequence
+        AND p.sequence = lk.sequence
+        AND p.charge = lk.charge
     GROUP BY lk.peptidoform
     ORDER BY lk.peptidoform
     """
@@ -304,9 +313,14 @@ def _build_core_select_parts(
         else "NULL::DOUBLE AS posterior_error_probability"
     )
 
-    # DIA-NN Q.Value is precursor-level and gets its own column at write time;
-    # DIA-NN does not report a peptide-level q-value.
+    # Q.Value and Global.Q.Value are the typed precursor and global q-values, so the
+    # additional_scores struct has no field for them; DIA-NN reports no peptide q-value.
     parts.append("NULL::DOUBLE AS peptide_qvalue")
+    parts.extend(
+        f"{_safe_double_sql(column) if has_column(column) else 'NULL::DOUBLE'} AS {name}"
+        for column, name, _ in _SCORE_MAPPINGS
+        if name in _TYPED_SCORES
+    )
 
     parts.append(f"{decoy_flag_sql(resolved, has_decoy_col)} AS is_decoy")
     # DIA-NN 2.x marks a decoy searched from the spectral library with ^. Its sequence is
@@ -390,9 +404,10 @@ def _build_batch_sql(
     channel_col: str | None,
     target_schema: pa.Schema,
 ) -> str:
-    """Build the SQL query template for batch processing.
+    """Build the SQL query template for batch processing, its rows in no particular order.
 
-    Constructs all output columns (including nested structs) in DuckDB SQL.
+    Constructs all output columns (including nested structs) in DuckDB SQL, the
+    scores and cv parameters in the fixed structs *target_schema* declares.
     Only modifications and pg_accessions are handled in Python post-processing.
     """
     r = resolved
@@ -419,8 +434,8 @@ def _build_batch_sql(
 
     # --- Nested columns built by helpers ---
     parts.append(_build_additional_intensities_sql(r, has_column, label_expr))
-    parts.append(_build_additional_scores_sql(has_column))
-    parts.append(_build_cv_params_sql(has_column))
+    parts.append(_build_additional_scores_sql(has_column, target_schema.field("additional_scores").type))
+    parts.append(_build_cv_params_sql(has_column, target_schema.field("cv_params").type))
 
     # --- Helper columns (for Python post-processing, dropped later) ---
     mod_col = r["modified_sequence"]
@@ -430,6 +445,8 @@ def _build_batch_sql(
     parts.append(f"{pg_group} AS _pg_group")
     occupancy = 'r."Site.Occupancy.Probabilities"' if has_column("Site.Occupancy.Probabilities") else "NULL"
     parts.append(f"CAST({occupancy} AS VARCHAR) AS _site_occupancy")
+    parts.append("lk.precursor_index AS _precursor_index")
+    parts.append("r.file_row_number AS _report_row")
     parts.extend(channel_helper_parts)
 
     # --- Build full query ---
@@ -450,9 +467,7 @@ def _build_batch_sql(
         pg_col=validate_identifier(pg_col),
     )
 
-    if channel_col:
-        return _aggregate_channel_rows_sql(row_sql, target_schema)
-    return row_sql
+    return _aggregate_channel_rows_sql(row_sql, target_schema) if channel_col else row_sql
 
 
 def _build_channel_sql_parts(channel_col: str | None, qvalue_col: str | None, has_column) -> tuple[str, list[str], str]:
@@ -516,9 +531,7 @@ def _aggregate_channel_rows_sql(row_sql: str, target_schema: pa.Schema) -> str:
         "psm_ids",
         "pg_ids",
         "modification_candidates",
-        # Derived by the writer from additional_scores and pg_accessions.
-        "precursor_qvalue",
-        "global_qvalue",
+        # Derived by the writer from pg_accessions.
         "pg_group_id",
         # Producer-specific optional fields not emitted by DIA-NN.
         "identified_labels",
@@ -562,7 +575,13 @@ def _aggregate_channel_rows_sql(row_sql: str, target_schema: pa.Schema) -> str:
             select_parts.append(f"FIRST({quoted} ORDER BY _qvalue NULLS LAST, intensities[1].label) AS {quoted}")
 
     select_parts.extend(
-        ["_modified_sequence", "_pg_group", "FIRST(_site_occupancy ORDER BY _qvalue NULLS LAST) AS _site_occupancy"]
+        [
+            "_modified_sequence",
+            "_pg_group",
+            "FIRST(_site_occupancy ORDER BY _qvalue NULLS LAST) AS _site_occupancy",
+            "min(_precursor_index) AS _precursor_index",
+            "min(_report_row) AS _report_row",
+        ]
     )
     select_clause = ",\n            ".join(select_parts)
     return sql_build(
@@ -600,44 +619,49 @@ def _build_additional_intensities_sql(r: dict, _has, label_expr: str = "'LFQ'") 
     )
 
 
-def _build_additional_scores_sql(_has) -> str:
-    """Build SQL for the additional_scores nested column."""
-    entries, checks = [], []
-    for diann_col, score_name, higher_better in _SCORE_MAPPINGS:
-        if _has(diann_col):
-            hb = "true" if higher_better else "false"
-            chk = f'(r."{diann_col}" IS NOT NULL AND NOT isnan(CAST(r."{diann_col}" AS DOUBLE)))'
-            checks.append(chk)
-            entries.append(
-                f"CASE WHEN {chk} THEN STRUCT_PACK("
-                f"score_name := '{score_name}', "
-                f'score_value := CAST(r."{diann_col}" AS DOUBLE), '
-                f"higher_better := {hb}) END"
-            )
-    if not entries:
-        return "NULL AS additional_scores"
-    sl = ", ".join(entries)
-    sc = " OR ".join(checks)
-    return f"CASE WHEN {sc} THEN LIST_FILTER([{sl}], lambda x: x IS NOT NULL) ELSE NULL END AS additional_scores"
+def _fixed_struct_sql(column: str, fields: list[str], checks: list[str]) -> str:
+    """The struct *column* of *fields*, null in a row where none of *checks* holds, as its list would be."""
+    if not checks:
+        return f"NULL AS {column}"
+    return f"CASE WHEN {' OR '.join(checks)} THEN STRUCT_PACK({', '.join(fields)}) END AS {column}"
 
 
-def _build_cv_params_sql(_has) -> str:
-    """Build SQL for the cv_params nested column.
+def _build_additional_scores_sql(_has, scores: pa.StructType) -> str:
+    """Build the additional_scores column in the writer's fixed struct *scores*, a field per score.
+
+    A field is null where its report column is missing or holds no number. The
+    struct is null in a row without any score, counting the typed q-values,
+    which have no field.
+    """
+    columns = {score_name: diann_col for diann_col, score_name, _ in _SCORE_MAPPINGS}
+    fields = [
+        f"{validate_identifier(field.name)} := "
+        + (_safe_double_sql(columns[field.name]) if _has(columns[field.name]) else "NULL::DOUBLE")
+        for field in scores
+    ]
+    checks = [
+        f'(r."{diann_col}" IS NOT NULL AND NOT isnan(CAST(r."{diann_col}" AS DOUBLE)))'
+        for diann_col, _, _ in _SCORE_MAPPINGS
+        if _has(diann_col)
+    ]
+    return _fixed_struct_sql("additional_scores", fields, checks)
+
+
+def _build_cv_params_sql(_has, params: pa.StructType) -> str:
+    """Build the cv_params column in the writer's fixed struct *params*, a field per cv param.
 
     ``Quantity.Quality`` is the score ``diann_quantity_quality``, so it is not repeated here.
     """
-    entries, checks = [], []
-    for diann_col, cv_name in _CV_MAPPINGS:
+    columns = {cv_name: diann_col for diann_col, cv_name in _CV_MAPPINGS}
+    fields, checks = [], []
+    for field in params:
+        diann_col = columns[field.name]
+        value = "NULL::VARCHAR"
         if _has(diann_col):
             chk = f'(r."{diann_col}" IS NOT NULL AND CAST(r."{diann_col}" AS VARCHAR) != \'\')'
             if diann_col in _ION_MOBILITY_CV_COLUMNS:
                 chk = f'({chk} AND TRY_CAST(r."{diann_col}" AS DOUBLE) IS DISTINCT FROM 0)'
             checks.append(chk)
-            entries.append(
-                f"CASE WHEN {chk} THEN STRUCT_PACK(cv_name := '{cv_name}', cv_value := CAST(r.\"{diann_col}\" AS VARCHAR)) END"
-            )
-    if not entries:
-        return "NULL AS cv_params"
-    cl = ", ".join(entries)
-    cc = " OR ".join(checks)
-    return f"CASE WHEN {cc} THEN LIST_FILTER([{cl}], lambda x: x IS NOT NULL) ELSE NULL END AS cv_params"
+            value = f'CASE WHEN {chk} THEN CAST(r."{diann_col}" AS VARCHAR) END'
+        fields.append(f"{validate_identifier(field.name)} := {value}")
+    return _fixed_struct_sql("cv_params", fields, checks)

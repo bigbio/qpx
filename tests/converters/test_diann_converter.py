@@ -1217,10 +1217,38 @@ class TestDiannReportLoading:
         spill = tmp_path / "spill"
         with duckdb_defaults(temp_directory=spill):
             from_gz = self._features(report, tmp_path / "gz.feature.parquet", caplog)
+            assert not spill.exists()
         copies = [Path(record.args[0]) for record in caplog.records if record.msg == "DIA-NN report copied to %s"]
         assert [copy.parent for copy in copies] == [spill]
         assert not copies[0].exists()
         assert from_gz.equals(self._features(_REPORT, tmp_path / "tsv.feature.parquet", caplog))
+
+    def test_parquet_report_in_large_row_groups_is_read_through_a_copy(self, tmp_path, caplog, monkeypatch):
+        """A Parquet report in row groups over four of the copy's is copied, its rows in order, and read like the report."""
+        import duckdb
+
+        from qpx.converters.diann import base_adapter
+
+        monkeypatch.setattr(base_adapter, "_COPY_ROW_GROUP_ROWS", 16)
+        with duckdb.connect() as conn:
+            table = conn.sql(f"SELECT * FROM read_csv_auto('{_REPORT}', delim='\t', header=true)").to_arrow_table()
+        one_group, small_groups = tmp_path / "one_group.parquet", tmp_path / "small_groups.parquet"
+        pq.write_table(table, one_group)
+        pq.write_table(table, small_groups, row_group_size=64)
+        with duckdb.connect() as conn:
+            assert base_adapter.copy_report(conn, str(small_groups)) is None
+            copy = base_adapter.copy_report(conn, str(one_group))
+        metadata = pq.read_metadata(copy.path)
+        assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == [16] * 62 + [8]
+        assert pq.read_table(copy.path).equals(table)
+        copy.remove()
+
+        caplog.clear()
+        from_copy = self._features(one_group, tmp_path / "copy.feature.parquet", caplog)
+        copies = [Path(record.args[0]) for record in caplog.records if record.msg == "DIA-NN report copied to %s"]
+        assert len(copies) == 1
+        assert not copies[0].exists()
+        assert from_copy.equals(self._features(small_groups, tmp_path / "in_place.feature.parquet", caplog))
 
     def test_runs_are_batched_by_report_rows(self, tmp_path, caplog):
         rows = pd.read_csv(_REPORT, sep="\t")
@@ -1763,3 +1791,70 @@ def test_diann_ms2_scan_position_becomes_a_scan_only_through_ms_info(tmp_path, w
     assert row["scan"] == ([4] if with_ms_info else [])
     assert row["observed_mz"] is None
     assert row["mass_error_ppm"] is None
+
+
+@pytest.mark.integration
+def test_features_and_pg_converted_together_match_separate_calls(tmp_path, caplog, monkeypatch):
+    """convert_features_and_pg writes the views, and records them, as convert_features then convert_pg do.
+
+    Both views read one copy of the text report, removed at the end with the spill folder it created.
+    """
+    import logging
+
+    from qpx.converters.diann.converter import DiaNNConverter
+
+    if not _REPORT.exists():
+        pytest.skip(f"Test data not found: {_REPORT}")
+    monkeypatch.chdir(tmp_path)
+    sequential_dir, together_dir = tmp_path / "sequential", tmp_path / "together"
+    sequential_dir.mkdir()
+    together_dir.mkdir()
+    sequential = DiaNNConverter(report_path=str(_REPORT), sdrf_path=str(_SDRF))
+    sequential.convert_features(output_folder=str(sequential_dir), output_prefix="d")
+    sequential.convert_pg(pg_matrix_path=str(_PG_MATRIX), output_folder=str(sequential_dir), output_prefix="d")
+    together = DiaNNConverter(report_path=str(_REPORT), sdrf_path=str(_SDRF))
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        together.convert_features_and_pg(output_folder=str(together_dir), output_prefix="d", pg_matrix_path=str(_PG_MATRIX))
+    copies = [Path(record.args[0]) for record in caplog.records if record.msg == "DIA-NN report copied to %s"]
+    assert len(copies) == 1
+    assert not copies[0].exists()
+
+    for view in ("feature", "pepmap", "pg"):
+        assert pq.read_table(together_dir / f"d.{view}.parquet").equals(pq.read_table(sequential_dir / f"d.{view}.parquet"))
+    assert together._written_views == sequential._written_views == ["feature", "pepmap", "pg"]
+    assert together._ontology_entries == sequential._ontology_entries
+    assert together._resolved_mappings_by_view == sequential._resolved_mappings_by_view
+    assert not (tmp_path / ".tmp").exists()
+
+
+def test_feature_batches_are_sorted_as_sql_orders_them():
+    """A batch sorted by its keys and taken a column at a time is in the order SQL's ORDER BY ... NULLS LAST gives."""
+    import random
+
+    import duckdb
+
+    from qpx.converters.diann.feature_adapter import _BATCH_ORDER, _in_batch_order
+
+    rng = random.Random(0)
+    rows = 600
+    table = pa.table(
+        {
+            "peptidoform": [
+                rng.choice(["PEPTIDEK", "PEPTIDE[+79.966]K", "peptidek", "P\u00c9PTIDEK", "Z", None]) for _ in range(rows)
+            ],
+            "charge": [rng.choice([1, 2, 3, None]) for _ in range(rows)],
+            "run_file_name": [rng.choice(["run_10", "run_2", "Run_1", None]) for _ in range(rows)],
+            "is_decoy": [rng.choice([False, True, None]) for _ in range(rows)],
+            "is_library_decoy": [rng.choice([False, True, None]) for _ in range(rows)],
+            "_report_row": rng.sample(range(10 * rows), rows),
+            "intensities": [[{"label": "LFQ", "intensity": float(row)}] for row in range(rows)],
+        }
+    )
+    table = pa.Table.from_batches(table.to_batches(max_chunksize=128))
+    order = ", ".join(f"{column} ASC NULLS LAST" for column, _ in _BATCH_ORDER)
+    with duckdb.connect() as con:
+        con.register("batch", table)
+        expected = [row for (row,) in con.execute(f"SELECT _report_row FROM batch ORDER BY {order}").fetchall()]
+    position = {row: index for index, row in enumerate(table["_report_row"].to_pylist())}
+    assert _in_batch_order(table).equals(table.take([position[row] for row in expected]))

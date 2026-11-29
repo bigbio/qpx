@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from pathlib import Path
 
 from qpx._version import __version__
 from qpx.converters.base import resolve_columns
+from qpx.converters.diann.base_adapter import copy_report
 from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
 from qpx.converters.diann.pg_adapter import DiannPgAdapter
 from qpx.converters.mappings import get_field_mappings, get_tool_meta
 from qpx.converters.orchestrator import BaseOrchestrator
 from qpx.converters.sdrf import convert_sdrf_views
 from qpx.core.constants import FEATURE, MZ, ONTOLOGY, PEPMAP, PG, RUN, SAMPLE
+from qpx.core.engine import create_connection
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 
 logger = logging.getLogger(__name__)
@@ -56,6 +59,8 @@ class DiaNNConverter(BaseOrchestrator):
         self._resolved_mappings_by_view: dict[str, dict] = {}
         # Views written by this run, in write order; provenance lists only these.
         self._written_views: list[str] = []
+        # The copy of the report that the feature and pg adapters both read (see copy_report).
+        self._report_copy: str | None = None
 
     def convert_features(
         self,
@@ -72,7 +77,7 @@ class DiaNNConverter(BaseOrchestrator):
             duckdb_threads=self._threads,
         ) as adapter:
             adapter.convert(
-                diann_report=self.report_path,
+                diann_report=self._report_copy or self.report_path,
                 output_path=str(output_folder / f"{prefix}.feature.parquet"),
                 mzml_info_folder=str(mzml_info_folder) if mzml_info_folder else None,
                 sdrf_path=self.sdrf_path,
@@ -103,7 +108,7 @@ class DiaNNConverter(BaseOrchestrator):
             duckdb_threads=self._threads,
         ) as adapter:
             adapter.convert(
-                diann_report=self.report_path,
+                diann_report=self._report_copy or self.report_path,
                 pg_matrix_path=str(pg_matrix_path) if pg_matrix_path else None,
                 sdrf_path=self.sdrf_path,
                 output_path=str(output_folder / f"{prefix}.pg.parquet"),
@@ -114,6 +119,51 @@ class DiaNNConverter(BaseOrchestrator):
             self._resolved_mappings_by_view[PG] = resolve_columns(get_field_mappings("diann", "pg"), cols)
         self._written_views.append(PG)
         logger.info("DIA-NN PG conversion complete")
+
+    def convert_features_and_pg(
+        self,
+        mzml_info_folder=None,
+        qvalue_threshold=None,
+        output_folder=".",
+        output_prefix=None,
+        fragments=False,
+        pg_matrix_path=None,
+    ):
+        """:meth:`convert_features` and then :meth:`convert_pg`, both reading one copy of a report that needs one.
+
+        See :func:`copy_report`. The pg view follows the features rather than converting beside
+        them, where its own DuckDB connection would hold its memory on top of theirs.
+        """
+        with self._shared_report_copy():
+            self.convert_features(
+                mzml_info_folder=mzml_info_folder,
+                qvalue_threshold=qvalue_threshold,
+                output_folder=output_folder,
+                output_prefix=output_prefix,
+                fragments=fragments,
+            )
+            self.convert_pg(
+                pg_matrix_path=pg_matrix_path,
+                output_folder=output_folder,
+                output_prefix=output_prefix,
+                qvalue_threshold=qvalue_threshold,
+            )
+
+    @contextlib.contextmanager
+    def _shared_report_copy(self):
+        """Have the feature and pg adapters read one copy of the report when it needs one, removed at the end."""
+        conn = create_connection(self._memory, self._threads)
+        try:
+            copy = copy_report(conn, self.report_path)
+        finally:
+            conn.close()
+        self._report_copy = copy.path if copy else None
+        try:
+            yield
+        finally:
+            self._report_copy = None
+            if copy:
+                copy.remove()
 
     def convert_mz(
         self,
