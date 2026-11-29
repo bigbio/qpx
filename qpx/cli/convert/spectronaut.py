@@ -24,7 +24,7 @@ from .postprocess import _finish_conversion
 @click.command("spectronaut")
 @click.option(
     "--report-path",
-    help="Spectronaut report file path (TSV or Parquet)",
+    help="Spectronaut report file path (TSV, gzipped TSV or Parquet)",
     required=True,
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )

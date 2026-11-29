@@ -364,7 +364,7 @@ Reporter labels come from the column (`127N` is `TMT127N`), and must match the S
 | Proteome Discoverer | PSMs.txt; optional Proteins.txt, InputFiles.txt (when PSMs.txt has no Spectrum File) and SDRF |
 | FragPipe | psm.tsv, combined_ion, combined_protein; for one TMT/iTRAQ plex, psm.tsv, ion.tsv, protein.tsv, annotation.txt and optionally a TMT-Integrator abundance_protein report |
 | DIA-NN | report (TSV, gzipped TSV or Parquet), pg_matrix (optional); required SDRF; optional mzML statistics folder (`--mzml-info-folder`) for feature scans and the `mz` view |
-| Spectronaut | report.tsv; optional SDRF |
+| Spectronaut | report (TSV, gzipped TSV or Parquet; UTF-8 or Windows-1252 text); optional SDRF |
 | OpenMS consensusXML | consensusXML; optional SDRF |
 | CDAP | CPTAC CDAP `.psm` files in one study directory |
 | mzIdentML | .mzid / .mzid.gz; optional MGF file (`--mgf-path`); `--include-spectra` embeds peaks in PSM rows |

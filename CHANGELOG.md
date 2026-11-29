@@ -228,6 +228,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `qpxc validate` reports a PSM label absent from its linked feature's `identified_labels` as `label_not_identified`.
 - The canonical peptidoform implementation decodes UTF-8 and Latin-1 modification names and synonyms returned as bytes by pyopenms 3.5 on Python 3.10.
 - CDAP sums are added in value order, and CDAP takes a feature's representative PSM by one order over all its fields: a parallel sum adds in no fixed order, which could change the last bit, and PSMs tied on e-value, scan, m/z and retention time could give different values.
+- `convert spectronaut` reads gzipped reports (`.tsv.gz`), which 1.3.0 could not read, and reports in Windows-1252, such as those of Spectronaut 15, whose `EG.Label` dash DuckDB rejected as invalid UTF-8. A Windows-1252 report is read from a UTF-8 copy in DuckDB's temp directory, removed after use.
 
 ## [1.3.0] - 2026-11-07
 

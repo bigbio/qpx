@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import re
-from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Optional, TextIO
 
 import pyarrow.parquet as pq
 from sdrf_pipelines.converters.channel_map import CHANNEL_LABELS
@@ -28,11 +28,17 @@ _SILAC_ORDER = list(CHANNEL_LABELS["silac3plex"].values())
 _FEATURE_FIELDS = ("sequence", "modified_sequence", "charge", "run_file_name", "pg_accessions")
 
 
+def open_report(path: str, encoding: str = "utf-8", errors: str = "replace", newline: Optional[str] = None) -> TextIO:
+    """Open a TSV report, gzipped (``.gz``) or not, as text."""
+    opener = gzip.open if str(path).endswith(".gz") else open
+    return opener(path, "rt", encoding=encoding, errors=errors, newline=newline)
+
+
 def report_header(path: str) -> list[str]:
-    """The column names of a TSV or Parquet report, without reading its rows."""
+    """The column names of a TSV (or gzipped TSV) or Parquet report, without reading its rows."""
     if str(path).endswith(".parquet"):
         return pq.read_schema(path).names
-    with Path(path).open(encoding="utf-8", errors="replace") as handle:
+    with open_report(path) as handle:
         return handle.readline().rstrip("\r\n").split("\t")
 
 
