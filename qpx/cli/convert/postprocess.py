@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import shutil
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from http.client import HTTPException
 from importlib.metadata import version
 from pathlib import Path
@@ -44,15 +45,26 @@ def _warn(message: str) -> None:
     click.echo(f"WARNING: {message}", err=True)
 
 
-def _log_summary(output_folder) -> None:
+def _log_summary(output_folder, summary: Future | None = None) -> None:
     """Log a conversion summary for a just-written output folder.
 
     Shared by every convert subcommand. Guarded so a summary failure NEVER fails
-    an otherwise-successful conversion (a warning is logged instead).
+    an otherwise-successful conversion (a warning is logged instead). *summary*
+    is the summary :func:`_start_summary` is computing, if any.
     """
     from qpx.converters.summary import log_conversion_summary
 
-    log_conversion_summary(output_folder, logger=logger)
+    log_conversion_summary(output_folder, logger=logger, summary=summary)
+
+
+def _start_summary(output_folder) -> Future:
+    """Compute the conversion summary of *output_folder* on a thread of its own; it reads only the Parquet views."""
+    from qpx.converters.summary import conversion_summary
+
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qpx-summary")
+    summary = pool.submit(conversion_summary, output_folder)
+    pool.shutdown(wait=False)
+    return summary
 
 
 def _write_mudata(output_folder: Path, prefix: str, enabled: bool) -> None:
@@ -344,8 +356,13 @@ def _finish_conversion(
         _normalize_accessions(output_folder, prefix)
         _apply_software(output_folder, prefix, metadata.software_name, metadata.software_version, metadata.config_json)
         _maybe_enrich_pride(output_folder, project_accession, metadata.enrich_pride, prefix)
+    summary = None
     if mudata is not None:
+        # The MuData view writes no Parquet view, so the summary is computed beside it.
+        summary = _start_summary(output_folder)
         _write_mudata(output_folder, prefix, mudata and written)
+        # The integrity record rewrites the dataset parquet the summary reads.
+        wait([summary])
     if written:
         _maybe_compute_integrity(output_folder, prefix, metadata.compute_integrity)
-    _log_summary(output_folder)
+    _log_summary(output_folder, summary)

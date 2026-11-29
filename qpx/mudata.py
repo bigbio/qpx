@@ -8,7 +8,11 @@ mapping is stored as a boolean sparse adjacency matrix in
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import threading
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,6 +26,7 @@ from qpx.core.mudata_expression import _build_differential_adata, _build_express
 from qpx.core.mudata_obs import UNIT_SEPARATOR, _has_view, _load_run_obs, _load_unit_obs
 from qpx.core.query import _escape_sql_string
 from qpx.core.sql import sql_build
+from qpx.core.threads import command_cpus, map_on_threads
 from qpx.version import QPX_SPEC_VERSION
 
 if TYPE_CHECKING:
@@ -38,74 +43,64 @@ _VALID_MODALITIES = {"precursors", "proteins", "expression", "differential"}
 # ---------------------------------------------------------------------------
 
 
-def _dictionary_positions(column, index: pd.Index) -> np.ndarray:
-    """Map an Arrow string column onto positions in *index*, via its dictionary.
+def _codes(column) -> tuple[np.ndarray, list]:
+    """The code of each row of an Arrow string column among its distinct values, -1 for a null, and those values.
 
-    ``pd.Index.get_indexer`` hashes every element, so on a long table it hashes
-    one Python string per row. Dictionary-encoding first means the hashing runs
-    once per *distinct* value — for a feature table with hundreds of millions of
-    rows over tens of thousands of precursors that is a different order of
-    magnitude of work, and it never materialises the row-wise Python strings.
-
-    Unmatched values keep ``get_indexer``'s -1, so callers filter exactly as before.
+    The chunks are encoded as they are, each on a thread, and their dictionaries
+    unified, which keeps the values in the order of their first row, as one
+    encoding of the column orders them. Combining the chunks first would copy the
+    column, and its int32 string offsets overflow once it holds 2 GiB, as a TMT
+    run_file_name column repeated per channel did (MSV000085836, bigbio/qpx#316).
     """
+    import pyarrow as pa
     import pyarrow.compute as pc
 
-    encoded = pc.dictionary_encode(_combine_chunks(column))
-    dictionary_positions = index.get_indexer(encoded.dictionary.to_pylist())
-    codes = encoded.indices.to_numpy(zero_copy_only=False)
-    if not encoded.indices.null_count:
-        return dictionary_positions[codes]
-
-    valid = ~pd.isna(codes)
-    safe_codes = np.where(valid, codes, 0).astype(np.intp, copy=False)
-    positions = np.full(len(codes), -1, dtype=np.intp)
-    positions[valid] = dictionary_positions[safe_codes[valid]]
-    return positions
+    if pa.types.is_dictionary(column.type):
+        # dictionary_encode returns a dictionary column as it is, with a dictionary per chunk.
+        column = column.cast(column.type.value_type)
+    if not column.num_chunks:
+        return np.empty(0, dtype=np.int32), []
+    encoded = pa.chunked_array(map_on_threads(pc.dictionary_encode, column.chunks)).unify_dictionaries()
+    indices = pa.chunked_array([chunk.indices for chunk in encoded.chunks], pa.int32())
+    return pc.fill_null(indices, -1).to_numpy(), encoded.chunk(0).dictionary.to_pylist()
 
 
-def _pivot_arrow_to_sparse(
-    table,
-    row_col: str,
-    col_col: str,
-    value_col: str,
-    row_index: pd.Index,
-    col_index: pd.Index,
-) -> sparse.csr_matrix:
-    """Pivot long rows into a sparse matrix, summing the rows of one cell.
+def _dictionary_positions(column, index: pd.Index) -> np.ndarray:
+    """Map an Arrow string column onto positions in *index*, -1 for a null or a value it lacks.
 
-    Works on the Arrow columns, without converting the long table to pandas
-    object columns first.
+    ``pd.Index.get_indexer`` hashes every element, so on a long table it hashes
+    one Python string per row. Through the column's codes the hashing runs once
+    per *distinct* value — for a feature table with hundreds of millions of
+    rows over tens of thousands of precursors that is a different order of
+    magnitude of work, and it never materialises the row-wise Python strings.
     """
-    matrix, _ = _pivot_arrow_combining_duplicates(table, row_col, col_col, value_col, (row_index, col_index), "sum")
-    return matrix
+    codes, values = _codes(column)
+    # The code -1 of a null reads the -1 appended.
+    return np.append(index.get_indexer(values), -1)[codes]
 
 
-def _pivot_arrow_combining_duplicates(
-    table,
-    row_col: str,
-    col_col: str,
-    value_col: str,
-    axes: tuple[pd.Index, pd.Index],
-    duplicates: str,
+def _axis(column, name: str) -> tuple[pd.Index, np.ndarray]:
+    """The sorted distinct values of an Arrow string column, as an index named *name*, and each row's position in it."""
+    codes, values = _codes(column)
+    index = pd.Index(sorted(values), name=name)
+    return index, np.append(index.get_indexer(values), -1)[codes]
+
+
+def _pivot_positions(
+    row_pos: np.ndarray, col_pos: np.ndarray, values: np.ndarray, shape: tuple[int, int], duplicates: str
 ) -> tuple[sparse.csr_matrix, int]:
-    """Pivot like :func:`_pivot_arrow_to_sparse` and count the cells measured twice.
+    """Pivot *values* into the cells at their row and column positions and count the cells measured twice.
 
-    Several long rows can land in one matrix cell, e.g. a MaxQuant precursor
-    quantified by an MS/MS and a match-between-runs feature in one run. They are
-    combined with *duplicates* (``"sum"`` or ``"mean"``) and the number of such
-    cells is returned, so the caller can report it instead of summing silently.
+    A position of -1 is no cell. Several long rows can land in one matrix cell,
+    e.g. a MaxQuant precursor quantified by an MS/MS and a match-between-runs
+    feature in one run. They are combined with *duplicates* (``"sum"`` or
+    ``"mean"``) and the number of such cells is returned, so the caller can
+    report it instead of summing silently.
     """
-    row_index, col_index = axes
-    row_pos = _dictionary_positions(table.column(row_col), row_index)
-    col_pos = _dictionary_positions(table.column(col_col), col_index)
-
-    values = table.column(value_col).to_numpy(zero_copy_only=False).astype(np.float32)
     # A cell without a stored value is not measured, so a null quantity stores nothing
     mask = (row_pos >= 0) & (col_pos >= 0) & ~np.isnan(values)
     data = values[mask]
     positions = (row_pos[mask], col_pos[mask])
-    shape = (len(row_index), len(col_index))
 
     # tocsr() sums duplicate coordinates; fewer stored cells than rows means some
     # cells got more than one value.
@@ -117,44 +112,6 @@ def _pivot_arrow_combining_duplicates(
     if duplicates == "mean":
         matrix.data /= counts.data
     return matrix, int(np.count_nonzero(counts.data > 1))
-
-
-def _combine_chunks(column):
-    """Concatenate an Arrow ChunkedArray's chunks, widening strings first.
-
-    ``combine_chunks`` on a ``string``/``binary`` column builds one contiguous
-    array with **int32** offsets, so it raises
-
-        offset overflow while concatenating arrays, consider casting input from
-        `string` to `large_string` first
-
-    once the column's total bytes exceed 2 GiB. That is reachable on real data:
-    a TMT feature table is one row per precursor *per channel*, so the
-    run_file_name column repeats a long filename ten-plus times per precursor.
-    MSV000085836 (552 runs x 10 channels) tripped it and MuData silently came
-    back with no ``precursors`` modality (bigbio/qpx#316).
-
-    ``large_string`` uses int64 offsets and is otherwise equivalent, so widen
-    before combining rather than after — after is too late, the concat is what
-    overflows.
-    """
-    import pyarrow as pa
-    import pyarrow.compute as pc
-
-    if isinstance(column.type, pa.DataType):
-        if pa.types.is_string(column.type):
-            column = pc.cast(column, pa.large_string())
-        elif pa.types.is_binary(column.type):
-            column = pc.cast(column, pa.large_binary())
-    return column.combine_chunks()
-
-
-def _sorted_unique(table, column: str) -> pd.Index:
-    """Sorted distinct values of an Arrow column, named after the column."""
-    import pyarrow.compute as pc
-
-    values = pc.dictionary_encode(_combine_chunks(table.column(column))).dictionary.to_pylist()
-    return pd.Index(sorted(v for v in values if v is not None), name=column)
 
 
 # pg is flattened since 1.1 (scalar ``label``), so its label queries read the
@@ -188,21 +145,19 @@ _PRECURSOR_QUERY = """
     WHERE i.intensity IS NOT NULL AND $label
     """
 
-# One row per additional intensity (normalized, LFQ, iBAQ), which become layers.
+# The additional intensities (normalized, LFQ, iBAQ) of each label of a feature, which
+# become layers by name: those with a quantity, in their order.
 _PRECURSOR_LAYER_QUERY = """
     SELECT run_file_name, CAST(a.label AS VARCHAR) AS intensity_label, precursor_id,
-           x.intensity_name, x.intensity_value AS intensity
+           list_filter(a.intensities, lambda x: x.intensity_value IS NOT NULL) AS intensities
     FROM (
-        SELECT run_file_name, precursor_id, a, UNNEST(a.intensities) AS x
-        FROM (
-            SELECT f.run_file_name,
-                   f.peptidoform || '|' || CAST(f.charge AS VARCHAR) AS precursor_id,
-                   UNNEST(f.additional_intensities) AS a
-            FROM feature f
-            WHERE $decoy_filter
-        )
+        SELECT f.run_file_name,
+               f.peptidoform || '|' || CAST(f.charge AS VARCHAR) AS precursor_id,
+               UNNEST(f.additional_intensities) AS a
+        FROM feature f
+        WHERE $decoy_filter
     )
-    WHERE x.intensity_value IS NOT NULL AND $label
+    WHERE $label
     """
 
 _PRECURSOR_IMPUTED_QUERY = """
@@ -249,20 +204,17 @@ _PROTEIN_IMPUTED_QUERY = f"""
     """
 
 _PROTEIN_LAYER_QUERY = f"""
-    SELECT grouped_runs, intensity_label, protein_group, x.intensity_name, x.intensity_value AS intensity
+    SELECT grouped_runs, intensity_label, protein_group,
+           list_filter(a.intensities, lambda x: x.intensity_value IS NOT NULL) AS intensities
     FROM (
-        SELECT grouped_runs, intensity_label, protein_group, UNNEST(a.intensities) AS x
-        FROM (
-            SELECT {_UNIT_SQL} AS grouped_runs,
-                   CAST(p.label AS VARCHAR) AS intensity_label,
-                   {_GROUP_SQL} AS protein_group,
-                   UNNEST(p.additional_intensities) AS a
-            FROM pg p
-            WHERE {_PG_ROWS_SQL}
-        )
-        WHERE a.label = intensity_label
+        SELECT {_UNIT_SQL} AS grouped_runs,
+               CAST(p.label AS VARCHAR) AS intensity_label,
+               {_GROUP_SQL} AS protein_group,
+               UNNEST(p.additional_intensities) AS a
+        FROM pg p
+        WHERE {_PG_ROWS_SQL}
     )
-    WHERE x.intensity_value IS NOT NULL
+    WHERE a.label = intensity_label
     """
 
 _PROTEIN_VAR_QUERY = sql_build(
@@ -317,26 +269,36 @@ def _detect_intensity_label(engine: DuckDBEngine, table: str = "feature") -> str
     return rows[0][0] if rows else None
 
 
-def _with_observation_id(table, key_col: str):
-    """Append ``observation_id`` (``<key>|<label>``) to an Arrow table of every label."""
-    import pyarrow as pa
-    import pyarrow.compute as pc
+def _pair_codes(table, key_col: str) -> tuple[np.ndarray, list[tuple[str, str]], list[str]]:
+    """Each row's code among the *key_col* and label pairs of *table*, -1 for a null, with each code's pair and ``<key>|<label>`` id."""
+    key_codes, keys = _codes(table.column(key_col))
+    label_codes, labels = _codes(table.column("intensity_label"))
+    codes = np.where((key_codes >= 0) & (label_codes >= 0), key_codes * len(labels) + label_codes, -1)
+    pairs = [(key, label) for key in keys for label in labels]
+    return codes, pairs, [f"{key}|{label}" for key, label in pairs]
 
-    keys = _combine_chunks(table.column(key_col))
-    labels = _combine_chunks(table.column("intensity_label"))
-    observation_id = pc.binary_join_element_wise(
-        pc.cast(keys, pa.large_string()),
-        pc.cast(labels, pa.large_string()),
-        pa.scalar("|", pa.large_string()),
+
+def _observation_positions(table, intensity_label: str | None, key_col: str, observations: pd.Index) -> np.ndarray:
+    """Each row's position in *observations*, -1 for none: of its *key_col*, or over every label of its ``<key>|<label>`` id."""
+    if intensity_label is not None:
+        return _dictionary_positions(table.column(key_col), observations)
+    codes, _, ids = _pair_codes(table, key_col)
+    return np.append(observations.get_indexer(ids), -1)[codes]
+
+
+def _intensities(table) -> np.ndarray:
+    """The ``intensity`` column as float32, NaN for a null."""
+    return table.column("intensity").to_numpy(zero_copy_only=False).astype(np.float32)
+
+
+def _cells(table, intensity_label: str | None, key_col: str, var_col: str, axes):
+    """Each row's observation and variable position on *axes*, -1 for none, and its intensity."""
+    observations, variables = axes
+    return (
+        _observation_positions(table, intensity_label, key_col, observations),
+        _dictionary_positions(table.column(var_col), variables),
+        _intensities(table),
     )
-    return table.append_column("observation_id", observation_id)
-
-
-def _observation_rows(table, intensity_label: str | None, key_col: str):
-    """Return *table* and its observation column: *key_col*, or ``observation_id`` over every label."""
-    if intensity_label is None:
-        return _with_observation_id(table, key_col), "observation_id"
-    return table, key_col
 
 
 def _prepare_observations_arrow(
@@ -344,41 +306,25 @@ def _prepare_observations_arrow(
     intensity_label: str | None,
     key_col: str = "run_file_name",
 ):
-    """Create matrix row IDs and their *key_col* (run or unit) / label lookup keys.
+    """Create the matrix rows: the observations, their *key_col* (run or unit) / label lookup keys and each row's position.
 
-    Returns ``(table, row_col, obs_index, observation_keys)``. When every label is
-    requested the ``observation_id`` column is appended to the Arrow table rather
-    than built row-by-row in pandas: the old path copied the whole frame and then
-    concatenated two object columns for every row, which on a large experiment is
-    hundreds of millions of throwaway Python strings.
+    Returns ``(obs_index, observation_keys, row_positions)``, -1 for a row of no
+    observation. Over every label an observation is ``<key>|<label>``, made
+    once per pair present rather than once per row: a long table would make
+    hundreds of millions of throwaway strings.
     """
-    table, row_col = _observation_rows(table, intensity_label, key_col)
-    if intensity_label is None:
-        obs_index = _sorted_unique(table, "observation_id")
-        # Reduce to one row per observation in Arrow *before* touching pandas -
-        # the distinct set is the number of run/label pairs, not the row count.
-        distinct = (
-            table.select(["observation_id", key_col, "intensity_label"])
-            .group_by(["observation_id", key_col, "intensity_label"])
-            .aggregate([])
-        )
-        pairs = (
-            distinct.to_pandas()
-            .drop_duplicates(subset="observation_id", keep="first")
-            .set_index("observation_id")
-            .reindex(obs_index)
-        )
-        return table, row_col, obs_index, pairs
-
-    obs_index = _sorted_unique(table, key_col)
-    keys = pd.DataFrame(
-        {
-            key_col: obs_index,
-            "intensity_label": str(intensity_label),
-        },
-        index=obs_index,
-    )
-    return table, row_col, obs_index, keys
+    if intensity_label is not None:
+        obs_index, positions = _axis(table.column(key_col), key_col)
+        keys = pd.DataFrame({key_col: obs_index, "intensity_label": str(intensity_label)}, index=obs_index)
+        return obs_index, keys, positions
+    codes, pairs, ids = _pair_codes(table, key_col)
+    named = {}
+    for code in np.flatnonzero(np.bincount(codes + 1, minlength=len(pairs) + 1)[1:]):
+        # Pairs that one id names, through a "|" inside a key or label, keep the first.
+        named.setdefault(ids[code], pairs[code])
+    obs_index = pd.Index(sorted(named), name="observation_id")
+    keys = pd.DataFrame([named[name] for name in obs_index], index=obs_index, columns=[key_col, "intensity_label"])
+    return obs_index, keys, np.append(obs_index.get_indexer(ids), -1)[codes]
 
 
 def _attach_uns_metadata(engine: DuckDBEngine, mdata) -> None:
@@ -409,9 +355,9 @@ def _attach_uns_metadata(engine: DuckDBEngine, mdata) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _pivot_modality(name: str, table, row_col: str, var_col: str, axes, duplicates: str):
-    """Pivot a modality's intensities and report cells that received several values."""
-    matrix, n_cells = _pivot_arrow_combining_duplicates(table, row_col, var_col, "intensity", axes, duplicates)
+def _pivot_modality(name: str, cells, axes, duplicates: str):
+    """Pivot a modality's intensities, its *cells* as :func:`_cells` gives them, and report cells that received several values."""
+    matrix, n_cells = _pivot_positions(*cells, tuple(map(len, axes)), duplicates)
     if n_cells:
         logger.warning(
             "MuData %s: %d cells received more than one intensity (several features or groups for one "
@@ -430,24 +376,38 @@ def _decoy_flags(engine: DuckDBEngine, table: str, names: pd.Index) -> np.ndarra
 
 
 def _additional_layers(table, intensity_label: str | None, key_col: str, var_col: str, axes, duplicates: str):
-    """One layer per additional intensity name, on the observations and variables of X."""
+    """One layer per additional intensity name, on the observations and variables of X.
+
+    Every row, which holds the ``intensities`` of one observation and variable, is
+    positioned once, and the intensities of each name are pivoted in their order.
+    """
     import pyarrow.compute as pc
 
-    table, row_col = _observation_rows(table, intensity_label, key_col)
-    layers = {}
-    for name in sorted(table.column("intensity_name").unique().to_pylist()):
-        rows = table.filter(pc.field("intensity_name") == name)
-        layers[name], _ = _pivot_arrow_combining_duplicates(rows, row_col, var_col, "intensity", axes, duplicates)
-    return layers
+    intensities = table.column("intensities")
+    # A row's position for each of its intensities: the parent indices run over every chunk.
+    parents = pc.list_parent_indices(intensities).to_numpy()
+    row_pos = _observation_positions(table, intensity_label, key_col, axes[0])[parents]
+    col_pos = _dictionary_positions(table.column(var_col), axes[1])[parents]
+    entries = pc.list_flatten(intensities)
+    values = pc.struct_field(entries, "intensity_value").to_numpy(zero_copy_only=False).astype(np.float32)
+    codes, names = _codes(pc.struct_field(entries, "intensity_name"))
+    shape = tuple(map(len, axes))
+
+    def pivot(code: int) -> sparse.csr_matrix:
+        rows = codes == code
+        return _pivot_positions(row_pos[rows], col_pos[rows], values[rows], shape, duplicates)[0]
+
+    ordered = sorted(enumerate(names), key=lambda entry: entry[1])
+    return dict(zip((name for _, name in ordered), map_on_threads(pivot, [code for code, _ in ordered])))
 
 
 def _imputed_mask_layer(table, intensity_label: str | None, key_col: str, var_col: str, axes):
     """The ``imputed_mask`` layer, 1 in the cells the tool imputed; empty when none are."""
     if table.num_rows == 0:
         return {}
-    table, row_col = _observation_rows(table, intensity_label, key_col)
     # Summed cells stack the flags of the rows behind them.
-    return {"imputed_mask": _pivot_arrow_to_sparse(table, row_col, var_col, "intensity", *axes).sign()}
+    matrix, _ = _pivot_positions(*_cells(table, intensity_label, key_col, var_col, axes), tuple(map(len, axes)), "sum")
+    return {"imputed_mask": matrix.sign()}
 
 
 def _build_precursor_adata(
@@ -469,11 +429,11 @@ def _build_precursor_adata(
     if table.num_rows == 0:
         return ad.AnnData()
 
-    table, row_col, observations, observation_keys = _prepare_observations_arrow(table, intensity_label)
-    precursors = _sorted_unique(table, "precursor_id")
+    observations, observation_keys, row_pos = _prepare_observations_arrow(table, intensity_label)
+    precursors, col_pos = _axis(table.column("precursor_id"), "precursor_id")
     axes = (observations, precursors)
 
-    intensity_matrix, duplicate_info = _pivot_modality("precursors", table, row_col, "precursor_id", axes, duplicates)
+    intensity_matrix, duplicate_info = _pivot_modality("precursors", (row_pos, col_pos, _intensities(table)), axes, duplicates)
     layer_rows = _query_arrow(engine, _PRECURSOR_LAYER_QUERY, "a.label", intensity_label, decoys)
     layers = _additional_layers(layer_rows, intensity_label, "run_file_name", "precursor_id", axes, duplicates)
     if "imputed_labels" in engine.view_columns("feature"):
@@ -509,11 +469,11 @@ def _build_protein_adata(
     if table.num_rows == 0:
         return ad.AnnData()
 
-    table, row_col, observations, observation_keys = _prepare_observations_arrow(table, intensity_label, key_col="grouped_runs")
-    groups = _sorted_unique(table, "protein_group")
+    observations, observation_keys, row_pos = _prepare_observations_arrow(table, intensity_label, key_col="grouped_runs")
+    groups, col_pos = _axis(table.column("protein_group"), "protein_group")
     axes = (observations, groups)
 
-    intensity_matrix, duplicate_info = _pivot_modality("proteins", table, row_col, "protein_group", axes, duplicates)
+    intensity_matrix, duplicate_info = _pivot_modality("proteins", (row_pos, col_pos, _intensities(table)), axes, duplicates)
     layer_rows = _query_arrow(engine, _PROTEIN_LAYER_QUERY, "p.label", intensity_label, decoys)
     layers = _additional_layers(layer_rows, intensity_label, "grouped_runs", "protein_group", axes, duplicates)
     if "is_imputed" in engine.view_columns("pg"):
@@ -774,6 +734,66 @@ def build_mudata(
     return mdata
 
 
+# Datasets below this size are deflated by HDF5, as a few chunks take less than the hand-off.
+_THREADED_DEFLATE_MIN_BYTES = 1 << 20
+# h5py.Group.create_dataset is replaced for one writer at a time.
+_THREADED_DEFLATE_LOCK = threading.Lock()
+
+
+def _deflated_on_threads(data, shape, dtype, kwds: dict) -> bool:
+    """Whether :func:`_deflate_on_threads` deflates the dataset h5py creates of *data* with these arguments."""
+    return (
+        isinstance(data, np.ndarray)
+        and data.ndim == 1
+        and data.dtype.kind in "iuf"
+        and data.nbytes >= _THREADED_DEFLATE_MIN_BYTES
+        and (dtype is None or np.dtype(dtype) == data.dtype)
+        and (shape is None or tuple(shape) == data.shape)
+        and kwds.get("compression") == "gzip"
+        and not set(kwds) - {"compression", "compression_opts", "maxshape", "chunks"}
+    )
+
+
+@contextlib.contextmanager
+def _deflate_on_threads(threads: int):
+    """Have the large one-dimensional numeric gzip datasets this thread creates deflated on *threads* threads.
+
+    HDF5 deflates the chunks of a dataset one after another on the writing thread,
+    most of the time an h5mu write takes. Here zlib deflates them at the dataset's
+    level, as HDF5's filter does (the last chunk padded with zeros, as HDF5 pads it),
+    on a pool, and they are written in order with ``write_direct_chunk``: the file is
+    byte for byte the one HDF5 writes. Other datasets, and other threads, keep h5py's
+    own path.
+    """
+    import h5py
+
+    create_dataset = h5py.Group.create_dataset
+    owner = threading.get_ident()
+
+    def threaded(group, name, shape=None, dtype=None, data=None, **kwds):
+        if threading.get_ident() != owner or not _deflated_on_threads(data, shape, dtype, kwds):
+            return create_dataset(group, name, shape, dtype, data, **kwds)
+        values = np.ascontiguousarray(data)
+        dataset = create_dataset(group, name, shape=values.shape, dtype=values.dtype, **kwds)
+        (rows,) = dataset.chunks
+        level, size, raw = dataset.compression_opts, rows * values.itemsize, memoryview(values).cast("B")
+
+        def deflate(start: int) -> bytes:
+            chunk = raw[start : start + size]
+            return zlib.compress(chunk if len(chunk) == size else bytes(chunk) + bytes(size - len(chunk)), level)
+
+        for index, chunk in enumerate(pool.map(deflate, range(0, len(raw), size))):
+            dataset.id.write_direct_chunk((index * rows,), chunk)
+        return dataset
+
+    with _THREADED_DEFLATE_LOCK, ThreadPoolExecutor(max_workers=threads, thread_name_prefix="qpx-deflate") as pool:
+        h5py.Group.create_dataset = threaded
+        try:
+            yield
+        finally:
+            h5py.Group.create_dataset = create_dataset
+
+
 def write_dataset_mudata(
     output_folder: Path | str,
     prefix: str,
@@ -822,7 +842,8 @@ def write_dataset_mudata(
                 raise ValueError(f"Missing required quantification modalities: {detail}")
             # gzip took MSV000085836 from 587 to 404 MB and reads back identical; the shuffle
             # filter cannot be passed, because anndata applies it to scalar datasets in uns.
-            mdata.write(str(h5mu_tmp), compression="gzip", compression_opts=4)
+            with _deflate_on_threads(command_cpus()):
+                mdata.write(str(h5mu_tmp), compression="gzip", compression_opts=4)
             h5mu_tmp.replace(h5mu_path)
         finally:
             dataset.close()
