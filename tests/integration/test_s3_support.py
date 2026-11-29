@@ -52,6 +52,14 @@ class TestS3EngineConfig:
         assert result is not None
         engine.close()
 
+    def test_s3_plain_http_endpoint_with_path_style(self):
+        from qpx.core.engine import DuckDBEngine
+
+        engine = DuckDBEngine(s3_config={"endpoint": "127.0.0.1:9000", "use_ssl": False, "url_style": "path"})
+        setting = "SELECT current_setting('s3_endpoint'), current_setting('s3_use_ssl'), current_setting('s3_url_style')"
+        assert engine.connection.cursor().execute(setting).fetchall() == [("127.0.0.1:9000", False, "path")]
+        engine.close()
+
 
 class TestS3DatasetDetection:
     @staticmethod

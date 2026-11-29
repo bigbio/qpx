@@ -212,8 +212,18 @@ class DuckDBEngine:
                     val=_validate_set_value(config["endpoint"], "s3_endpoint"),
                 )
             )
+        if "use_ssl" in config:
+            # False for a service served over plain HTTP, such as a local MinIO.
+            self._conn.execute("SET GLOBAL s3_use_ssl=" + ("true" if config["use_ssl"] else "false"))
         if config.get("anonymous", False):
             self._conn.execute("SET GLOBAL s3_url_style='path'")
+        if "url_style" in config:
+            self._conn.execute(
+                sql_build(
+                    "SET GLOBAL s3_url_style='$val'",
+                    val=_validate_set_value(config["url_style"], "s3_url_style"),
+                )
+            )
 
     @property
     def connection(self) -> duckdb.DuckDBPyConnection:

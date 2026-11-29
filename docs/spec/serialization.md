@@ -302,17 +302,21 @@ df = ds.feature.filter("charge > 2").to_df()
 | `access_key_id` | AWS access key ID |
 | `secret_access_key` | AWS secret access key |
 | `endpoint` | Custom S3 endpoint for MinIO or other S3-compatible services |
+| `use_ssl` | Set `False` for an endpoint served over plain HTTP |
+| `url_style` | `"path"` for services that address buckets by path, as MinIO does by default; `"vhost"` otherwise |
 | `anonymous` | Set `True` for public buckets (no credentials needed) |
 
 ### S3-Compatible Services
 
-For MinIO or other S3-compatible services, set the `endpoint` parameter:
+For MinIO or other S3-compatible services, set the `endpoint` parameter, and `url_style` and `use_ssl` as the service needs:
 
 ```python
 ds = qpx.open_dataset(
     "s3://proteomics/PXD014414/",
     s3_config={
         "endpoint": "minio.example.com:9000",
+        "url_style": "path",
+        "use_ssl": False,
         "access_key_id": "minioadmin",
         "secret_access_key": "minioadmin",
     },
