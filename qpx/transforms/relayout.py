@@ -164,8 +164,8 @@ class _Rewrite:
 def _identity_footer(source: Path, remaps: dict[str, Path]) -> dict[bytes, bytes]:
     """``identity_source`` ``provided`` when a reference *remaps* rewrites is part of *source*'s identity composite.
 
-    fragment hashes its ids from feature_id, so they no longer derive from the
-    composite once the feature ids are renumbered; merge() states the same.
+    Ids hashed from a reference no longer derive from the composite once the
+    referenced ids are renumbered; merge() states the same.
     """
     composite = (pq.read_metadata(source).metadata or {}).get(b"identity_composite", b"").decode().split(",")
     rewritten = {reference.partition(".")[0] for reference in remaps}

@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 import pytest
 
 import qpx
-from qpx.writers import FeatureWriter, OntologyWriter, PepMapWriter, PgWriter, PsmWriter, XicExtraction, XicWriter
+from qpx.writers import FeatureWriter, FragmentWriter, OntologyWriter, PepMapWriter, PgWriter, PsmWriter, XicExtraction, XicWriter
 from tests.conftest import make_feature_record, make_ontology_record, make_psm_record, make_xic_record
 
 
@@ -185,6 +185,36 @@ class TestMergeCollisions:
             assert merged.pg.count() == first.pg.count()
             assert merged.sample.count() == first.sample.count()
             assert merged.run.count() == first.run.count()
+
+    def test_dedupe_identical_drops_copied_fragments_whose_key_holds_nulls(self, dataset_dir, tmp_path):
+        """A DIA-NN 1.x fragment has a null ion_type in its key; its copy is still the same row."""
+        feature = pq.read_table(next(dataset_dir.glob("*.feature.parquet"))).slice(0, 1).to_pylist()[0]
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        for source in sources:
+            with FragmentWriter(source / "exp.fragment.parquet") as writer:
+                writer.write_batch(
+                    [
+                        {
+                            "feature_id": feature["feature_id"],
+                            "run_file_name": feature["run_file_name"],
+                            "peptidoform": feature["peptidoform"],
+                            "charge": feature["charge"],
+                            "label": "LFQ",
+                            "fragment_index": index,
+                            "intensity": 10.0 * index,
+                        }
+                        for index in (1, 2)
+                    ]
+                )
+        output = tmp_path / "merged"
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            collection.merge(output, structures=["feature", "fragment"], on_collision="dedupe-identical")
+
+        assert pq.read_table(next(output.glob("*.fragment.parquet"))).column("fragment_index").to_pylist() == [1, 2]
 
     def test_dedupe_identical_raises_on_a_difference(self, dataset_dir, tmp_path):
         other = _copy(dataset_dir, tmp_path, "other", "PXD000002")

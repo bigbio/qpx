@@ -451,9 +451,13 @@ class BaseWriter(IdentityMixin):
         self._log_validation_warnings(_scan_format_issues(declared, count, "psm", "warning"))
 
     def _validate_identity_uniqueness(self) -> None:
-        """Warn on duplicate primary keys and reject null keys across the complete output file."""
+        """Warn on duplicate primary keys and reject nulls in their required columns across the complete output file.
+
+        A key column the schema leaves nullable, such as the fragment ``ion_type``, is part of the key when null.
+        """
         primary_key = self._schema_class.primary_key
         quoted_keys = [validate_identifier(field) for field in primary_key]
+        required_keys = [quoted for field, quoted in zip(primary_key, quoted_keys) if not self.arrow_schema.field(field).nullable]
         id_field = ", ".join(primary_key)
         query = sql_build(
             """
@@ -464,7 +468,7 @@ class BaseWriter(IdentityMixin):
             FROM read_parquet(?)
             """,
             primary_key=", ".join(quoted_keys),
-            null_key=" OR ".join(f"{field} IS NULL" for field in quoted_keys),
+            null_key=" OR ".join(f"{field} IS NULL" for field in required_keys),
         )
         connection = scratch_connection()
         try:
