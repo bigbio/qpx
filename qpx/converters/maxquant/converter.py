@@ -63,9 +63,14 @@ class _EvidenceRuns:
 class MaxQuantConverter(BaseOrchestrator):
     """Orchestrate full MaxQuant conversion to QPX format."""
 
-    def __init__(self, max_memory=None, max_cpus=None):
+    def __init__(self, max_memory=None, max_cpus=None, beside=None):
+        """*beside*: whether the protein groups, SDRF views and msms.txt load beside the features, by default only without limits.
+
+        Each table's DuckDB connection gets *max_memory* and *max_cpus*.
+        """
         self._memory = max_memory
         self._cpus = max_cpus
+        self._together = max_memory is None and max_cpus is None if beside is None else beside
         self._resolved_mappings_by_view: dict[str, dict] = {}
 
     def convert(
@@ -157,12 +162,11 @@ class MaxQuantConverter(BaseOrchestrator):
     def _beside(self, pool, features: bool):
         """*pool*, to load the protein groups, SDRF views and msms.txt beside the features, or None.
 
-        Without limits, the SDRF views and msms.txt load on threads while the evidence loads,
-        and the PSMs are written while the feature file closes and the pepmap is written.
-        Under a memory or thread limit the views are converted one after the other,
-        as a second connection would take the limit again.
+        Beside, the SDRF views and msms.txt load on threads while the evidence loads, and the
+        PSMs are written while the feature file closes and the pepmap is written. Under a limit
+        too low for a connection per table the views are converted one after the other.
         """
-        return pool if features and self._memory is None and self._cpus is None else None
+        return pool if features and self._together else None
 
     def _psm_adapter(self) -> MaxQuantPsmAdapter:
         return MaxQuantPsmAdapter(duckdb_memory=self._memory, duckdb_threads=self._cpus)
@@ -170,7 +174,7 @@ class MaxQuantConverter(BaseOrchestrator):
     def _open_psms_beside(self, stack: ExitStack, pool, psms: bool, msms_file, spectral_data: bool):
         """With a *pool*, open the PSM adapter on *stack* and start loading msms.txt on the pool; returns both.
 
-        Under a limit the PSM adapter opens only once the features are written.
+        Converted one after the other, the PSM adapter opens only once the features are written.
         """
         if pool is None or not psms:
             return None, None

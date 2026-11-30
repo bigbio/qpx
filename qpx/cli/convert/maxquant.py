@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 
 import click
+from click.core import ParameterSource
 
 from qpx.cli.renamed import RenamedCommand
 from qpx.cli.resources import convert_resource_options
@@ -47,11 +48,14 @@ def _input_bytes(path: Path | None, per_byte: float, per_gzip_byte: float) -> in
     return int(factor * path.stat().st_size)
 
 
-def _fit_to_limit(options: dict, views: set[str]) -> tuple[str | None, int | None]:
-    """Fit the requested tables to the command's memory limit before conversion."""
+def _fit_to_limit(options: dict, views: set[str]) -> tuple[str | None, int | None, bool | None]:
+    """Fit the requested tables to the command's memory limit before conversion.
+
+    Returns DuckDB's memory and threads for each table, and whether the tables convert together.
+    """
     limit = active_limit()
     if limit is None:
-        return options["max_memory"], options["max_cpus"]
+        return options["max_memory"], options["max_cpus"], None
 
     sites = options["sites_files"]
     use_evidence = bool(views & {"feature", "pg"} or sites)
@@ -68,19 +72,34 @@ def _fit_to_limit(options: dict, views: set[str]) -> tuple[str | None, int | Non
     site_bytes = max((_input_bytes(path, 10, 40) for path in sites), default=0)
     sdrf = _input_bytes(options["sdrf_file"], 4, 16)
     outside_duckdb = _CONVERSION_BYTES + max(evidence, psms, groups, site_bytes) + sdrf
+    # Converted together, the features, PSMs and protein groups each hold a connection and their table at once.
+    connections = 1 + len(views & {"psm", "pg"})
+    together = _CONVERSION_BYTES + max(evidence + psms + groups, site_bytes) + sdrf
 
     def peak(share: int) -> int:
         return share + outside_duckdb
 
+    def peak_together(share: int) -> int:
+        return connections * share + together
+
     limit.require(peak(DUCKDB_FLOOR))
-    share = limit.share(peak)
+    # Together whenever a connection each fits: at the limits up to 16GB where they did, PXD001819, PXD014145 and
+    # PXD066753 took 5-31% less time than one after the other and peaked at most 0.1 GiB higher. --max-cpus caps
+    # the threads of the command, which each connection would take again.
+    cpus_given = click.get_current_context().get_parameter_source("max_cpus") not in (None, ParameterSource.DEFAULT)
+    beside = "feature" in views and not cpus_given and peak_together(DUCKDB_FLOOR) <= limit.held()
+    share = limit.share(peak_together if beside else peak)
     threads = limit.duckdb_threads(share, options["max_cpus"])
     memory = f"{share}B"
     set_command_resources(memory, threads)
     logger.info(
-        "Under --max-memory %s, DuckDB gets %s on %d threads for the MaxQuant tables", limit.text, megabytes(share), threads
+        "Under --max-memory %s, DuckDB gets %s on %d threads for each MaxQuant table, converted %s",
+        limit.text,
+        megabytes(share),
+        threads,
+        "together" if beside else "one after the other",
     )
-    return memory, threads
+    return memory, threads, beside
 
 
 def _maxquant_structures(structures, msms_file, evidence_file, protein_groups_file) -> set[str]:
@@ -194,11 +213,11 @@ def convert_maxquant_cmd(**kwargs):
     output_folder.mkdir(parents=True, exist_ok=True)
 
     requested = _maxquant_structures(structures, msms_file, evidence_file, protein_groups_file)
-    max_memory, max_cpus = _fit_to_limit(kwargs, requested)
+    max_memory, max_cpus, beside = _fit_to_limit(kwargs, requested)
 
     from qpx.converters.maxquant import MaxQuantConverter
 
-    converter = MaxQuantConverter(max_memory=max_memory, max_cpus=max_cpus)
+    converter = MaxQuantConverter(max_memory=max_memory, max_cpus=max_cpus, beside=beside)
     converter.convert(
         msms_file=msms_file,
         evidence_file=evidence_file,
