@@ -17,6 +17,7 @@ Key schema changes:
 from __future__ import annotations
 
 import logging
+from concurrent.futures import Executor
 from typing import Callable, Optional
 
 import duckdb
@@ -52,6 +53,7 @@ from qpx.converters.ptm import from_proforma
 from qpx.converters.utils import mq_flag_to_bool
 from qpx.core.files import run_file_stem
 from qpx.core.sql import sql_build, validate_identifier
+from qpx.writers.encoding import ROW_GROUP_ROWS
 from qpx.writers.feature import FeatureWriter
 
 logger = logging.getLogger(__name__)
@@ -143,7 +145,9 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         chunksize: int = 500_000,
         creator: str = "maxquant",
         link_evidence: bool = False,
-        loaded: Optional[Callable[[], None]] = None,
+        loaded: Optional[Callable[[dict[str, list[str]]], None]] = None,
+        converted: Optional[Callable[[dict], None]] = None,
+        pool: Optional[Executor] = None,
     ) -> None:
         """Run the evidence.txt -> feature.parquet conversion.
 
@@ -164,17 +168,20 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             creator: Creator tag in Parquet metadata.
             link_evidence: Record each evidence ``id``'s feature_id in
                 :attr:`evidence_feature_ids`, for linking msms.txt PSMs.
-            loaded: Called once the evidence is loaded, before any feature is converted.
-        """
+            loaded: Called with :meth:`experiment_runs` once the evidence is loaded, before any feature is converted.
+            converted: Called with :attr:`evidence_feature_ids` once every feature is converted,
+                before the feature file is closed.
+            pool: Builds the protein group maps on it while the evidence loads."""
         self.evidence_feature_ids.clear()
         # Track which dropped-TMT-channel warnings have already been emitted so
         # the message is logged once, not once per batch.
         self._warned_tmt_channels.clear()
 
+        maps_built = pool.submit(self._build_protein_group_maps, protein_groups_path) if pool else None
         # Step 1: Load evidence into DuckDB
         self._load_evidence(evidence_path)
         if loaded:
-            loaded()
+            loaded(self.experiment_runs())
 
         # Step 2: Resolve column mappings against actual input columns
         actual_cols = {
@@ -189,7 +196,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         channels = self._load_labels(sdrf_path, evidence_path, actual_cols)
 
         # Step 3b: Build lookup maps from proteinGroups.txt
-        pg_maps = self._build_protein_group_maps(protein_groups_path)
+        pg_maps = maps_built.result() if maps_built else self._build_protein_group_maps(protein_groups_path)
         self._group_columns = self._group_source_columns(pg_maps, actual_cols)
 
         # Step 4: Stream and transform
@@ -201,12 +208,16 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             creator=creator,
             identity_composite=_FEATURE_IDENTITY_COMPOSITE,
             struct_tables="maxquant",
+            batch_size=ROW_GROUP_ROWS,
         ) as writer:
             schema = writer.record_schema
-            for batch in self._query_batched(evidence_query, chunksize):
+            for batch in self._query_batched(evidence_query, chunksize, ROW_GROUP_ROWS):
                 feature_ids = writer.write_record_table(self._feature_table(batch, channels, pg_maps, schema))
                 if link_evidence:
                     self._link_evidence(batch, feature_ids)
+            writer.flush()
+            if converted:
+                converted(self.evidence_feature_ids)
 
         self.logger.info(f"MaxQuant feature conversion complete -> {output_path}")
 

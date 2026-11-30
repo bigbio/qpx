@@ -17,14 +17,13 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from typing import Iterable, Optional
+from functools import cache
+from importlib.resources import files
+from typing import Iterable, NamedTuple, Optional
 
 import pandas as pd
-from sdrf_pipelines.converters.channel_map import CHANNEL_LABELS
-from sdrf_pipelines.converters.channel_map import normalize_label as _normalize_label
-from sdrf_pipelines.converters.openms.utils import infer_itraqplex, infer_tmtplex
 
-from qpx.core.files import run_file_stem
+from qpx.core.files import load_yaml, run_file_stem
 
 logger = logging.getLogger(__name__)
 
@@ -40,13 +39,68 @@ __all__ = [
 ]
 
 _FAMILY_PREFIX = {"TMT": "tmt", "ITRAQ": "itraq", "iTRAQ": "itraq"}
-_CANONICAL_LABELS = {label.casefold(): label for channel_labels in CHANNEL_LABELS.values() for label in channel_labels.values()}
-_SILAC_LABELS = set(CHANNEL_LABELS["silac3plex"].values())
 # TMTpro-134C, iTRAQ4plex-114, "iTRAQ reagent 114"
 _REPORTER_SPELLING = re.compile(r"(?i)(TMT|iTRAQ)(?:(\d+)plex|pro)?[\s_-]*(?:reagent)?[\s_-]*(\d{3}[NC]?)")
 _BARE_REPORTER = re.compile(r"\d{3}[NC]?D?")
 _FIRST_TMT_CHANNEL = 126
 _ONTOLOGY_NAME = re.compile(r"(?:^|;)\s*NT\s*=\s*([^;]+)", re.IGNORECASE)
+
+
+class _ChannelMap(NamedTuple):
+    """The sdrf-pipelines channel map."""
+
+    labels: dict[str, dict[int, str]]
+    """Each plex's labels by 1-based channel index (``CHANNEL_LABELS``)."""
+    synonyms: dict[str, str]
+    """The canonical label of each lowercase synonym and of the label itself."""
+
+
+@cache
+def _channel_map() -> _ChannelMap:
+    """The sdrf-pipelines channel map, read from its ``channel_map.yaml`` as its ``channel_map`` module reads it.
+
+    Importing that module imports every sdrf-pipelines converter and the SDRF schemas,
+    0.14 s of each conversion.
+    """
+    resource = files("sdrf_pipelines") / "converters" / "channel_map.yaml"
+    document = load_yaml(resource.read_text(encoding="utf-8"))
+    labels = {plex: {index: label for label, index in channels.items()} for plex, channels in document["channel_map"].items()}
+    synonyms = {}
+    for label, alternates in (document.get("synonyms") or {}).items():
+        synonyms[label.lower()] = label
+        synonyms.update((alternate.strip().lower(), label) for alternate in alternates)
+    return _ChannelMap(labels, synonyms)
+
+
+@cache
+def _canonical_labels() -> dict[str, str]:
+    """Every label of the channel map, keyed by its casefolded spelling."""
+    plexes = _channel_map().labels.values()
+    return {label.casefold(): label for channel_labels in plexes for label in channel_labels.values()}
+
+
+def plex_labels() -> dict[str, dict[int, str]]:
+    """Each plex's labels by 1-based channel index, as sdrf-pipelines' ``CHANNEL_LABELS``."""
+    return _channel_map().labels
+
+
+def silac_labels() -> list[str]:
+    """The SILAC labels by plex position, lightest first."""
+    return list(_channel_map().labels["silac3plex"].values())
+
+
+def _infer_plex(family: str, labels: set[str]) -> str:
+    """The smallest plex of the ``tmt`` or ``itraq`` *family* with every canonical label in *labels*, as sdrf-pipelines infers it."""
+    wanted = {label.casefold() for label in labels}
+    plexes = [
+        (plex, {label.casefold() for label in channels.values()})
+        for plex, channels in _channel_map().labels.items()
+        if plex.startswith(family)
+    ]
+    for plex, channels in sorted(plexes, key=lambda item: len(item[1])):
+        if wanted <= channels:
+            return plex
+    raise ValueError(f"Cannot infer {family.upper()} plex from labels: {sorted(wanted)}")
 
 
 def _reporter_channel(text: str) -> str:
@@ -61,7 +115,7 @@ def _reporter_channel(text: str) -> str:
         return text
     family, plex_size, channel = spelling.groups()
     label = f"{family}{channel}".upper()
-    plex = CHANNEL_LABELS.get(f"{family}{plex_size}plex".lower())
+    plex = _channel_map().labels.get(f"{family}{plex_size}plex".lower())
     return text if plex is not None and label not in plex.values() else label
 
 
@@ -71,8 +125,9 @@ def normalize_label(label: str) -> str:
     match = _ONTOLOGY_NAME.search(text)
     if match:
         text = match.group(1).strip()
-    normalized = _normalize_label(_reporter_channel(text))
-    return _CANONICAL_LABELS.get(normalized.casefold(), normalized)
+    reporter = _reporter_channel(text).strip()
+    normalized = _channel_map().synonyms.get(reporter.lower(), reporter)
+    return _canonical_labels().get(normalized.casefold(), normalized)
 
 
 def read_sdrf_labels(sdrf_path: Optional[str]) -> Optional[set[str]]:
@@ -226,7 +281,7 @@ def experiment_type_from_labels(sdrf_labels: Optional[set[str]]) -> str:
         return "TMT"
     if any("ITRAQ" in label for label in upper):
         return "iTRAQ"
-    if any(normalize_label(label) in _SILAC_LABELS for label in sdrf_labels):
+    if any(normalize_label(label) in silac_labels() for label in sdrf_labels):
         return "SILAC"
     return "LFQ"
 
@@ -242,9 +297,8 @@ def label_unimod(sdrf_labels: Optional[set[str]]) -> Optional[int]:
     if family is None:
         return None
     canonical = {normalize_label(label) for label in sdrf_labels if label}
-    infer = infer_tmtplex if family == "tmt" else infer_itraqplex
     try:
-        return _PLEX_UNIMOD.get(infer(canonical))
+        return _PLEX_UNIMOD.get(_infer_plex(family, canonical))
     except ValueError:
         return None
 
@@ -261,7 +315,7 @@ def plex_for_columns(family: str, labels: set[str], n_columns: int) -> dict[int,
     plex = resolve_channel_labels(family, labels)
     if not plex or not n_columns or len(plex) == n_columns:
         return plex
-    for name, channels in CHANNEL_LABELS.items():
+    for name, channels in _channel_map().labels.items():
         if name.startswith(_FAMILY_PREFIX[family]) and len(channels) == n_columns and labels <= set(channels.values()):
             return channels
     if len(labels) == n_columns:
@@ -314,9 +368,8 @@ def resolve_channel_labels(
     # 1. SDRF-declared plex (ground truth).
     if sdrf_labels:
         canonical = {normalize_label(label) for label in sdrf_labels if label}
-        infer = infer_tmtplex if prefix == "tmt" else infer_itraqplex
         try:
-            return CHANNEL_LABELS[infer(canonical)]
+            return _channel_map().labels[_infer_plex(prefix, canonical)]
         except (ValueError, KeyError):
             pass
 
@@ -328,7 +381,7 @@ def resolve_channel_labels(
         return {}
     max_index = max(indices)
 
-    family = {plex: labels for plex, labels in CHANNEL_LABELS.items() if plex.startswith(prefix)}
+    family = {plex: labels for plex, labels in _channel_map().labels.items() if plex.startswith(prefix)}
     for plex in sorted(family, key=lambda p: len(family[p])):
         if len(family[plex]) >= max_index:
             return family[plex]

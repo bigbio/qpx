@@ -451,6 +451,9 @@ class TestAtomicWrites:
         with FeatureWriter(str(path), batch_size=self.BATCH) as first, FeatureWriter(str(path), batch_size=self.BATCH) as second:
             first.write_batch([make_feature_record(sequence="FIRST", peptidoform="FIRST")])
             second.write_batch([make_feature_record(sequence="SECOND", peptidoform="SECOND")])
+            # The write thread opens each staging file with its first row group.
+            first._wait_for_write()
+            second._wait_for_write()
             staging_files = list(tmp_path.glob(f".{path.name}.*.tmp"))
             assert len(staging_files) == 2, "two writers share a staging file"
 

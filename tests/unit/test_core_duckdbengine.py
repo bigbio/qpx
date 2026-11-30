@@ -97,7 +97,8 @@ def test_memory_limit_bytes_reads_a_limit_as_duckdb_does():
     from qpx.core.engine import memory_limit_bytes
 
     assert memory_limit_bytes("2GiB") == 2 << 30
-    assert memory_limit_bytes("500MB") == pytest.approx(500e6, rel=1e-3)
+    assert memory_limit_bytes("1488MB") == memory_limit_bytes("1488m") == 1488 * 10**6
+    assert memory_limit_bytes("1e9B") == pytest.approx(1e9, rel=1e-3)
     with pytest.raises(ValueError, match="memory_limit"):
         memory_limit_bytes("2 GB")
 

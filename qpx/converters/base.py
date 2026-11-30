@@ -10,8 +10,10 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
+from itertools import chain
 
 import duckdb
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -125,20 +127,28 @@ class BaseConverter(ABC):
         """Write ``{peptidoform: (sequence, proteins)}`` as the pepmap view; returns whether there was anything to write."""
         if not pepmap:
             return False
-        records = [
-            {
-                "sequence": sequence,
-                "peptidoform": peptidoform,
-                "pg_accessions": [
-                    {"accession": acc, "start": None, "end": None, "pre": None, "post": None} for acc in accessions
-                ],
-                "is_unique": len(accessions) == 1,
-            }
-            for peptidoform, (sequence, accessions) in pepmap.items()
-        ]
+        sequences, accessions = zip(*pepmap.values())
+        counts = np.fromiter(map(len, accessions), dtype=np.int32, count=len(accessions))
         with PepMapWriter(output_path, creator=creator) as writer:
-            writer.write_batch(records)
-        self.logger.info("Wrote %d pepmap entries to %s", len(records), output_path)
+            schema = writer.record_schema
+            proteins = schema.field("pg_accessions").type
+            names = pa.array(list(chain.from_iterable(accessions)), proteins.value_type.field("accession").type)
+            members = pa.StructArray.from_arrays(
+                [names if field.name == "accession" else pa.nulls(len(names), field.type) for field in proteins.value_type],
+                fields=list(proteins.value_type),
+            )
+            columns = {
+                "sequence": pa.array(sequences, schema.field("sequence").type),
+                "peptidoform": pa.array(list(pepmap), schema.field("peptidoform").type),
+                "pg_accessions": pa.ListArray.from_arrays(
+                    pa.array(np.concatenate([[0], np.cumsum(counts)], dtype=np.int32)), members, type=proteins
+                ),
+                "is_unique": pa.array(counts == 1),
+            }
+            writer.write_record_table(
+                pa.table([columns.get(field.name, pa.nulls(len(counts), field.type)) for field in schema], schema=schema)
+            )
+        self.logger.info("Wrote %d pepmap entries to %s", len(counts), output_path)
         return True
 
     @staticmethod
@@ -286,16 +296,22 @@ class BaseConverter(ABC):
         count = self._conn.execute(sql_build("SELECT COUNT(*) FROM $tbl", tbl=tbl)).fetchall()[0][0]
         self.logger.info(f"Loaded {count:,} rows into '{table_name}' from {path}")
 
-    def _query_batched(self, sql: str, batch_size: int = 500_000):
+    def _query_batched(self, sql: str, batch_size: int = 500_000, group_rows: int | None = None):
         """Execute *sql* and yield result batches as Arrow record batches.
 
         ``to_arrow_reader()`` returns a ``RecordBatchReader`` (iterable of
         ``RecordBatch``) that streams the query instead of materializing it.
+        With *group_rows*, a batch is also cut where a multiple of *group_rows* rows ends, so that a
+        writer of row groups that size gets each group as soon as its last row is converted.
         """
         reader = self._conn.sql(sql).to_arrow_reader(batch_size)
+        done = 0
         for batch in reader:
-            if batch.num_rows > 0:
-                yield batch
+            while batch.num_rows > 0:
+                rows = min(batch.num_rows, group_rows - done % group_rows) if group_rows else batch.num_rows
+                yield batch.slice(0, rows)
+                batch = batch.slice(rows)
+                done += rows
 
     # ------------------------------------------------------------------
     # Score tracking

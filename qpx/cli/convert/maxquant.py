@@ -9,6 +9,8 @@ import click
 
 from qpx.cli.renamed import RenamedCommand
 from qpx.cli.resources import convert_resource_options
+from qpx.core.engine import set_command_resources
+from qpx.core.memory import DUCKDB_FLOOR, active_limit, megabytes
 
 from .options import (
     _dataset_metadata_options,
@@ -20,6 +22,65 @@ from .options import (
     _verbose_option,
 )
 from .postprocess import _finish_conversion
+
+logger = logging.getLogger(__name__)
+
+# At a 256 MiB DuckDB share, PXD066753, PXD014145, PXD001819 (gzipped evidence)
+# and PXD014145 with --include-spectra peaked at 477, 966, 963 and 1394 MB.
+# The estimates (561, 983, 982 and 1458 MB) leave headroom of 15%, 2%, 2% and 4%.
+# Gzipped evidence from PXD001819 is 23.5 MB. Deflating PXD014145 msms.txt
+# gives 101.7 MB; its PSM-only conversion peaked at 755 MB against 776 MB estimated.
+_CONVERSION_BYTES = 5_000_000
+_EVIDENCE_BYTES_PER_BYTE = 9
+_GZ_EVIDENCE_BYTES_PER_BYTE = 23
+_PSM_BYTES_PER_BYTE = 7 / 6
+_GZ_PSM_BYTES_PER_BYTE = 3.3
+_SPECTRA_BYTES_PER_BYTE = 4.5
+_GZ_SPECTRA_BYTES_PER_BYTE = 11
+
+
+def _input_bytes(path: Path | None, per_byte: float, per_gzip_byte: float) -> int:
+    """Estimate the memory of a plain or gzipped MaxQuant table from its size."""
+    if path is None:
+        return 0
+    factor = per_gzip_byte if path.suffix.lower() == ".gz" else per_byte
+    return int(factor * path.stat().st_size)
+
+
+def _fit_to_limit(options: dict, views: set[str]) -> tuple[str | None, int | None]:
+    """Fit the requested tables to the command's memory limit before conversion."""
+    limit = active_limit()
+    if limit is None:
+        return options["max_memory"], options["max_cpus"]
+
+    sites = options["sites_files"]
+    use_evidence = bool(views & {"feature", "pg"} or sites)
+    evidence = _input_bytes(
+        options["evidence_file"] if use_evidence else None, _EVIDENCE_BYTES_PER_BYTE, _GZ_EVIDENCE_BYTES_PER_BYTE
+    )
+    psm_factors = (
+        (_SPECTRA_BYTES_PER_BYTE, _GZ_SPECTRA_BYTES_PER_BYTE)
+        if options["spectral_data"]
+        else (_PSM_BYTES_PER_BYTE, _GZ_PSM_BYTES_PER_BYTE)
+    )
+    psms = _input_bytes(options["msms_file"] if "psm" in views else None, *psm_factors)
+    groups = _input_bytes(options["protein_groups_file"] if views & {"feature", "pg"} else None, 5, 20)
+    site_bytes = max((_input_bytes(path, 10, 40) for path in sites), default=0)
+    sdrf = _input_bytes(options["sdrf_file"], 4, 16)
+    outside_duckdb = _CONVERSION_BYTES + max(evidence, psms, groups, site_bytes) + sdrf
+
+    def peak(share: int) -> int:
+        return share + outside_duckdb
+
+    limit.require(peak(DUCKDB_FLOOR))
+    share = limit.share(peak)
+    threads = limit.duckdb_threads(share, options["max_cpus"])
+    memory = f"{share}B"
+    set_command_resources(memory, threads)
+    logger.info(
+        "Under --max-memory %s, DuckDB gets %s on %d threads for the MaxQuant tables", limit.text, megabytes(share), threads
+    )
+    return memory, threads
 
 
 def _maxquant_structures(structures, msms_file, evidence_file, protein_groups_file) -> set[str]:
@@ -122,8 +183,6 @@ def convert_maxquant_cmd(**kwargs):
     output_folder = kwargs["output_folder"]
     output_prefix = kwargs["output_prefix"]
     structures = kwargs["structures"]
-    max_cpus = kwargs["max_cpus"]
-    max_memory = kwargs["max_memory"]
     spectral_data = kwargs["spectral_data"]
     project_accession = kwargs["project_accession"]
     verbose = kwargs["verbose"]
@@ -135,6 +194,7 @@ def convert_maxquant_cmd(**kwargs):
     output_folder.mkdir(parents=True, exist_ok=True)
 
     requested = _maxquant_structures(structures, msms_file, evidence_file, protein_groups_file)
+    max_memory, max_cpus = _fit_to_limit(kwargs, requested)
 
     from qpx.converters.maxquant import MaxQuantConverter
 

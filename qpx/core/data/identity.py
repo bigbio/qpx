@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from json.encoder import encode_basestring_ascii
 
 import numpy as np
 import pyarrow as pa
@@ -83,16 +84,27 @@ _ROWS_PER_PASS = 1 << 20
 _ELEMENT_SEPARATOR = "\x1f"
 
 
-def _encoded_once(keys: pa.Array, values_of, encode=_CANONICAL_JSON.encode) -> pa.Array:
-    """The canonical JSON of each row, encoded once per distinct key; *values_of* gives the dictionary's Python values."""
+def _encoded_once(keys: pa.Array, fragments_of) -> pa.Array:
+    """The canonical JSON of each row, encoded once per distinct key; *fragments_of* encodes the dictionary."""
     encoded = pc.dictionary_encode(keys)
-    fragments = pa.array([encode(value) for value in values_of(encoded.dictionary)], pa.string())
-    return pc.take(fragments, encoded.indices)
+    return pc.take(pa.array(fragments_of(encoded.dictionary), pa.string()), encoded.indices)
+
+
+def _string_fragments(dictionary: pa.Array) -> list[str]:
+    """The canonical JSON of each string, as the encoder writes a str with ensure_ascii."""
+    return list(map(encode_basestring_ascii, dictionary.to_pylist()))
 
 
 def _float_json(value: float) -> str:
     """The canonical JSON of a float: its repr when finite, as the encoder writes it, without building an encoder per value."""
     return float.__repr__(value) if math.isfinite(value) else _CANONICAL_JSON.encode(value)
+
+
+def _float_fragments(values: np.ndarray) -> list[str]:
+    """The canonical JSON of each float in *values*."""
+    if np.isfinite(values).all():
+        return list(map(float.__repr__, values.tolist()))
+    return list(map(_float_json, values.tolist()))
 
 
 def _list_fragments(values: pa.Array, unordered: bool) -> pa.Array | None:
@@ -138,7 +150,7 @@ def _fragments(values: pa.Array, unordered: bool) -> pa.Array | None:
     """The canonical JSON of each value, null where it is null; None for a type only the row-wise encoder takes."""
     dtype = values.type
     if pa.types.is_string(dtype) or pa.types.is_large_string(dtype):
-        return _encoded_once(values, pa.Array.to_pylist)
+        return _encoded_once(values, _string_fragments)
     if pa.types.is_boolean(dtype):
         return pc.if_else(values, "true", "false")
     if pa.types.is_integer(dtype):
@@ -146,7 +158,7 @@ def _fragments(values: pa.Array, unordered: bool) -> pa.Array | None:
     if pa.types.is_float32(dtype) or pa.types.is_float64(dtype):
         # Keyed by the bits, so that -0.0 and 0.0 keep their own encoding.
         bits, floats = (pa.int32(), np.float32) if pa.types.is_float32(dtype) else (pa.int64(), np.float64)
-        return _encoded_once(values.view(bits), lambda dictionary: dictionary.to_numpy().view(floats).tolist(), _float_json)
+        return _encoded_once(values.view(bits), lambda dictionary: _float_fragments(dictionary.to_numpy().view(floats)))
     if pa.types.is_list(dtype) or pa.types.is_large_list(dtype):
         return _list_fragments(values, unordered)
     return None

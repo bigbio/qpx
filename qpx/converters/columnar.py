@@ -18,12 +18,18 @@ from qpx.converters.utils import safe_float
 
 
 def joint_codes(codes: Sequence[np.ndarray], num_rows: int) -> tuple[np.ndarray, np.ndarray]:
-    """Each row's index among the distinct combinations of its *codes*, one array per key, and the first row of each."""
+    """Each row's index among the distinct combinations of its *codes*, one array per key, and the first row of each.
+
+    The combinations are in the order of their codes, as ``np.unique`` ranks them; a sorted
+    factorization ranks them so while sorting only the distinct values.
+    """
     combined = np.zeros(num_rows, dtype=np.int64)
     for code in codes:
-        combined = np.unique(combined * (int(code.max(initial=0)) + 1) + code, return_inverse=True)[1]
-    _, first, inverse = np.unique(combined, return_index=True, return_inverse=True)
-    return inverse, first
+        combined = pd.factorize(combined * (int(code.max(initial=0)) + 1) + code, sort=True)[0]
+    first = np.empty(int(combined.max(initial=-1)) + 1, dtype=np.int64)
+    # Assigned last to first, so that each combination keeps its first row.
+    first[combined[::-1]] = np.arange(num_rows - 1, -1, -1)
+    return combined, first
 
 
 def value_codes(values: Sequence) -> np.ndarray:

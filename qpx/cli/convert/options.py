@@ -58,7 +58,10 @@ def _max_memory_option(func):
     """Add the shared memory limit option."""
     return click.option(
         "--max-memory",
-        help="DuckDB memory limit (e.g. '16GB'); the converter's Python row batches come on top, smaller in convert diann below 16GB",
+        help=(
+            "Memory limit of the whole command (e.g. '16GB'), stopped above it on Linux; "
+            "converters but spectronaut first check the input fits and say what it needs"
+        ),
     )(func)
 
 
@@ -168,6 +171,11 @@ def _dataset_metadata_options(func):
             enrich_pride=enrich_pride,
             compute_integrity=compute_integrity,
         )
+        if kwargs.get("max_memory") is None and kwargs.get("max_cpus") is None:
+            # Without limits, the inputs are hashed for the conversion record while they are converted.
+            from .postprocess import _start_input_digests  # pylint: disable=import-outside-toplevel,cyclic-import
+
+            _start_input_digests(click.get_current_context())
         return func(metadata=metadata, **kwargs)
 
     for option in reversed(options):

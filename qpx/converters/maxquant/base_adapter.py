@@ -17,15 +17,16 @@ import pyarrow as pa
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import label_unimod, normalize_label, plex_for_columns, read_sdrf_labels
-from qpx.converters.columnar import by_distinct, joint_codes, value_codes
+from qpx.converters.columnar import floats, joint_codes, value_codes
 from qpx.converters.maxquant.constants import (
+    PROTON_MASS,
     FixedMods,
-    mq_calculated_mz,
     parameters_fixed_mods,
     sdrf_fixed_mods,
     summary_fixed_mods,
 )
 from qpx.converters.maxquant.protein_fields import parse_genes
+from qpx.converters.ptm import compute_precursor_mz
 from qpx.converters.utils import canonical_accession, safe_float
 from qpx.core.files import run_file_stem
 from qpx.core.sql import sql_build
@@ -116,14 +117,21 @@ class MaxQuantBaseAdapter(BaseConverter):
         *peptidoforms* and *charges* hold the distinct values and each row's index
         among them. A peptidoform of no known mass takes MaxQuant's mass.
         """
-        masses, mass_values = by_distinct(batch, [mass], lambda row: safe_float(row.get(mass)))
-        codes = [value_codes(peptidoforms[0])[peptidoforms[1]], charges[1], masses]
-        precursors, first = joint_codes(codes, batch.num_rows)
+        (peptidoform_values, peptidoform_rows), (charge_values, charge_rows) = peptidoforms, charges
+        precursors, first = joint_codes([value_codes(peptidoform_values)[peptidoform_rows], charge_rows], batch.num_rows)
         values = [
-            mq_calculated_mz(peptidoforms[0][peptidoforms[1][row]], charges[0][charges[1][row]], mass_values[masses[row]])
-            for row in first
+            compute_precursor_mz(peptidoform, charge) if peptidoform else None
+            for peptidoform, charge in (
+                (peptidoform_values[peptidoform_rows[row]], charge_values[charge_rows[row]]) for row in first
+            )
         ]
-        return np.array(values, dtype=np.float64)[precursors]
+        calculated = np.array(values, dtype=np.float64)[precursors]
+        # MaxQuant's neutral mass, for a peptidoform of no known mass.
+        neutral = floats(batch, mass)
+        charge = np.array(charge_values, dtype=np.float64)[charge_rows]
+        known = np.isnan(calculated) & ~np.isnan(neutral) & (neutral != 0) & (charge != 0)
+        calculated[known] = (neutral[known] + charge[known] * PROTON_MASS) / charge[known]
+        return calculated
 
     @classmethod
     def _protein_list(cls, cell) -> list[str]:
@@ -166,10 +174,12 @@ class MaxQuantBaseAdapter(BaseConverter):
         empty = {"by_id": {}, "by_group": {}, "by_accession": {}, "columns": {}}
         if not protein_groups_path:
             return empty
-        df = self._conn.execute(
-            "SELECT * FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
-            [protein_groups_path],
-        ).df()
+        # On a connection of its own, as the maps may be built while the evidence loads into this one.
+        with self._conn.cursor() as conn:
+            df = conn.execute(
+                "SELECT * FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
+                [protein_groups_path],
+            ).df()
         acc_col, qval_col, gene_col = self._detect_pg_columns(df)
         if not acc_col:
             raise ValueError(f"{protein_groups_path} has no 'Protein IDs' or 'Majority protein IDs' column")

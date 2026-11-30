@@ -16,9 +16,9 @@ _LABEL_QUERIES = {
 
 def canonical_labels() -> set[str]:
     """The canonical channel labels: the sdrf-pipelines channel map."""
-    from sdrf_pipelines.converters.channel_map import CHANNEL_LABELS
+    from qpx.converters.channel_labels import plex_labels
 
-    return {label for channels in CHANNEL_LABELS.values() for label in channels.values()}
+    return {label for channels in plex_labels().values() for label in channels.values()}
 
 
 def _has_labels(structure: str, schema: pa.Schema) -> bool:

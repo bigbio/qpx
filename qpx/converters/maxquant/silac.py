@@ -6,17 +6,13 @@ import re
 from pathlib import Path
 
 import duckdb
-from sdrf_pipelines.converters.channel_map import CHANNEL_LABELS
 
+from qpx.converters.channel_labels import silac_labels
 from qpx.converters.maxquant.constants import MQ_LABEL_LETTERS
-from qpx.converters.utils import safe_float
 from qpx.core.sql import sql_build
 
 # MaxQuant's whole-multiplet ratio columns: "Ratio H/L".
 _RATIO_COLUMN = re.compile(r"Ratio ([LMH])/([LMH])")
-
-# SILAC labels by plex position, lightest first.
-_SILAC_ORDER = list(CHANNEL_LABELS["silac3plex"].values())
 
 
 def ratio_letters(columns) -> set[str]:
@@ -37,9 +33,9 @@ def multiplet_labels(letters, run_labels: dict[str, set[str]], experiment_type: 
             raise ValueError("The SDRF declares SILAC labels, but the MaxQuant output has no SILAC multiplets")
         return {}
     if not run_labels:
-        return dict(zip(letters, ["SILAC light", "SILAC heavy"] if len(letters) == 2 else _SILAC_ORDER))
+        return dict(zip(letters, ["SILAC light", "SILAC heavy"] if len(letters) == 2 else silac_labels()))
     declared = set().union(*run_labels.values())
-    labels = [label for label in _SILAC_ORDER if label in declared]
+    labels = [label for label in silac_labels() if label in declared]
     if experiment_type != "SILAC" or len(labels) != len(letters):
         raise ValueError(
             f"The MaxQuant output has SILAC multiplets {'/'.join(letters)}, "
@@ -48,22 +44,21 @@ def multiplet_labels(letters, run_labels: dict[str, set[str]], experiment_type: 
     return dict(zip(letters, labels))
 
 
-def ratio_entries(row: dict, multiplet: dict[str, str], letter: str, experiment: str = "") -> list[dict]:
-    """``ratio_<num>_<den>`` and ``ratio_<num>_<den>_normalized`` of *letter* over each lighter label.
+def ratio_columns(multiplet: dict[str, str], letter: str, experiment: str = "") -> list[tuple[str, str]]:
+    """The ratio columns of *letter* over each lighter label, with their names ``ratio_<num>_<den>`` and ``ratio_<num>_<den>_normalized``.
 
     MaxQuant divides the heavier label by the lighter (``Ratio H/L``, ``Ratio H/M``).
     *experiment* names the proteinGroups.txt columns of one experiment (``Ratio H/L Mix1``).
     """
-    entries = []
     letters = list(multiplet)
-    for denominator in letters[: letters.index(letter)]:
-        for column_suffix, name_suffix in (("", ""), (" normalized", "_normalized")):
-            column = " ".join(filter(None, (f"Ratio {letter}/{denominator}{column_suffix}", experiment)))
-            value = safe_float(row.get(column))
-            if value is not None:
-                name = f"ratio_{letter.lower()}_{denominator.lower()}{name_suffix}"
-                entries.append({"intensity_name": name, "intensity_value": value})
-    return entries
+    return [
+        (
+            " ".join(filter(None, (f"Ratio {letter}/{denominator}{column_suffix}", experiment))),
+            f"ratio_{letter.lower()}_{denominator.lower()}{name_suffix}",
+        )
+        for denominator in letters[: letters.index(letter)]
+        for column_suffix, name_suffix in (("", ""), (" normalized", "_normalized"))
+    ]
 
 
 def identified_states(conn: duckdb.DuckDBPyConnection, columns: set[str], evidence_path: str) -> dict[int, list[int]]:

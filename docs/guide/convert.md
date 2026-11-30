@@ -123,19 +123,20 @@ The `convert` command group provides converters for multiple proteomics software
 
 ## Memory {#memory}
 
-`--max-memory` limits DuckDB's buffer pool. Above that limit DuckDB spills to `--temp-dir`, so a *lower* limit usually gives a lower peak, while the Python side of the converter comes on top in every case. With `--max-memory` or `--max-cpus`, `maxquant` also converts the protein groups after the features instead of on a thread beside them, a lower peak for a little more time.
+`--max-memory` limits the whole command. DuckDB gets a share of it and spills what does not fit to `--temp-dir`; the Python side of the converter holds the rest. On Linux the command stops once the process holds more than the limit, which it checks every 50 ms, with the memory it held by then: `--max-memory 1GB is too low: the process held 1068MB, and this input needs at least that`. Every converter but `spectronaut` first estimates its peak from its input and, when the limit is too low, stops before it writes a view with the limit it needs: `--max-memory 1GB is too low: this input needs about 2010MB, or 1560MB with --no-mudata`. `diann` estimates it from the report's runs and precursors, `cdap` and `quantms-msstats` from the size and lines of their input, and the others from its size. A DIA-NN TSV report is estimated on its Parquet copy, so a limit too low to copy it stops with the memory it held, or with DuckDB running out of its share. Under a larger limit DuckDB gets what the estimate leaves of it; `spectronaut` gives DuckDB half of the limit beside what the process holds at the start, about 170 MB. Without `--max-memory` and `--max-cpus`, `maxquant` converts the protein groups, the SDRF views and the PSMs on threads beside the features; with either, it converts one view after another, a lower peak in more time.
 
-On Linux, a command run with `--max-memory` also keeps glibc to two malloc arenas instead of up to eight per CPU, so that more of the memory it frees goes back to the system, for about 10% more time. Arrow keeps a heap of its own per thread: `ARROW_DEFAULT_MEMORY_POOL=system` in the environment makes it allocate from those arenas too, which lowered the `diann` peaks below by another 0.2–0.5 GiB.
+On Linux, a command run with `--max-memory` also keeps glibc to two malloc arenas instead of up to eight per CPU, so that more of the memory it frees goes back to the system, for about 10% more time. Arrow keeps a heap of its own per thread: `ARROW_DEFAULT_MEMORY_POOL=system` in the environment makes it allocate from those arenas too, which lowered `diann` peaks by another 0.2–0.5 GiB.
 
 | Converter | Options | What sets the peak | If it runs out of memory |
 | --- | --- | --- | --- |
-| `diann` | `--max-memory` | DuckDB, plus Arrow columns of about one million report rows at a time, or of one report row per 15 KB of a limit below 16GB; the pg view is converted after the features. PXD002952 (48 runs, 5.4 million rows) peaked at 5.7 GiB by default, 2.9 GiB with `2GB` and 2.4 GiB with `1GB`; a Parquet report of 270 runs at 2.1 GiB by default and 1.3 GiB with `1GB`. Under a limit below 16GB the feature and pg rows, sorted within each batch, come in another order | Lower `--max-memory` and put `--temp-dir` on a large disk. Convert a Parquet report rather than a TSV one |
-| `spectronaut`, `cdap`, `quantms-msstats` | `--max-memory` | DuckDB plus one batch of Python rows | Lower `--max-memory` and put `--temp-dir` on a large disk |
-| `proteome-discoverer` | `--max-memory` | DuckDB holds the PSM export twice, once per view; `Proteins.txt` is read whole in pandas | Lower `--max-memory`, then use a machine with more RAM |
-| `fragpipe` | `--max-memory` | DuckDB, batches in pandas and the protein table | Lower `--max-memory`, then use a machine with more RAM |
-| `maxquant` | `--max-memory`, `--max-cpus` | Batches of 100,000 rows, the deduplicated tables, and `proteinGroups.txt` converted beside the features. PXD001819 peaked at 1.4 GiB by default and at 1.1 GiB with `1GB` | Set `--max-memory`, then use a machine with more RAM |
-| `mzidentml` | None | The parsed document and the spectra index | Use a machine with more RAM |
-| `openms-consensus` | `--streaming` | The in-memory reader peaks near 7× the file size. The streaming reader is the default above 1 GB | Force `--streaming` |
+| `diann` | `--max-memory` | DuckDB, plus Arrow columns of about one million report rows at a time, or of one report row per 15 KB of DuckDB's share of a limit; the pg view is converted after the features, and the MuData view after both. PXD002952 (48 runs, 5.4 million rows) peaked at 5.7 GiB by default; it needs about 2010MB, at which it peaked at 1.7 GiB in 45 s, or 1560MB with `--no-mudata` (1.3 GiB). A Parquet report of 270 runs peaked at 2.1 GiB by default, 1.3 GiB with `2GB` and 0.8 GiB with `1GB`, and needs about 900MB. Under a limit that leaves DuckDB less than 15GB the feature and pg rows, sorted within each batch, come in another order | Set `--max-memory` to the memory the command may use, add `--no-mudata` to need less, and put `--temp-dir` on a large disk. Convert a Parquet report rather than a TSV one |
+| `spectronaut` | `--max-memory` | DuckDB plus one batch of Python rows | Set `--max-memory` and put `--temp-dir` on a large disk |
+| `cdap`, `quantms-msstats` | `--max-memory` | DuckDB plus one batch of Python rows. The 1.26 GB of PSM files of PDC000615 peaked at 18.6 GiB by default; they need about 8700MB, at which they peaked at 7.2 GiB. The 1.23 GB MSstats table of PXD015261 peaked at 7.2 GiB by default; it needs about 1980MB, at which it peaked at 1.4 GiB | Set `--max-memory` and put `--temp-dir` on a large disk |
+| `proteome-discoverer` | `--max-memory` | DuckDB holds the PSM export twice, once per view; `Proteins.txt` is read whole in pandas. The 144 MB `PSMs.txt` of PXD081613 peaked at 2.2 GiB by default; it needs about 1700MB, at which it peaked at 1.5 GiB | Set `--max-memory`, then use a machine with more RAM |
+| `fragpipe` | `--max-memory` | DuckDB, batches in pandas and the protein table. PXD041421 peaked at 1.3 GiB by default; it needs about 1130MB, at which it peaked at 1.0 GiB | Set `--max-memory`, then use a machine with more RAM |
+| `maxquant` | `--max-memory`, `--max-cpus` | Batches of 100,000 rows and the deduplicated tables; without either option, `proteinGroups.txt`, the SDRF views and `msms.txt` are converted beside the features. PXD001819 peaked at 1.3 GiB by default; it needs about 1050MB, at which it peaked at 0.8 GiB. PXD014145 (TMT, with PSMs) needs about 1050MB, or 1550MB with `--include-spectra` | Set `--max-memory`, then use a machine with more RAM |
+| `mzidentml` | `--max-memory` | The parsed document and the spectra index, which a limit does not lower. A 1.06 GB file of PXD058551 peaked at 4.4 GiB and needs about 5570MB | Use a machine with more RAM |
+| `openms-consensus` | `--streaming`, `--max-memory` | The in-memory reader peaks near 7× the file size, the streaming one at 1.8–2.6×. Streaming is the default above 1 GB, or under a `--max-memory` too low for the in-memory reader. A 769 MB file of PXD007683 peaked at 4.8 GiB with the in-memory reader, which needs about 5490MB; the streaming reader needs about 2090MB, at which it peaked at 1.8 GiB | Set `--max-memory`, or force `--streaming` |
 
 Writing the output as Hive partitions does not lower the conversion's peak: partition afterwards ([Hive partitioning](../spec/serialization.md#hive-partitioning)).
 
@@ -231,7 +232,7 @@ Output files generated:
 
 **Issue**: Out of memory errors with large files
 
-- **Solution**: Lower `--max-memory`, do not raise it: see [Memory](#memory). A TSV report, or a Parquet report with row groups of more than about 500,000 rows (DIA-NN writes millions per group), is first copied once to a temporary Parquet file in the temp directory (`--temp-dir`); other Parquet reports are read in place.
+- **Solution**: Set `--max-memory` to the memory the command may use: a limit too low for the report stops it before it writes a view, with the limit it needs, and `--no-mudata` needs less. See [Memory](#memory). A TSV report, or a Parquet report with row groups of more than about 500,000 rows (DIA-NN writes millions per group), is first copied once to a temporary Parquet file in the temp directory (`--temp-dir`); other Parquet reports are read in place.
 
 **Issue**: Slow processing
 
@@ -405,7 +406,7 @@ The converter auto-detects column names from the Spectronaut report, supporting 
 
 **Issue**: Out of memory with large reports
 
-- **Solution**: Lower `--max-memory` so DuckDB spills to disk, as [Memory](#memory) describes
+- **Solution**: Set `--max-memory` so DuckDB spills to disk, as [Memory](#memory) describes
 
 **Issue**: Missing modifications in output
 
@@ -512,7 +513,7 @@ Depending on `--view`:
 
 **Issue**: Memory errors with large evidence files
 
-- **Solution**: Set `--max-memory`, which converts `proteinGroups.txt` after the features rather than beside them, then use a machine with more RAM ([Memory](#memory))
+- **Solution**: Set `--max-memory`, which converts the views one after another rather than beside the features and stops with the limit the input needs when it is too low, then use a machine with more RAM ([Memory](#memory))
 
 **Issue**: Missing Q-value information
 

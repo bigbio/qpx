@@ -33,7 +33,7 @@ def _memory_probe(**_options):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="glibc malloc arenas")
-@pytest.mark.parametrize("args, options", [([], []), (["--max-memory", "1GB"], [(-8, 2)])])
+@pytest.mark.parametrize("args, options", [([], []), (["--max-memory", "64GB"], [(-8, 2)])])
 def test_a_memory_limit_keeps_malloc_to_two_arenas(tmp_path, monkeypatch, args, options):
     """Only under --max-memory does a command set glibc's M_ARENA_MAX to two."""
     from qpx.cli import resources

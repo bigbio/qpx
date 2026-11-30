@@ -1242,6 +1242,12 @@ class TestDiannReportLoading:
         assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == [16] * 62 + [8]
         assert pq.read_table(copy.path).equals(table)
         copy.remove()
+        by_column = tmp_path / "by_column.parquet"
+        base_adapter._copy_parquet(str(one_group), str(by_column), by_column=True)
+        metadata = pq.read_metadata(by_column)
+        assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == [16] * 62 + [8]
+        assert pq.read_table(by_column).equals(table)
+        assert [path.name for path in tmp_path.iterdir() if path.is_dir()] == []
 
         caplog.clear()
         from_copy = self._features(one_group, tmp_path / "copy.feature.parquet", caplog)
@@ -1260,6 +1266,70 @@ class TestDiannReportLoading:
         batches = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Processing runs")]
         assert batches == ["Processing runs 1-1 of 2", "Processing runs 2-2 of 2"]
         assert per_run.equals(one_batch)
+
+    def test_a_limit_is_fitted_to_the_report(self, tmp_path, monkeypatch):
+        """A limit below the estimate of the peak raises with the least limit that holds it; DuckDB gets what the estimate leaves of a larger one."""
+        from qpx.converters.diann import base_adapter
+        from qpx.core import memory
+        from qpx.core.engine import _command_resources, duckdb_defaults
+        from qpx.core.memory import MemoryLimit, MemoryLimitExceeded
+
+        monkeypatch.setattr(memory, "resident_bytes", lambda: 0)
+        report = tmp_path / "report.parquet"
+        runs = [f"run{i % 10}" for i in range(10_000)]
+        pq.write_table(pa.table({"Run": runs, "Precursor.Id": [f"P{i}" for i in range(10_000)]}), report, row_group_size=3_000)
+
+        def fit(megabytes, mudata, by_column=False):
+            share, threads, copied_by_column = base_adapter.fit_to_limit(
+                str(report), MemoryLimit(megabytes * 10**6, f"{megabytes}MB", mudata=mudata), 24
+            )
+            assert copied_by_column is by_column
+            return share, threads
+
+        def needs(megabytes, mudata):
+            with pytest.raises(
+                MemoryLimitExceeded, match=f"--max-memory {megabytes}MB is too low: this input needs about"
+            ) as raised:
+                fit(megabytes, mudata)
+            return [int(n) for n in re.findall(r"(\d+)MB", str(raised.value))[1:]]
+
+        # A figure holds the estimate with 10 to 20MB over, for the baseline to differ between runs.
+        (conversion,) = needs(100, mudata=False)
+        assert needs(100, mudata=True) == [conversion]
+        fit(conversion - 10, mudata=False)
+        needs(conversion - 20, mudata=False)
+        monkeypatch.setattr(base_adapter, "_MUDATA_BYTES_PER_PRECURSOR", 100_000)
+        mudata, without = needs(100, mudata=True)
+        assert without == conversion < mudata
+        fit(mudata - 10, mudata=True)
+        needs(mudata - 20, mudata=True)
+
+        # A report copied by row group, when the limit holds the copy and what it keeps beside the
+        # conversion, leaves DuckDB less; otherwise it is copied by column.
+        in_place = int(fit(3_000, mudata=True)[0].removesuffix("B"))
+        rows = base_adapter._COPY_ROW_GROUP_ROWS
+        monkeypatch.setattr(base_adapter, "_COPY_ROW_GROUP_ROWS", 100)
+        fit(mudata - 10, mudata=True, by_column=True)
+        copied = int(fit(3_000, mudata=True)[0].removesuffix("B"))
+        assert in_place - copied == base_adapter._group_copy_bytes(str(report)) // 4
+        monkeypatch.setattr(base_adapter, "_COPY_ROW_GROUP_ROWS", rows)
+
+        with duckdb_defaults(memory_limit="1GB", threads=24):
+            share, threads = fit(3_000, mudata=True)
+            assert (_command_resources["memory_limit"], _command_resources["threads"]) == (share, threads)
+        share = int(share.removesuffix("B"))
+        larger = int(fit(4_000, mudata=True)[0].removesuffix("B"))
+        assert memory.DUCKDB_FLOOR < share < larger
+        assert threads == min(24, share // memory._DUCKDB_BYTES_PER_THREAD)
+
+    def test_the_largest_batch_bounds_the_batches_of_runs(self):
+        """A batch takes runs smaller than its rows until it holds them, so the largest run and the small ones before it bound it."""
+        import collections
+
+        from qpx.converters.diann.base_adapter import _largest_batch
+
+        assert _largest_batch(collections.Counter(a=4, b=5, c=20), 10) == 29
+        assert _largest_batch(collections.Counter(a=40, b=50), 10) == 50
 
     def test_batches_shrink_under_a_memory_limit_below_16gb(self):
         """Under --max-memory a batch holds one report row per 15 KB of the limit, at most BATCH_ROWS."""
@@ -1799,6 +1869,81 @@ def test_diann_convert_writes_the_mudata_view(tmp_path, mudata_flag, expect_h5mu
     assert result.exit_code == 0, result.output
     assert (out / "d.feature.parquet").is_file()
     assert (out / "d.h5mu").is_file() is expect_h5mu
+
+
+def test_diann_convert_under_a_limit_too_low_says_what_it_needs(tmp_path, process_memory):
+    """Under a --max-memory below the estimate of its peak, the conversion stops before it writes a view, saying what it needs."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+    args = [
+        "diann",
+        "--report-path",
+        str(_REPORT),
+        "--sdrf-file",
+        str(_SDRF),
+        "--output-folder",
+        str(out),
+        "--max-memory",
+        "500MB",
+    ]
+
+    result = CliRunner().invoke(convert, args)
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 500MB is too low: this input needs about \d+MB$", result.output.strip())
+    assert not list(out.iterdir())
+
+    result = CliRunner().invoke(convert, [*args, "--no-mudata"])
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 500MB is too low: this input needs about \d+MB$", result.output.strip())
+
+
+def test_a_tsv_report_copied_past_a_limit_too_low_still_says_what_it_needs(tmp_path, process_memory, monkeypatch):
+    """A TSV report is fitted to the limit on its copy, which is not stopped for passing a limit too low for the report."""
+    import time
+
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+    from qpx.converters.diann import converter as diann_converter
+    from qpx.core import memory
+
+    held = {"bytes": 100 * 10**6}
+    monkeypatch.setattr(memory, "peak_bytes", lambda: held["bytes"])
+    copy_report = diann_converter.copy_report
+
+    def copied_past_the_limit(*args):
+        held["bytes"] = 10**12
+        time.sleep(0.3)
+        return copy_report(*args)
+
+    monkeypatch.setattr(diann_converter, "copy_report", copied_past_the_limit)
+    out = tmp_path / "out"
+    args = ["diann", "--report-path", str(_REPORT), "--sdrf-file", str(_SDRF), "--output-folder", str(out)]
+    result = CliRunner().invoke(convert, [*args, "--max-memory", "500MB"])
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 500MB is too low: this input needs about \d+MB$", result.output.strip())
+
+
+def test_diann_convert_under_a_limit_writes_the_views_it_writes_without(tmp_path, process_memory):
+    """Under --max-memory, DuckDB gets a share and threads fitted to the report, and the views do not change."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    for name, limit in (("free", []), ("limited", ["--max-memory", "2GB", "--max-cpus", "3"])):
+        result = CliRunner().invoke(
+            convert,
+            ["diann", "--report-path", str(_REPORT), "--sdrf-file", str(_SDRF), "--output-folder", str(tmp_path / name), *limit],
+        )
+        assert result.exit_code == 0, result.output
+    for view in ("feature", "pg", "pepmap"):
+        assert pq.read_table(tmp_path / "limited" / f"diann.{view}.parquet").equals(
+            pq.read_table(tmp_path / "free" / f"diann.{view}.parquet")
+        )
+    assert (tmp_path / "limited" / "diann.h5mu").is_file()
 
 
 def test_diann_convert_without_an_sdrf(tmp_path):

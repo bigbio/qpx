@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import shutil
+import threading
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from http.client import HTTPException
 from importlib.metadata import version
@@ -38,6 +39,8 @@ _UNRECORDED_OPTIONS = frozenset(
 _RECORDED_WHEN_UNSET = frozenset({"qvalue_threshold"})
 _SDRF_OPTIONS = ("sdrf_file", "sdrf_path")
 _SHA256_CHUNK_BYTES = 1024 * 1024
+# The click context key of the input digests computed beside the conversion.
+_INPUT_DIGESTS = "qpx.input_sha256"
 
 
 def _warn(message: str) -> None:
@@ -183,11 +186,41 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _path_option_parameters(name: str, values: list) -> list[dict]:
-    """Describe the input paths of one option by file name and, for files, SHA-256."""
+def _input_files(ctx: click.Context) -> list[Path]:
+    """The files of the path options whose SHA-256 :func:`_effective_parameters` records."""
+    files = []
+    for option in ctx.command.params:
+        value = ctx.params.get(option.name)
+        if option.name in _UNRECORDED_OPTIONS or value in (None, ()) or not isinstance(option.type, click.Path):
+            continue
+        files.extend(path for path in map(Path, value if isinstance(value, (list, tuple)) else [value]) if path.is_file())
+    return files
+
+
+def _start_input_digests(ctx: click.Context) -> None:
+    """Hash the input files of the command of *ctx* on a thread while it converts.
+
+    The thread does not keep a failed command from exiting.
+    """
+    digests = {path: Future() for path in _input_files(ctx)}
+    ctx.meta[_INPUT_DIGESTS] = digests
+
+    def hash_files() -> None:
+        for path, digest in digests.items():
+            try:
+                digest.set_result(_file_sha256(path))
+            except Exception as error:  # pylint: disable=broad-exception-caught
+                # Raised where the digest is read, as it would be without the thread.
+                digest.set_exception(error)
+
+    threading.Thread(target=hash_files, name="qpx-sha256", daemon=True).start()
+
+
+def _path_option_parameters(name: str, values: list, started: dict[Path, Future]) -> list[dict]:
+    """Describe the input paths of one option by file name and, for files, SHA-256; *started* are digests computing."""
     paths = [Path(value) for value in values]
     parameters = [{"key": name, "value": "; ".join(path.name for path in paths)}]
-    digests = [_file_sha256(path) for path in paths if path.is_file()]
+    digests = [started[path].result() if path in started else _file_sha256(path) for path in paths if path.is_file()]
     if digests:
         parameters.append({"key": f"{name}_sha256", "value": "; ".join(digests)})
     return parameters
@@ -206,7 +239,7 @@ def _effective_parameters(ctx: click.Context) -> list[dict]:
             continue
         values = list(value) if isinstance(value, (list, tuple)) else [value]
         if isinstance(option.type, click.Path):
-            parameters.extend(_path_option_parameters(name, values))
+            parameters.extend(_path_option_parameters(name, values, ctx.meta.get(_INPUT_DIGESTS, {})))
         else:
             rendered = "none" if value is None else "; ".join(str(item) for item in values)
             parameters.append({"key": name, "value": rendered})
@@ -220,7 +253,7 @@ def _record_conversion_options(output_folder: Path, prefix: str) -> None:
     from qpx.dataset import Dataset
 
     ctx = click.get_current_context()
-    with Dataset(str(output_folder), file_prefix=prefix) as ds:
+    with Dataset(str(output_folder), structures=["provenance"], file_prefix=prefix) as ds:
         steps = ds.provenance.to_arrow().to_pylist() if ds.provenance is not None else []
         conversion = next((step for step in reversed(steps) if step["step_category"] == "format_conversion"), None)
         if conversion is None:

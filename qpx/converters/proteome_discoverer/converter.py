@@ -13,10 +13,26 @@ from qpx.converters.proteome_discoverer.pg_adapter import ProteomeDiscovererPgAd
 from qpx.converters.proteome_discoverer.psm_adapter import ProteomeDiscovererPsmAdapter
 from qpx.converters.proteome_discoverer.reports import runs_by_file_id
 from qpx.core.constants import FEATURE, ONTOLOGY, PEPMAP, PG, PSM, RUN, SAMPLE
+from qpx.core.engine import set_command_resources
+from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 
 logger = logging.getLogger(__name__)
 _TOOL = "proteome_discoverer"
+
+# Memory a Proteome Discoverer command holds under --max-memory beside the process's baseline and
+# DuckDB's share, from runs with DuckDB at 256MiB and 1GB on eight threads, 168MB at the start. An
+# export of at least 76 MB holds a fixed part and a part per byte of it, a smaller one about 14.5
+# bytes per byte: the PSMs.txt of PXD083739, PXD073725 and PXD081613 (8.9, 30.7 and 144 MB), two
+# prefixes of the last (18 and 55 MB) and a file of four times its rows (578 MB) held 0.10, 0.38,
+# 1.14, 0.26, 0.70 and 1.60 GB, 0 to 36% below these.
+_CONVERSION_BYTES = 1_025_000_000
+_CONVERSION_BYTES_PER_PSM_BYTE = 1
+_SMALL_BYTES_PER_PSM_BYTE = 14.5
+
+# The smallest DuckDB share the PSM export converts on, per byte of it: four copies of
+# PXD081613's (578 MB) converted on 675 MB and not on 637 MB, a smaller one converted on the floor.
+_MIN_SHARE_PER_PSM_BYTE = 1.25
 
 
 class ProteomeDiscovererConverter(BaseOrchestrator):
@@ -31,6 +47,9 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
         """Write the views the exports support; *input_files* names the raw run of each ``File ID``."""
         out = self._output_dir
         out.mkdir(parents=True, exist_ok=True)
+        limit = active_limit()
+        if limit is not None:
+            self._fit_to_limit(limit, Path(psm_file).stat().st_size)
         prefix = output_prefix or _TOOL
         runs = runs_by_file_id(input_files) if input_files else None
         ontology_entries: list[dict] = []
@@ -66,6 +85,28 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
         if sdrf_file:
             ontology_entries.extend(self.convert_sdrf(sdrf_file, prefix))
         self._write_metadata(out, prefix, produced, ontology_entries, options.get("project_accession"))
+
+    def _fit_to_limit(self, limit: MemoryLimit, psm_bytes: int) -> None:
+        """Give the adapters the DuckDB memory and threads that the *psm_bytes* of the PSM export leave under *limit*.
+
+        Raises MemoryLimitExceeded, with the limit the export needs, when the estimate of the
+        command's peak with DuckDB at the most it needs to the smallest share it converts on
+        passes the limit less its reserve, before a view is written. DuckDB gets the most that
+        the estimate leaves.
+        """
+
+        def peak(share: int) -> int:
+            held = min(_SMALL_BYTES_PER_PSM_BYTE * psm_bytes, _CONVERSION_BYTES + _CONVERSION_BYTES_PER_PSM_BYTE * psm_bytes)
+            return int(max(share, _MIN_SHARE_PER_PSM_BYTE * psm_bytes) + held)
+
+        limit.require(peak(DUCKDB_FLOOR))
+        share = limit.share(peak)
+        threads = limit.duckdb_threads(share, self._adapter_options["duckdb_threads"])
+        set_command_resources(f"{share}B", threads)
+        self._adapter_options = {"duckdb_memory": f"{share}B", "duckdb_threads": threads}
+        logger.info(
+            "Under --max-memory %s, DuckDB gets %s on %d threads for the PSM export", limit.text, megabytes(share), threads
+        )
 
     def convert_sdrf(self, sdrf_file, prefix: str) -> list[dict]:
         """Write the sample and run views of an SDRF; returns their ontology terms."""

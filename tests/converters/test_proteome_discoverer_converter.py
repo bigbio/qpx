@@ -1,5 +1,7 @@
 """Proteome Discoverer text exports: both header spellings, reporter channels, file groups and identification-only input."""
 
+import re
+
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
@@ -400,3 +402,44 @@ def test_grouped_abundance_is_used_only_without_the_per_file_one(tmp_path):
 
     row = pq.read_table(out / "pd.pg.parquet").to_pylist()[0]
     assert (row["label"], row["intensity"]) == ("TMT126", 55.0)
+
+
+def test_convert_under_a_limit_too_low_says_what_it_needs(tmp_path, process_memory):
+    """Under a --max-memory below the estimate of its peak, the conversion stops before it writes a view, saying what it needs."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame([_psm_row()]).to_csv(psms, sep="\t", index=False)
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(
+        convert,
+        [
+            "proteome-discoverer",
+            "--psm-file",
+            str(psms),
+            "--input-files",
+            str(_input_files(tmp_path)),
+            "--output-folder",
+            str(out),
+            "--max-memory",
+            "300MB",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 300MB is too low: this input needs about \d+MB$", result.output.strip())
+    assert not list(out.iterdir())
+
+
+def test_input_files_without_its_columns_is_rejected(tmp_path):
+    """An InputFiles file without the 'File ID' and 'File Name' columns stops the conversion, naming the file."""
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame([_psm_row()]).to_csv(psms, sep="\t", index=False)
+    input_files = tmp_path / "InputFiles.txt"
+    input_files.write_text("F1\tPEV_1\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="has no 'File ID' and 'File Name' columns"):
+        ProteomeDiscovererConverter(tmp_path / "out").convert(psms, input_files=input_files)

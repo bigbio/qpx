@@ -8,6 +8,8 @@ from pathlib import Path
 import click
 
 from qpx.cli.resources import convert_resource_options
+from qpx.core.engine import set_command_resources
+from qpx.core.memory import DUCKDB_FLOOR, active_limit, megabytes
 
 from .options import (
     _dataset_metadata_options,
@@ -19,6 +21,55 @@ from .options import (
     _verbose_option,
 )
 from .postprocess import _finish_conversion
+
+logger = logging.getLogger(__name__)
+
+# Estimate the larger of the PSM batch and the feature batch with its PSM lookup.
+# At a 256 MiB DuckDB share, PXD041421 (LFQ), PXD085647 (TMT) and PXD041421
+# with only psm.tsv peaked at 1035, 405 and 728 MB. The estimates (1058, 476
+# and 733 MB) leave 2%, 15% and 1% of headroom, respectively.
+# With gzipped PXD041421 tables, the peak was 1042 MB against 1081 MB
+# estimated. The ion and protein tables compress about 3:1 and the PSMs 5:1.
+_CONVERSION_BYTES = 2_000_000
+_ION_BYTES_PER_BYTE = 10
+_PSM_BYTES_PER_BYTE = 7.8
+_TMT_REPORT_BYTES_PER_BYTE = 4
+_ANNOTATION_FILES = ("sdrf_file", "experiment_annotation_file", "annotation_file")
+
+
+def _input_bytes(path: Path | None, gzip_multiplier: float = 1) -> int:
+    """Estimate the size feeding a reader from the plain or gzipped table's size."""
+    if path is None:
+        return 0
+    size = path.stat().st_size
+    return int(gzip_multiplier * size) if path.suffix.lower() == ".gz" else size
+
+
+def _fit_to_limit(options: dict) -> tuple[str | None, int | None]:
+    """Fit the FragPipe tables before loading the plex annotation or writing views."""
+    limit = active_limit()
+    if limit is None:
+        return options["max_memory"], options["max_cpus"]
+
+    psms = _input_bytes(options["psm_file"], 5.5)
+    ions = _input_bytes(options["ion_file"], 3.1)
+    metadata = _input_bytes(options["pg_file"], 3.1) + sum(_input_bytes(options[key]) for key in _ANNOTATION_FILES)
+    tmt_bytes = _input_bytes(options["tmt_report"], 3.1) if options["annotation_file"] else 0
+    batches = max(int(_PSM_BYTES_PER_BYTE * psms), _ION_BYTES_PER_BYTE * ions + psms)
+    outside_duckdb = _CONVERSION_BYTES + batches + metadata + _TMT_REPORT_BYTES_PER_BYTE * tmt_bytes
+
+    def peak(share: int) -> int:
+        return share + outside_duckdb
+
+    limit.require(peak(DUCKDB_FLOOR))
+    share = limit.share(peak)
+    threads = limit.duckdb_threads(share, options["max_cpus"])
+    memory = f"{share}B"
+    set_command_resources(memory, threads)
+    logger.info(
+        "Under --max-memory %s, DuckDB gets %s on %d threads for the FragPipe tables", limit.text, megabytes(share), threads
+    )
+    return memory, threads
 
 
 @click.command("fragpipe")
@@ -112,8 +163,6 @@ def convert_fragpipe_cmd(**kwargs):
     experiment_annotation_file = kwargs["experiment_annotation_file"]
     output_folder = kwargs["output_folder"]
     output_prefix = kwargs["output_prefix"]
-    max_memory = kwargs["max_memory"]
-    max_cpus = kwargs["max_cpus"]
     project_accession = kwargs["project_accession"]
     verbose = kwargs["verbose"]
     metadata = kwargs["metadata"]
@@ -126,6 +175,7 @@ def convert_fragpipe_cmd(**kwargs):
 
     output_folder.mkdir(parents=True, exist_ok=True)
 
+    max_memory, max_cpus = _fit_to_limit(kwargs)
     from qpx.converters.fragpipe import FragPipeConverter
 
     converter = FragPipeConverter(output_directory=output_folder, max_memory=max_memory, max_cpus=max_cpus)

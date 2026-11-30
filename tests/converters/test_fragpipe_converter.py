@@ -9,6 +9,8 @@ raises.
 
 from __future__ import annotations
 
+import re
+
 import pyarrow.parquet as pq
 import pytest
 
@@ -36,6 +38,24 @@ def _write_input(tmp_path):
     path = tmp_path / "combined_protein.tsv"
     path.write_text(_COMBINED_PROTEIN_TSV)
     return path
+
+
+@pytest.mark.usefixtures("process_memory")
+def test_fragpipe_convert_under_a_limit_too_low_says_what_it_needs(tmp_path):
+    """Reject an insufficient limit before writing any views."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+    result = CliRunner().invoke(
+        convert,
+        ["fragpipe", "--pg-file", str(_write_input(tmp_path)), "--output-folder", str(out), "--max-memory", "300MB"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert re.search(r"--max-memory 300MB is too low: this input needs about \d+MB$", result.output.strip())
+    assert not list(out.iterdir())
 
 
 def _grouped_runs_by_intensity(table):

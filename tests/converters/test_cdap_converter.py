@@ -11,6 +11,7 @@ full-scale validation.
 """
 
 import os
+import re
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -743,3 +744,20 @@ def test_canonical_labels_follow_the_plex():
     assert CANONICAL_LABELS["TMT11-126C"] == "TMT126"
     assert CANONICAL_LABELS["TMT18-135N"] == "TMT135N"
     assert CANONICAL_LABELS["iTRAQ114"] == "ITRAQ114"
+
+
+def test_convert_under_a_limit_too_low_says_what_it_needs(tmp_path, process_memory):
+    """Under a --max-memory below the estimate of its peak, the conversion stops before it writes a view, saying what it needs."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+
+    result = CliRunner().invoke(
+        convert, ["cdap", "--psm-dir", str(_FIXTURE_DIR), "--output-folder", str(out), "--max-memory", "300MB"]
+    )
+
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 300MB is too low: this input needs about \d+MB$", result.output.strip())
+    assert not list(out.iterdir())

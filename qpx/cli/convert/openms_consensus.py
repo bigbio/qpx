@@ -13,6 +13,8 @@ from qpx.cli.resources import convert_resource_options
 from .options import (
     _dataset_metadata_options,
     _fasta_option,
+    _max_cpus_option,
+    _max_memory_option,
     _mudata_option,
     _openms_project_accession_option,
 )
@@ -71,7 +73,8 @@ def _consensusxml_list(ctx, param, value) -> tuple[Path, ...]:
     default=None,
     help=(
         "Force the low-memory streaming reader on/off. Default: auto (streaming for "
-        "consensusXML files > 1 GB). The in-memory reader peaks at ~7x the file "
+        "consensusXML files > 1 GB or under a --max-memory too low for the in-memory "
+        "reader). The in-memory reader peaks at ~7x the file "
         "size in RAM; streaming peaks at ~2.3x and takes ~1.7x as long."
     ),
 )
@@ -89,6 +92,8 @@ def _consensusxml_list(ctx, param, value) -> tuple[Path, ...]:
         "identification either way."
     ),
 )
+@_max_memory_option
+@_max_cpus_option
 @convert_resource_options
 @_fasta_option
 @_mudata_option

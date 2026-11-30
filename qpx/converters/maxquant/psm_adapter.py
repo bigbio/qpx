@@ -92,6 +92,8 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
     _localization_columns: list[tuple[str, str]] = []
 
     _evidence_feature_ids: dict[int, int] = {}
+    # Whether load_msms kept the spectral arrays.
+    _spectral_data = False
     # Raw file -> (label, label modifications) of each SILAC labeling state.
     _states: dict[str, tuple[tuple[str, LabelMods], ...]] = {}
 
@@ -118,10 +120,21 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
                 feature view written alongside, linking each PSM through its
                 ``Evidence ID``.
         """
+        self.load_msms(msms_path, spectral_data)
+        self.convert_loaded(msms_path, output_path, chunksize, creator, sdrf_path, evidence_feature_ids)
+
+    def convert_loaded(
+        self,
+        msms_path: str,
+        output_path: str,
+        chunksize: int = 500_000,
+        creator: str = "maxquant",
+        sdrf_path: Optional[str] = None,
+        evidence_feature_ids: Optional[dict[int, int]] = None,
+    ) -> None:
+        """:meth:`convert` the msms.txt that :meth:`load_msms` has loaded, with its spectral arrays if it kept them."""
         self._fixed = self._fixed_mods(sdrf_path, msms_path)
         self._evidence_feature_ids = evidence_feature_ids or {}
-        # Step 1: Load msms.txt into DuckDB
-        self._load_msms(msms_path, spectral_data)
 
         # Step 2: Resolve column mappings against actual input columns
         actual_cols = {
@@ -140,10 +153,10 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
         with PsmWriter(output_path, creator=creator, struct_tables="maxquant") as writer:
             schema = writer.record_schema
             for batch in self._query_batched(query, chunksize):
-                table = self._psm_table(batch, spectral_data, schema)
+                table = self._psm_table(batch, self._spectral_data, schema)
                 if table is not None:
                     writer.write_record_table(table)
-            if spectral_data:
+            if self._spectral_data:
                 writer.add_footer_metadata({b"spectrum_content": b"matched_peaks"})
 
         self.logger.info(f"MaxQuant PSM conversion complete -> {output_path}")
@@ -181,10 +194,11 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
     # Data loading
     # ------------------------------------------------------------------
 
-    def _load_msms(self, path: str, spectral_data: bool) -> None:
+    def load_msms(self, path: str, spectral_data: bool) -> None:
         """Load msms.txt into DuckDB without the large columns no field reads, which are then neither parsed nor held."""
         unread = ", ".join(f"'{name}'" for name in sorted(_UNREAD_COLUMNS))
         peaks = ", ".join(f"'{name}'" for name in _PEAK_COLUMNS)
+        self._spectral_data = spectral_data
         kept = f"lower(c) NOT IN ({unread})" + ("" if spectral_data else f" AND c NOT IN ({peaks})")
         self._conn.execute(
             sql_build(

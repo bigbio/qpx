@@ -11,6 +11,7 @@ from qpx.cli.resources import convert_resource_options
 
 from .options import (
     _dataset_metadata_options,
+    _max_memory_option,
     _output_folder_option,
     _output_prefix_option,
     _sdrf_file_option,
@@ -33,10 +34,7 @@ from .postprocess import _finish_conversion
     "--project-accession",
     help="PRIDE / ProteomeXchange accession (e.g. PXD007683)",
 )
-@click.option(
-    "--max-memory",
-    help="Maximum DuckDB memory limit (e.g. '16GB')",
-)
+@_max_memory_option
 @click.option(
     "--max-cpus",
     help="Maximum number of DuckDB threads",

@@ -209,6 +209,23 @@ class BaseWriter(IdentityMixin):
         self._guard(self._check_record_keys, records)
         return self._guard(self._write_batch, records)
 
+    def flush(self) -> None:
+        """Hand every row written so far to the write thread, which encodes them while the caller goes on.
+
+        For a caller with other work before :meth:`close`, which waits for them. Rows
+        written after a flush start a new row group.
+        """
+        self._guard(self._flush)
+
+    def _flush(self) -> None:
+        if self._buffer:
+            self._write_arrow_batch(self._buffer)
+            self._buffer = []
+        if self._table_buffer is not None:
+            self._write_filled_table(self._table_buffer.combine_chunks())
+            self._table_buffer = None
+        self._pending.flush()
+
     def set_scan_format(self, scan_format: str) -> None:
         """Declare a confirmed format before close, including after streamed batches."""
         self._guard(self._set_scan_format, scan_format)
@@ -271,9 +288,9 @@ class BaseWriter(IdentityMixin):
         return self._relaxed_id_schema()
 
     def write_record_table(self, table: pa.Table) -> pa.ChunkedArray:
-        """Write *table*, built on :attr:`record_schema`, as :meth:`write_batch` writes its records; return its ids.
+        """Write *table*, built on :attr:`record_schema`, as :meth:`write_batch` writes its records; return its ids, if any.
 
-        For a view with a derived identity. A converter that builds its batches
+        A converter that builds its batches
         column by column writes them through this: the rows go out in the same
         ``batch_size`` slices, so the file is the one its records would give.
         """
@@ -286,7 +303,7 @@ class BaseWriter(IdentityMixin):
             self._write_filled_table(rows.slice(0, self._batch_size).combine_chunks())
             rows = rows.slice(self._batch_size)
         self._table_buffer = rows if rows.num_rows else None
-        return table.column(self._id_field)
+        return table.column(self._id_field) if self._id_field else None
 
     def write_table(self, table: pa.Table):
         """Write a complete Arrow table. Validates schema.
@@ -358,11 +375,7 @@ class BaseWriter(IdentityMixin):
         writer = None
         try:
             if validate:
-                if self._buffer:
-                    self._write_arrow_batch(self._buffer)
-                if self._table_buffer is not None:
-                    self._write_filled_table(self._table_buffer.combine_chunks())
-                self._pending.flush()
+                self._flush()
                 self._wait_for_write()
             else:
                 self._settle_write()
@@ -549,16 +562,21 @@ class BaseWriter(IdentityMixin):
         return table
 
     def _write_groups(self, table: pa.Table, group: int | None = None) -> None:
-        """Write *table* as row groups on the write thread, once the write before it is done."""
+        """Write *table* as row groups on the write thread, once the write before it is done.
+
+        The first write also opens the file there, as measuring its encodings takes a while.
+        """
         self._wait_for_write()
         if self._bare is not False:
             table = self._bare_accessions(table)
-        self._ensure_writer(table)
         if self._write_thread is None:
             self._write_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qpx-writer")
-        self._write_in_flight = self._write_thread.submit(
-            self._writer.write_table, table, row_group_size=group or row_group_rows(table)
-        )
+        self._write_in_flight = self._write_thread.submit(self._write_rows, table, group or row_group_rows(table))
+
+    def _write_rows(self, table: pa.Table, row_group_size: int) -> None:
+        """Write *table* in groups of *row_group_size* rows, opening the file encoded as it measures smallest."""
+        self._ensure_writer(table)
+        self._writer.write_table(table, row_group_size=row_group_size)
 
     def _bare_accessions(self, table: pa.Table) -> pa.Table:
         """*table* as the normalization post-pass rewrites it, once the first row groups have an accession to change.

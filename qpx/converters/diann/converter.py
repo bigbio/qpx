@@ -9,7 +9,7 @@ from pathlib import Path
 
 from qpx._version import __version__
 from qpx.converters.base import resolve_columns
-from qpx.converters.diann.base_adapter import copy_report, report_batch_rows
+from qpx.converters.diann.base_adapter import copy_report, fit_to_limit, report_batch_rows
 from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
 from qpx.converters.diann.pg_adapter import DiannPgAdapter
 from qpx.converters.mappings import get_field_mappings, get_tool_meta
@@ -17,6 +17,7 @@ from qpx.converters.orchestrator import BaseOrchestrator
 from qpx.converters.sdrf import convert_sdrf_views
 from qpx.core.constants import FEATURE, MZ, ONTOLOGY, PEPMAP, PG, RUN, SAMPLE
 from qpx.core.engine import create_connection
+from qpx.core.memory import active_limit
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 
 logger = logging.getLogger(__name__)
@@ -153,19 +154,38 @@ class DiaNNConverter(BaseOrchestrator):
 
     @contextlib.contextmanager
     def _shared_report_copy(self):
-        """Have the feature and pg adapters read one copy of the report when it needs one, removed at the end."""
-        conn = create_connection(self._memory, self._threads)
+        """Have the feature and pg adapters read one copy of the report when it needs one, removed at the end.
+
+        Under a command's --max-memory, the adapters get DuckDB resources that fit the report (see
+        fit_to_limit), checked before the copy of a Parquet report and after that of a TSV report,
+        whose copy is not stopped for passing the limit, so that a limit too low for the report
+        stops the command before it writes a view, with the limit it needs.
+        """
+        limit = active_limit()
+        parquet = self.report_path.endswith(".parquet")
+        by_column = False
+        if limit is not None and parquet:
+            by_column = self._fit_to_limit(self.report_path, limit)
+        copy = None
         try:
-            copy = copy_report(conn, self.report_path)
-        finally:
-            conn.close()
-        self._report_copy = copy.path if copy else None
-        try:
+            with limit.deferred() if limit is not None and not parquet else contextlib.nullcontext():
+                conn = create_connection(self._memory, self._threads)
+                try:
+                    copy = copy_report(conn, self.report_path, by_column)
+                finally:
+                    conn.close()
+                if limit is not None and not parquet:
+                    self._fit_to_limit(copy.path, limit)
+            self._report_copy = copy.path if copy else None
             yield
         finally:
             self._report_copy = None
             if copy:
                 copy.remove()
+
+    def _fit_to_limit(self, report: str, limit) -> bool:
+        self._memory, self._threads, by_column = fit_to_limit(report, limit, self._threads)
+        return by_column
 
     def convert_mz(
         self,

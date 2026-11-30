@@ -7,10 +7,9 @@ import re
 from typing import Iterable, Optional, TextIO
 
 import pyarrow.parquet as pq
-from sdrf_pipelines.converters.channel_map import CHANNEL_LABELS
 
 from qpx.converters.base import resolve_columns
-from qpx.converters.channel_labels import normalize_label
+from qpx.converters.channel_labels import normalize_label, silac_labels
 from qpx.converters.mappings import get_field_mappings
 from qpx.core.constants import FEATURE, PG
 from qpx.core.query import _escape_sql_string
@@ -24,7 +23,6 @@ _PRECURSOR_ID_COLUMN = "EG.PrecursorId"
 # Spectronaut writes this in place of a quantity its filters removed.
 _FILTERED = "Filtered"
 
-_SILAC_ORDER = list(CHANNEL_LABELS["silac3plex"].values())
 _FEATURE_FIELDS = ("sequence", "modified_sequence", "charge", "run_file_name", "pg_accessions")
 
 
@@ -80,10 +78,10 @@ def channel_labels(channels: Iterable[int], sdrf_labels: Optional[set[str]]) -> 
     if len(channels) == 1 and declared <= {"LFQ"}:
         return {channels[0]: "LFQ"}
     if not declared:
-        if len(channels) > len(_SILAC_ORDER):
+        if len(channels) > len(silac_labels()):
             raise ValueError(f"The report has {len(channels)} channels; pass an SDRF that declares their labels")
-        return dict(zip(channels, ["SILAC light", "SILAC heavy"] if len(channels) == 2 else _SILAC_ORDER))
-    labels = [label for label in _SILAC_ORDER if label in declared]
+        return dict(zip(channels, ["SILAC light", "SILAC heavy"] if len(channels) == 2 else silac_labels()))
+    labels = [label for label in silac_labels() if label in declared]
     if len(labels) != len(channels):
         raise ValueError(f"The report has {len(channels)} quantity channels, but the SDRF declares labels {sorted(declared)}")
     return dict(zip(channels, labels))

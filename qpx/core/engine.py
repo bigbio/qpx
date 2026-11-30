@@ -48,15 +48,43 @@ SPILL_FOLDER = ".tmp"
 
 
 # The units DuckDB shows a memory setting in.
+# The units DuckDB shows a memory limit in.
 _MEMORY_UNITS = {"bytes": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40, "PiB": 1 << 50}
+
+# A memory limit of a number and a unit DuckDB reads, such as 16GB, and the units in lowercase.
+_MEMORY_LIMIT = re.compile(r"(\d+(?:\.\d+)?)([a-z]+)", re.IGNORECASE)
+_MEMORY_LIMIT_UNITS = {
+    **dict.fromkeys(("b", "byte", "bytes"), 1),
+    **dict.fromkeys(("k", "kb", "kilobyte", "kilobytes"), 10**3),
+    **dict.fromkeys(("m", "mb", "megabyte", "megabytes"), 10**6),
+    **dict.fromkeys(("g", "gb", "gigabyte", "gigabytes"), 10**9),
+    **dict.fromkeys(("t", "tb", "terabyte", "terabytes"), 10**12),
+    "kib": 1 << 10,
+    "mib": 1 << 20,
+    "gib": 1 << 30,
+    "tib": 1 << 40,
+}
 
 
 def memory_limit_bytes(memory_limit: str) -> int:
-    """The bytes of a DuckDB memory limit such as ``16GB``, as DuckDB reads it, to a tenth of the unit it shows."""
+    """The bytes of a DuckDB memory limit such as ``16GB``, as DuckDB reads it.
+
+    DuckDB shows a limit to a tenth of a unit, rounded down (1488MB as 1.3 GiB), so the bytes
+    of a number and a unit are read from the text; those of another limit DuckDB reads, such
+    as 1e9B, from what DuckDB shows.
+    """
     with duckdb.connect(":memory:") as conn:
         conn.execute(sql_build("SET memory_limit='$val'", val=_validate_set_value(memory_limit, "memory_limit")))
         value, unit = conn.execute("SELECT current_setting('memory_limit')").fetchone()[0].split()
+    match = _MEMORY_LIMIT.fullmatch(memory_limit)
+    if match and match[2].lower() in _MEMORY_LIMIT_UNITS:
+        return int(float(match[1]) * _MEMORY_LIMIT_UNITS[match[2].lower()])
     return int(float(value) * _MEMORY_UNITS[unit])
+
+
+def set_command_resources(memory_limit: str, threads: int) -> None:
+    """Give the connections the running :func:`duckdb_defaults` block opens from here on *memory_limit* and *threads*."""
+    _command_resources.update(memory_limit=memory_limit, threads=threads)
 
 
 @contextlib.contextmanager
