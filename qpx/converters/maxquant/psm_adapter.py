@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 
 from qpx.converters.base import resolve_columns
@@ -37,6 +36,7 @@ from qpx.converters.maxquant.evidence_fields import peak_annotations
 from qpx.converters.maxquant.silac import multiplet_labels
 from qpx.converters.ptm import from_proforma
 from qpx.converters.utils import mq_flag_to_bool
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.writers.psm import PsmWriter
 

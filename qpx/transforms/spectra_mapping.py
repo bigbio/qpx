@@ -31,11 +31,11 @@ from pathlib import Path
 from typing import Optional, Union
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from qpx.core.files import MZML_EXTENSIONS, resolve_mzml_path
+from qpx.core.lazy_pandas import pd
 from qpx.core.scan import scan_format_from_native_id, scan_from_native_id
 
 logger = logging.getLogger(__name__)

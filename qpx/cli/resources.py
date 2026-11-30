@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import importlib
 import logging
 from pathlib import Path
 
@@ -53,6 +54,9 @@ def _run(
         defer_arena_limit()
     else:
         hold_less_freed_memory()
+    # The estimates of a command's peak beside the baseline were measured with pandas, which
+    # the converters use, imported before it.
+    importlib.import_module("pandas")
     try:
         limit = MemoryLimit(memory_limit_bytes(max_memory), max_memory, mudata=bool(kwargs.get("mudata")))
         share = limit.available() // 2

@@ -9,8 +9,6 @@ from __future__ import annotations
 import logging
 from typing import NamedTuple, Optional
 
-import pandas as pd
-
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.fragpipe.constants import (
     is_decoy_accession,
@@ -25,6 +23,7 @@ from qpx.converters.fragpipe.pg_adapter import normalize_run_name, require_label
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.ptm import compute_precursor_mz
 from qpx.converters.utils import safe_float
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build
 from qpx.writers.feature import FeatureWriter
 

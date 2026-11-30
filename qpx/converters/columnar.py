@@ -10,11 +10,11 @@ from __future__ import annotations
 from typing import Callable, Optional, Sequence
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
 from qpx.converters.utils import safe_float
+from qpx.core.lazy_pandas import pd
 
 
 def joint_codes(codes: Sequence[np.ndarray], num_rows: int) -> tuple[np.ndarray, np.ndarray]:

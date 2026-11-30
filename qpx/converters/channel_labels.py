@@ -21,9 +21,8 @@ from functools import cache
 from importlib.resources import files
 from typing import Iterable, NamedTuple, Optional
 
-import pandas as pd
-
 from qpx.core.files import load_yaml, run_file_stem
+from qpx.core.lazy_pandas import pd
 
 logger = logging.getLogger(__name__)
 

@@ -33,11 +33,11 @@ from pathlib import Path
 from typing import Optional, Union
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from qpx.core.lazy_pandas import pd
 from qpx.core.struct_lists import file_layouts
 from qpx.writers.struct_lists import struct_schema
 

@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
@@ -31,6 +30,7 @@ from qpx.converters.maxquant.silac import multiplet_labels, ratio_columns, ratio
 from qpx.converters.maxquant.sites import convert_sites_file
 from qpx.converters.utils import mq_flag_to_bool, safe_float
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.writers.pg import PgWriter
 
 logger = logging.getLogger(__name__)

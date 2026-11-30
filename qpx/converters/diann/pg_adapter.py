@@ -19,7 +19,6 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
@@ -44,6 +43,7 @@ from qpx.converters.diann.pg_columns import (
 )
 from qpx.converters.mappings import get_field_mappings
 from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
+from qpx.core.lazy_pandas import pd
 from qpx.core.query import _escape_sql_string
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.writers.pg import PgWriter

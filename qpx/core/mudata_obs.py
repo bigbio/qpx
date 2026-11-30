@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import pandas as pd
-
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.core.sample_sql import UNIT_SEPARATOR
 from qpx.core.sql import sql_build, validate_identifier
 

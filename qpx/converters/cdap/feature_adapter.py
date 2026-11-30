@@ -18,12 +18,11 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-import pandas as pd
-
 from qpx.converters.base import resolve_columns
 from qpx.converters.cdap.base_adapter import CdapBaseAdapter
 from qpx.converters.cdap.constants import CANONICAL_LABELS
 from qpx.converters.mappings import get_field_mappings
+from qpx.core.lazy_pandas import pd
 from qpx.writers.feature import FeatureWriter
 
 _FEATURE_MAP = get_field_mappings("cdap", "feature")

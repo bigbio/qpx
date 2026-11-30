@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterator
 
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -20,6 +19,7 @@ from qpx.core.data.footer_validation import (
 from qpx.core.data.label_validation import label_vocabulary_issues
 from qpx.core.data.schema import ValidationResult, pg_quantity_issues, pg_referential_issues_from_query
 from qpx.core.engine import DuckDBEngine, create_engine
+from qpx.core.lazy_pandas import pd
 from qpx.core.parquet_io import read_parquet_metadata
 from qpx.core.query import LazyQuery, _escape_sql_string
 from qpx.core.sql import sql_build, validate_identifier

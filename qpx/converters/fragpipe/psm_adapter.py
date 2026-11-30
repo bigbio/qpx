@@ -15,8 +15,6 @@ from __future__ import annotations
 import logging
 from typing import Optional, Tuple
 
-import pandas as pd
-
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.fragpipe.constants import (
     is_decoy_accession,
@@ -32,6 +30,7 @@ from qpx.converters.localization import localize_modifications
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.ptm import compute_precursor_mz, from_proforma
 from qpx.converters.utils import safe_float
+from qpx.core.lazy_pandas import pd
 from qpx.core.scores import normalize_score_name
 from qpx.core.sql import escape_path, sql_build
 from qpx.writers.psm import PsmWriter

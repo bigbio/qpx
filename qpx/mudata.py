@@ -18,10 +18,10 @@ from typing import TYPE_CHECKING
 
 import duckdb
 import numpy as np
-import pandas as pd
 from scipy import sparse
 
 from qpx._version import __version__
+from qpx.core.lazy_pandas import pd
 from qpx.core.mudata_expression import _build_differential_adata, _build_expression_adata
 from qpx.core.mudata_obs import UNIT_SEPARATOR, _has_view, _load_run_obs, _load_unit_obs
 from qpx.core.query import _escape_sql_string

@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
 from qpx.converters.utils import is_contaminant_accession
+from qpx.core.lazy_pandas import pd
 
 # DIA-NN decoy protein-accession prefixes (mirrors feature_adapter is_decoy logic).
 _DECOY_PREFIXES = ("DECOY_", "decoy_", "rev_", "REV_")

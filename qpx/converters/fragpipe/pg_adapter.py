@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import logging
 
-import pandas as pd
-
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.channel_labels import experiment_runs_from_sdrf, experiment_type_from_labels, read_sdrf_labels
 from qpx.converters.fragpipe.constants import is_decoy_accession, protein_accessions
@@ -22,6 +20,7 @@ from qpx.converters.fragpipe.isobaric import TMT_REPORT_INTENSITY, channel_inten
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.utils import is_contaminant_accession, safe_float
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build
 from qpx.writers.pg import PgWriter
 

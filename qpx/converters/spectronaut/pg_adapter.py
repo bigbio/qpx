@@ -13,13 +13,12 @@ import logging
 import re
 from typing import Optional
 
-import pandas as pd
-
 from qpx.converters.base import resolve_columns
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.spectronaut.base_adapter import SpectronautBaseAdapter
 from qpx.converters.utils import safe_float
 from qpx.core.constants import PG
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.writers.pg import PgWriter
 

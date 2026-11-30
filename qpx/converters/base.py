@@ -14,13 +14,13 @@ from itertools import chain
 
 import duckdb
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from qpx.converters.ptm import compute_precursor_mz, from_proforma
 from qpx.core.cleavage import count_missed_cleavages
 from qpx.core.engine import create_converter_connection
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build, validate_identifier, validate_table
 from qpx.core.struct_lists import file_layouts, restore_sql
 from qpx.writers.pepmap import PepMapWriter

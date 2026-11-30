@@ -15,7 +15,6 @@ from functools import cache
 from typing import Iterator
 
 import duckdb
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -23,6 +22,7 @@ from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import normalize_label, read_sdrf_labels
 from qpx.core.engine import TempFile, memory_limit_bytes, set_command_resources
 from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
+from qpx.core.lazy_pandas import pd
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
 from qpx.core.sql import escape_path, sql_build, validate_identifier
 from qpx.writers.parallel_parquet import parquet_writer

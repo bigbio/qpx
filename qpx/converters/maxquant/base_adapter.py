@@ -12,7 +12,6 @@ from typing import Iterable, Optional, Sequence
 
 import duckdb
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 
 from qpx.converters.base import BaseConverter
@@ -29,6 +28,7 @@ from qpx.converters.maxquant.protein_fields import parse_genes
 from qpx.converters.ptm import compute_precursor_mz
 from qpx.converters.utils import canonical_accession, safe_float
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build
 
 _REPORTER_COLUMN = re.compile(r"Reporter intensity (?:corrected )?(\d+)(?: .+)?")

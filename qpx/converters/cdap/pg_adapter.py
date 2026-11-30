@@ -13,9 +13,8 @@ import re
 from collections import defaultdict
 from typing import Optional
 
-import pandas as pd
-
 from qpx.converters.cdap.base_adapter import CdapBaseAdapter
+from qpx.core.lazy_pandas import pd
 from qpx.writers.pg import PgWriter
 
 _UNIT_SEPARATOR = "\t"

@@ -22,7 +22,6 @@ from typing import Callable, Optional
 
 import duckdb
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
@@ -52,6 +51,7 @@ from qpx.converters.maxquant.silac import identified_states, multiplet_labels, r
 from qpx.converters.ptm import from_proforma
 from qpx.converters.utils import mq_flag_to_bool
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.writers.encoding import ROW_GROUP_ROWS
 from qpx.writers.feature import FeatureWriter
