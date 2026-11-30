@@ -250,7 +250,7 @@ class DiaNNConverter(BaseOrchestrator):
         """Convert SDRF to sample.parquet and run.parquet."""
         output_folder = Path(output_folder)
         if not self.sdrf_path:
-            logger.warning("No SDRF path provided — skipping sample/run conversion")
+            logger.warning("No SDRF given: no sample or run view is written, and missed_cleavages stays null without its enzyme")
             return
         if convert_sdrf_views(self.sdrf_path, output_folder, prefix, self._ontology_entries):
             self._written_views.extend([SAMPLE, RUN])

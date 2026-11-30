@@ -9,7 +9,7 @@ This page lists which QPX data views each converter produces and explains the so
 | **MaxQuant** | Yes | Yes | Yes | If `Proteins` | If SDRF | If SDRF | Yes | If terms | Yes | No |
 | **FragPipe** | Yes | Yes | Yes | Yes | If SDRF | If SDRF | Yes | If terms | Yes | No |
 | **Proteome Discoverer** | Yes | If abundances | If Proteins.txt | If abundances | If SDRF | If SDRF | Yes | If terms | Yes | No |
-| **DIA-NN** | No | Yes | Yes | Yes | Yes | Yes | Yes | If terms | Yes | If MS2 info |
+| **DIA-NN** | No | Yes | Yes | Yes | If SDRF | If SDRF | Yes | If terms | Yes | If MS2 info |
 | **Spectronaut** | No | Yes | Yes | No | If SDRF | If SDRF | Yes | Yes | Yes | No |
 | **OpenMS consensusXML** | Yes | Yes | Yes | No | If SDRF | If SDRF | Yes | If terms | Yes | No |
 | **CDAP** | Yes | Yes | Yes | No | No (direct CLI) | No (direct CLI) | Yes | Yes | Yes | No |
@@ -45,7 +45,7 @@ does not imply that the quantity could never be derived.
 
 | Field | DIA-NN | OpenMS consensusXML |
 | ------- | -------- | --------------------- |
-| `missed_cleavages` | Calculated from the peptide sequence and the SDRF enzyme. Null when the enzyme is unavailable or unsupported. | Calculated from the peptide sequence and the SDRF enzyme, falling back to `SearchParameters.enzyme`. Null when the enzyme is unavailable or unsupported. |
+| `missed_cleavages` | Calculated from the peptide sequence and the SDRF enzyme. Null without `--sdrf-file`, or when the enzyme is unavailable or unsupported. | Calculated from the peptide sequence and the SDRF enzyme, falling back to `SearchParameters.enzyme`. Null when the enzyme is unavailable or unsupported. |
 | `cv_params` | Tool-specific metrics such as `proteotypic`, `predicted_irt`, `iim` and `diann_precursor_lib_index` (`Precursor.Lib.Index`), when reported; `Quantity.Quality` is only the score `diann_quantity_quality` and `iRT` only the `irt` column. `iim`, `predicted_im` and `predicted_iim` are each left out where DIA-NN reports 0. For data without ion mobility, `Predicted.IM` and `Predicted.iIM` are 0; DIA-NN 1.8 also writes `iIM` = 0, while DIA-NN 2.x reports a library `iIM`, which is kept. | The `MS1Label:*` label state of an MS1-labelled multiplet. Otherwise null: the converter has no corresponding source metrics to put in this field. These are separate from `pg.cv_params`. |
 | `pg_global_qvalue` | Read from `Global.PG.Q.Value`, when present. | The resolved protein group's global q-value, using the same derivation as `pg.global_qvalue`. Null when the group is ambiguous or has no declared q-value. |
 | `gg_accessions` / `gg_names` | Gene symbols from `Genes`, when present. | Gene symbols parsed from `GN=` in protein-hit descriptions, through the resolved protein group. Null when that annotation is absent or the group cannot be resolved. The converter does not read a FASTA to add missing genes. |
@@ -91,7 +91,7 @@ Further DIA-NN feature fields:
   `is_decoy` and `is_library_decoy` are both part of the feature identity. A generated decoy shares
   `diann_precursor_lib_index` with its target; a library decoy has its own.
 - **plexDIA.** A report with a `Channel` column gives one row per multiplet, with
-  one `intensities` entry per channel. With an SDRF, a channel matches the
+  one `intensities` entry per channel, and needs `--sdrf-file`. A channel matches the
   `comment[label]` of the same name or the plexDIA label DIA-NN calls by that
   channel name (`MTRAQ4` for `4`, `SILAC heavy` for `H`), from the sdrf-pipelines
   plexDIA registry. The peptidoform is the lightest partner's: mTRAQ and dimethyl
@@ -363,7 +363,7 @@ Reporter labels come from the column (`127N` is `TMT127N`), and must match the S
 | MaxQuant | msms.txt, evidence.txt, proteinGroups.txt |
 | Proteome Discoverer | PSMs.txt; optional Proteins.txt, InputFiles.txt (when PSMs.txt has no Spectrum File) and SDRF |
 | FragPipe | psm.tsv, combined_ion, combined_protein; for one TMT/iTRAQ plex, psm.tsv, ion.tsv, protein.tsv, annotation.txt and optionally a TMT-Integrator abundance_protein report |
-| DIA-NN | report (TSV, gzipped TSV or Parquet), pg_matrix (optional); required SDRF; optional mzML statistics folder (`--mzml-info-folder`) for feature scans and the `mz` view |
+| DIA-NN | report (TSV, gzipped TSV or Parquet), pg_matrix (optional); SDRF, optional for a label-free report and required for a plexDIA one; optional mzML statistics folder (`--mzml-info-folder`) for feature scans and the `mz` view |
 | Spectronaut | report (TSV, gzipped TSV or Parquet; UTF-8 or Windows-1252 text); optional SDRF |
 | OpenMS consensusXML | consensusXML; optional SDRF |
 | CDAP | CPTAC CDAP `.psm` files in one study directory |

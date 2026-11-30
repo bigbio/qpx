@@ -220,7 +220,8 @@ qpxc convert diann-xic \
 Output files generated:
 
 - **Feature**: `{output-prefix}.feature.parquet` (always produced)
-- **Protein Group**: `{output-prefix}.pg.parquet` (produced with `--pg-matrix-path`)
+- **Protein Group**: `{output-prefix}.pg.parquet` (always produced, from the report; `--pg-matrix-path` fills missing MaxLFQ quantities)
+- **Sample and run**: `{output-prefix}.sample.parquet` and `{output-prefix}.run.parquet` (produced with `--sdrf-file`. Without it a label-free report converts to the other views with a warning, and `missed_cleavages` stays null, the SDRF giving the enzyme; a plexDIA report needs it, since its `comment[label]` values give the channels' samples)
 - **Peptide-protein map**: `{output-prefix}.pepmap.parquet` (every protein in `Protein.Ids` for each converted peptidoform)
 - **Mass spectra**: `{output-prefix}.mz.parquet` (produced when `--mzml-info-folder` contains `*_ms2_info.parquet`; feature-matched MS2 spectra only)
 - **XIC**: `{output-prefix}.xic.parquet`, written by [diann-xic](#diann-xic)

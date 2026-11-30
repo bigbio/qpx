@@ -1801,6 +1801,31 @@ def test_diann_convert_writes_the_mudata_view(tmp_path, mudata_flag, expect_h5mu
     assert (out / "d.h5mu").is_file() is expect_h5mu
 
 
+def test_diann_convert_without_an_sdrf(tmp_path):
+    """A label-free report converts without --sdrf-file to every view but sample and run; a plexDIA one stops."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+    result = CliRunner().invoke(
+        convert, ["diann", "--report-path", str(_REPORT), "--output-folder", str(out), "--output-prefix", "d"]
+    )
+
+    assert result.exit_code == 0, result.output
+    written = {path.name for path in out.iterdir()}
+    assert {"d.feature.parquet", "d.pg.parquet", "d.pepmap.parquet", "d.h5mu"} <= written
+    assert not written & {"d.sample.parquet", "d.run.parquet", "d.sdrf.tsv"}
+
+    plex = tmp_path / "plex.tsv"
+    pd.read_csv(_REPORT, sep="\t", nrows=5).assign(Channel="4").to_csv(plex, sep="\t", index=False)
+    result = CliRunner().invoke(convert, ["diann", "--report-path", str(plex), "--output-folder", str(tmp_path / "plex")])
+
+    assert result.exit_code == 2
+    assert "--sdrf-file is required for a plexDIA report" in result.output
+    assert not (tmp_path / "plex").exists()
+
+
 def test_ms_info_scans_accept_one_component_native_ids():
     """tdf2mzml ``index=N`` IDs stay verbatim in MS-info tables and still give a scan number."""
     from qpx.converters.diann.feature_adapter import _ms_info_scans

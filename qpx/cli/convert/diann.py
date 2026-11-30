@@ -18,7 +18,6 @@ from .options import (
     _output_folder_option,
     _output_prefix_option,
     _project_accession_option,
-    _sdrf_file_option,
     _verbose_option,
 )
 from .postprocess import _describe_in_dataset, _finish_conversion
@@ -34,6 +33,32 @@ def _xic_extraction(options: dict):
         extraction_window_seconds=options["xic_extraction_window_seconds"],
         qvalue_threshold=options["xic_qvalue_threshold"],
     )
+
+
+def _require_label_free(report_path: Path) -> None:
+    """Refuse a plexDIA report without --sdrf-file: only the SDRF labels resolve its channels to samples.
+
+    DIA-NN names a channel on every row of a plexDIA report and on none of a label-free
+    one, so the first row tells them apart.
+    """
+    from qpx.core.engine import scratch_connection
+    from qpx.core.sql import escape_path, sql_build
+
+    if report_path.suffix == ".parquet":
+        query = "SELECT * FROM read_parquet('$path') LIMIT 1"
+    else:
+        query = "SELECT * FROM read_csv_auto('$path', delim='\t', header=true) LIMIT 1"
+    conn = scratch_connection()
+    try:
+        cursor = conn.execute(sql_build(query, path=escape_path(str(report_path))))
+        columns = [column[0] for column in cursor.description]
+        row = cursor.fetchone()
+    finally:
+        conn.close()
+    channel = next((column for column in ("Channel", "Label") if column in columns), None)
+    value = row[columns.index(channel)] if channel and row is not None else None
+    if value is not None and str(value).strip():
+        raise click.UsageError(f"--sdrf-file is required for a plexDIA report: its {channel} column names the channels")
 
 
 def _write_diann_views(converter, options: dict, prefix: str) -> None:
@@ -72,7 +97,14 @@ def _write_diann_views(converter, options: dict, prefix: str) -> None:
     required=True,
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
-@_sdrf_file_option
+@click.option(
+    "--sdrf-file",
+    help=(
+        "SDRF metadata file (optional for a label-free report, required for a plexDIA one). "
+        "It gives the sample and run views, the channels' samples and the enzyme of missed_cleavages."
+    ),
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
 @click.option(
     "--mzml-info-folder",
     help=(
@@ -125,7 +157,9 @@ def convert_diann_cmd(**kwargs):
     """Convert DIA-NN report to QPX format.
 
     Reads a DIA-NN report.tsv file and converts its precursor and protein-group
-    quantification data into QPX Parquet format.
+    quantification data into QPX Parquet format. Without --sdrf-file, a label-free
+    report converts to every view but sample and run, with missed_cleavages null;
+    a plexDIA report needs the SDRF.
 
     \b
     Examples:
@@ -164,6 +198,8 @@ def convert_diann_cmd(**kwargs):
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
+    if sdrf_file is None:
+        _require_label_free(report_path)
     output_folder.mkdir(parents=True, exist_ok=True)
     prefix = output_prefix or "diann"
 
