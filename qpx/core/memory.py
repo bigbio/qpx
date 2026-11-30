@@ -51,8 +51,11 @@ _M_ARENA_TEST = -7
 
 # A limit that holds this many times a command's estimated peak leaves each of its threads a
 # malloc arena of its own (see MemoryLimit.require). Without the two arenas, PDC000615 peaked
-# at 1.04 times a limit that held 1.5 times its estimate, 0.97 times one of 2 and 0.73 of 3;
-# eight other inputs at most 0.95, 0.84 and 0.64 times.
+# at 1.04 times a limit that held 1.5 times its estimate, 0.97 times one of 2 and 0.73 and 0.77 of 3;
+# eight other inputs at most 0.95, 0.84 and 0.64 times. Under a tighter limit the thread
+# that watches it already has an arena of its own, which the later threads share with the two:
+# none of 20 inputs passed the limit it needs, and MaxQuant PXD014145 peaked about 2% of it
+# higher than with the two arenas set at the start.
 _ARENA_ROOM = 3
 
 # The limit of the running command (see MemoryLimit.applied), innermost last.
@@ -83,8 +86,9 @@ def hold_less_freed_memory() -> None:
     Each thread that allocates while others do gets an arena of its own, up to eight per CPU,
     and what they free stays with the process: more than 1 GiB after a DIA-NN conversion of
     48 runs, on top of which the MuData view was built. Two arenas keep about half of it, for
-    up to 20% more time. A thread keeps the arena it has, and once glibc has made more than eight
-    arenas with no most set, it ignores one set later, unless :func:`defer_arena_limit` came first.
+    up to 20% more time. A thread keeps the arena it has, and threads that allocate later share it
+    too when glibc has made more than two by then; once glibc has made more than eight arenas
+    with no most set, it ignores one set later, unless :func:`defer_arena_limit` came first.
     """
     if sys.platform == "linux":
         ctypes.CDLL(None).mallopt(_M_ARENA_MAX, 2)
@@ -161,7 +165,8 @@ class MemoryLimit:
 
         *without* is the estimate with ``--no-mudata``, whose limit the error gives too when it is lower.
         Under a limit that holds less than :data:`_ARENA_ROOM` times *size*, the threads that
-        allocate from then on share two malloc arenas (see :func:`hold_less_freed_memory`).
+        allocate from then on share the malloc arenas glibc has made by then, at least two (see
+        :func:`hold_less_freed_memory`).
         """
         if size * _ARENA_ROOM > self.held():
             hold_less_freed_memory()
