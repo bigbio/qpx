@@ -17,7 +17,7 @@ from sdrf_pipelines.converters.diann.constants import PLEXDIA_REGISTRY
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import normalize_label, read_sdrf_labels
-from qpx.core.engine import TempFile
+from qpx.core.engine import TempFile, memory_limit_bytes
 from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
 from qpx.core.sql import escape_path, sql_build, validate_identifier
 from qpx.writers.parallel_parquet import parquet_writer
@@ -37,6 +37,19 @@ _CHANNEL_MASSES = dict(_PLEXDIA_CHANNELS.values())
 # Report rows per conversion batch of runs. The feature step of a 5.4 M-row
 # DIA-NN 2.5 report peaks at 4.3 GB with it, against 6.9 GB in one batch.
 BATCH_ROWS = 1_000_000
+
+# Bytes of a --max-memory limit per report row of a batch. A batch takes about 3 KB of
+# memory per report row at its peak, being written while the next one is assembled, so
+# the batches under a limit below 16GB take about a fifth of it.
+_LIMIT_BYTES_PER_BATCH_ROW = 15_000
+
+
+def report_batch_rows(memory_limit: str | None) -> int:
+    """Report rows per batch: :data:`BATCH_ROWS`, or fewer under a *memory_limit* below 16GB."""
+    if memory_limit is None:
+        return BATCH_ROWS
+    return min(BATCH_ROWS, memory_limit_bytes(memory_limit) // _LIMIT_BYTES_PER_BATCH_ROW)
+
 
 # Rows per row group of a report's temporary Parquet copy, DuckDB's own row group size.
 _COPY_ROW_GROUP_ROWS = 122_880

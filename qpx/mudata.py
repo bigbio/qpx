@@ -254,8 +254,22 @@ def _label_condition(column: str, intensity_label: str | None) -> str:
 
 def _query_arrow(engine: DuckDBEngine, query: str, label_column: str, intensity_label: str | None, decoy_filter: str):
     """Run one of the modality queries for the selected labels as an Arrow table."""
+    return _modality_relation(engine, query, label_column, intensity_label, decoy_filter).to_arrow_table()
+
+
+# Rows of a layer query read at a time: of each batch only the positions and values are kept.
+_LAYER_BATCH_ROWS = 1_000_000
+
+
+def _query_batches(engine: DuckDBEngine, query: str, label_column: str, intensity_label: str | None, decoy_filter: str):
+    """Run one of the modality queries for the selected labels as a reader of Arrow record batches."""
+    return _modality_relation(engine, query, label_column, intensity_label, decoy_filter).to_arrow_reader(_LAYER_BATCH_ROWS)
+
+
+def _modality_relation(engine: DuckDBEngine, query: str, label_column: str, intensity_label: str | None, decoy_filter: str):
+    """One of the modality queries for the selected labels, as a relation."""
     sql = sql_build(query, label=_label_condition(label_column, intensity_label), decoy_filter=decoy_filter)
-    return engine.connection.sql(sql).to_arrow_table()
+    return engine.connection.sql(sql)
 
 
 def _decoy_filter(table: str, include_decoys: bool) -> str:
@@ -375,30 +389,44 @@ def _decoy_flags(engine: DuckDBEngine, table: str, names: pd.Index) -> np.ndarra
     return flags.reindex(names).fillna(False).astype(bool).to_numpy()
 
 
-def _additional_layers(table, intensity_label: str | None, key_col: str, var_col: str, axes, duplicates: str):
+def _additional_layers(batches, intensity_label: str | None, key_col: str, var_col: str, axes, duplicates: str):
     """One layer per additional intensity name, on the observations and variables of X.
 
-    Every row, which holds the ``intensities`` of one observation and variable, is
-    positioned once, and the intensities of each name are pivoted in their order.
+    The rows, each holding the ``intensities`` of one observation and variable,
+    come in record *batches*. Every row is positioned once, only the positions,
+    names and values of a batch's intensities are kept, and the intensities of
+    each name are pivoted in their order.
     """
+    import pyarrow as pa
     import pyarrow.compute as pc
 
-    intensities = table.column("intensities")
-    # A row's position for each of its intensities: the parent indices run over every chunk.
-    parents = pc.list_parent_indices(intensities).to_numpy()
-    row_pos = _observation_positions(table, intensity_label, key_col, axes[0])[parents]
-    col_pos = _dictionary_positions(table.column(var_col), axes[1])[parents]
-    entries = pc.list_flatten(intensities)
-    values = pc.struct_field(entries, "intensity_value").to_numpy(zero_copy_only=False).astype(np.float32)
-    codes, names = _codes(pc.struct_field(entries, "intensity_name"))
+    parts: list[tuple[np.ndarray, ...]] = []
+    names: dict[str, int] = {}
+    for batch in batches:
+        table = pa.Table.from_batches([batch])
+        intensities = table.column("intensities")
+        # A row's position for each of its intensities.
+        parents = pc.list_parent_indices(intensities).to_numpy()
+        row_pos = _observation_positions(table, intensity_label, key_col, axes[0]).astype(np.int32)[parents]
+        col_pos = _dictionary_positions(table.column(var_col), axes[1]).astype(np.int32)[parents]
+        entries = pc.list_flatten(intensities)
+        values = pc.struct_field(entries, "intensity_value").to_numpy(zero_copy_only=False).astype(np.float32)
+        batch_codes, batch_names = _codes(pc.struct_field(entries, "intensity_name"))
+        # The batch's codes among the names of every batch; the -1 of a null reads the -1 appended.
+        codes = np.array([names.setdefault(name, len(names)) for name in batch_names] + [-1], dtype=np.int32)[batch_codes]
+        parts.append((row_pos, col_pos, values, codes))
+    if not parts:
+        return {}
+    row_pos, col_pos, values, codes = (np.concatenate(columns) for columns in zip(*parts))
+    del parts
     shape = tuple(map(len, axes))
 
     def pivot(code: int) -> sparse.csr_matrix:
         rows = codes == code
         return _pivot_positions(row_pos[rows], col_pos[rows], values[rows], shape, duplicates)[0]
 
-    ordered = sorted(enumerate(names), key=lambda entry: entry[1])
-    return dict(zip((name for _, name in ordered), map_on_threads(pivot, [code for code, _ in ordered])))
+    ordered = sorted(names.items())
+    return dict(zip((name for name, _ in ordered), map_on_threads(pivot, [code for _, code in ordered])))
 
 
 def _imputed_mask_layer(table, intensity_label: str | None, key_col: str, var_col: str, axes):
@@ -434,7 +462,9 @@ def _build_precursor_adata(
     axes = (observations, precursors)
 
     intensity_matrix, duplicate_info = _pivot_modality("precursors", (row_pos, col_pos, _intensities(table)), axes, duplicates)
-    layer_rows = _query_arrow(engine, _PRECURSOR_LAYER_QUERY, "a.label", intensity_label, decoys)
+    # The rows are pivoted: free them before the layer rows are fetched.
+    del table, row_pos, col_pos
+    layer_rows = _query_batches(engine, _PRECURSOR_LAYER_QUERY, "a.label", intensity_label, decoys)
     layers = _additional_layers(layer_rows, intensity_label, "run_file_name", "precursor_id", axes, duplicates)
     if "imputed_labels" in engine.view_columns("feature"):
         imputed = _query_arrow(engine, _PRECURSOR_IMPUTED_QUERY, "intensity_label", intensity_label, decoys)
@@ -474,7 +504,9 @@ def _build_protein_adata(
     axes = (observations, groups)
 
     intensity_matrix, duplicate_info = _pivot_modality("proteins", (row_pos, col_pos, _intensities(table)), axes, duplicates)
-    layer_rows = _query_arrow(engine, _PROTEIN_LAYER_QUERY, "p.label", intensity_label, decoys)
+    # The rows are pivoted: free them before the layer rows are fetched.
+    del table, row_pos, col_pos
+    layer_rows = _query_batches(engine, _PROTEIN_LAYER_QUERY, "p.label", intensity_label, decoys)
     layers = _additional_layers(layer_rows, intensity_label, "grouped_runs", "protein_group", axes, duplicates)
     if "is_imputed" in engine.view_columns("pg"):
         imputed = _query_arrow(engine, _PROTEIN_IMPUTED_QUERY, "p.label", intensity_label, decoys)

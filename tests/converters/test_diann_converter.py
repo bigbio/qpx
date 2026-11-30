@@ -1261,6 +1261,15 @@ class TestDiannReportLoading:
         assert batches == ["Processing runs 1-1 of 2", "Processing runs 2-2 of 2"]
         assert per_run.equals(one_batch)
 
+    def test_batches_shrink_under_a_memory_limit_below_16gb(self):
+        """Under --max-memory a batch holds one report row per 15 KB of the limit, at most BATCH_ROWS."""
+        from qpx.converters.diann.base_adapter import BATCH_ROWS
+        from qpx.converters.diann.base_adapter import report_batch_rows as rows
+
+        assert rows(None) == rows("16GB") == rows("1TB") == BATCH_ROWS
+        assert rows("2GiB") == (2 << 30) // 15_000
+        assert rows("1GB") < rows("2GB") < rows("8GB") < BATCH_ROWS
+
 
 # ---------------------------------------------------------------------------
 # feature<->pg softlink round-trip (bigbio/qpx#269)
@@ -1735,6 +1744,29 @@ def test_protein_properties_from_fasta_on_bare_diann_accessions(converted_output
     ).fetchone()[0]
     assert filled > 0
     assert bad == 0
+
+
+def test_mudata_layers_read_in_batches_equal_those_read_at_once(converted_output, monkeypatch):
+    """The layers of the additional intensities do not depend on the rows read at a time."""
+    import qpx.mudata as qpx_mudata
+    from qpx.dataset import Dataset
+
+    def layers():
+        dataset = Dataset(converted_output, file_prefix="diann_test")
+        try:
+            mdata = qpx_mudata.build_mudata(dataset)
+        finally:
+            dataset.close()
+        return {name: dict(mdata.mod[name].layers) for name in ("precursors", "proteins")}
+
+    whole = layers()
+    monkeypatch.setattr(qpx_mudata, "_LAYER_BATCH_ROWS", 50)
+    batched = layers()
+    for name, modality in whole.items():
+        assert modality and list(modality) == list(batched[name])
+        for layer, matrix in modality.items():
+            assert matrix.dtype == batched[name][layer].dtype
+            assert (matrix != batched[name][layer]).nnz == 0
 
 
 @pytest.mark.parametrize("mudata_flag, expect_h5mu", [([], True), (["--no-mudata"], False)])

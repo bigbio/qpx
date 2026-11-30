@@ -125,9 +125,11 @@ The `convert` command group provides converters for multiple proteomics software
 
 `--max-memory` limits DuckDB's buffer pool. Above that limit DuckDB spills to `--temp-dir`, so a *lower* limit usually gives a lower peak, while the Python side of the converter comes on top in every case. With `--max-memory` or `--max-cpus`, `maxquant` also converts the protein groups after the features instead of on a thread beside them, a lower peak for a little more time.
 
+On Linux, a command run with `--max-memory` also keeps glibc to two malloc arenas instead of up to eight per CPU, so that more of the memory it frees goes back to the system, for about 10% more time. Arrow keeps a heap of its own per thread: `ARROW_DEFAULT_MEMORY_POOL=system` in the environment makes it allocate from those arenas too, which lowered the `diann` peaks below by another 0.2–0.5 GiB.
+
 | Converter | Options | What sets the peak | If it runs out of memory |
 | --- | --- | --- | --- |
-| `diann` | `--max-memory` | DuckDB, plus Arrow columns of about one million report rows at a time; the pg view is converted after the features. A Parquet report of 270 runs peaked at 2.1 GiB by default, as with `8GB` or `2GB` | Lower `--max-memory` and put `--temp-dir` on a large disk. Convert a Parquet report rather than a TSV one |
+| `diann` | `--max-memory` | DuckDB, plus Arrow columns of about one million report rows at a time, or of one report row per 15 KB of a limit below 16GB; the pg view is converted after the features. PXD002952 (48 runs, 5.4 million rows) peaked at 5.7 GiB by default, 2.9 GiB with `2GB` and 2.4 GiB with `1GB`; a Parquet report of 270 runs at 2.1 GiB by default and 1.3 GiB with `1GB`. Under a limit below 16GB the feature and pg rows, sorted within each batch, come in another order | Lower `--max-memory` and put `--temp-dir` on a large disk. Convert a Parquet report rather than a TSV one |
 | `spectronaut`, `cdap`, `quantms-msstats` | `--max-memory` | DuckDB plus one batch of Python rows | Lower `--max-memory` and put `--temp-dir` on a large disk |
 | `proteome-discoverer` | `--max-memory` | DuckDB holds the PSM export twice, once per view; `Proteins.txt` is read whole in pandas | Lower `--max-memory`, then use a machine with more RAM |
 | `fragpipe` | `--max-memory` | DuckDB, batches in pandas and the protein table | Lower `--max-memory`, then use a machine with more RAM |

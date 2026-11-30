@@ -47,6 +47,18 @@ _block_databases_lock = threading.Lock()
 SPILL_FOLDER = ".tmp"
 
 
+# The units DuckDB shows a memory setting in.
+_MEMORY_UNITS = {"bytes": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40, "PiB": 1 << 50}
+
+
+def memory_limit_bytes(memory_limit: str) -> int:
+    """The bytes of a DuckDB memory limit such as ``16GB``, as DuckDB reads it, to a tenth of the unit it shows."""
+    with duckdb.connect(":memory:") as conn:
+        conn.execute(sql_build("SET memory_limit='$val'", val=_validate_set_value(memory_limit, "memory_limit")))
+        value, unit = conn.execute("SELECT current_setting('memory_limit')").fetchone()[0].split()
+    return int(float(value) * _MEMORY_UNITS[unit])
+
+
 @contextlib.contextmanager
 def duckdb_defaults(
     memory_limit: str | None = None,

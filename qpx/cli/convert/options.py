@@ -58,7 +58,7 @@ def _max_memory_option(func):
     """Add the shared memory limit option."""
     return click.option(
         "--max-memory",
-        help="DuckDB memory limit (e.g. '16GB'); the converter's Python row batches come on top",
+        help="DuckDB memory limit (e.g. '16GB'); the converter's Python row batches come on top, smaller in convert diann below 16GB",
     )(func)
 
 

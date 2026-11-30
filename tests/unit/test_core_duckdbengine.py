@@ -92,6 +92,16 @@ def test_default_threads_follow_cpu_affinity(monkeypatch):
         engine.close()
 
 
+def test_memory_limit_bytes_reads_a_limit_as_duckdb_does():
+    """A --max-memory value is read in DuckDB's units, and one DuckDB's SET would not take raises."""
+    from qpx.core.engine import memory_limit_bytes
+
+    assert memory_limit_bytes("2GiB") == 2 << 30
+    assert memory_limit_bytes("500MB") == pytest.approx(500e6, rel=1e-3)
+    with pytest.raises(ValueError, match="memory_limit"):
+        memory_limit_bytes("2 GB")
+
+
 def test_command_resources_reach_connections_opened_in_the_block(tmp_path):
     """duckdb_defaults sets memory, threads and the spill folder of connections without their own, until the block ends."""
     spill = tmp_path / "spill dir"

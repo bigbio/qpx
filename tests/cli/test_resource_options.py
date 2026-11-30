@@ -1,5 +1,8 @@
 """DuckDB resource options of the CLI commands."""
 
+import sys
+from types import SimpleNamespace
+
 import click
 import pytest
 from click.testing import CliRunner
@@ -20,6 +23,27 @@ def _probe(**_options):
     con = create_connection()
     click.echo(con.execute(_SETTINGS).fetchall()[0])
     con.close()
+
+
+@click.command()
+@click.option("--max-memory")
+@convert_resource_options
+def _memory_probe(**_options):
+    """Run nothing inside the resource block."""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="glibc malloc arenas")
+@pytest.mark.parametrize("args, options", [([], []), (["--max-memory", "1GB"], [(-8, 2)])])
+def test_a_memory_limit_keeps_malloc_to_two_arenas(tmp_path, monkeypatch, args, options):
+    """Only under --max-memory does a command set glibc's M_ARENA_MAX to two."""
+    from qpx.cli import resources
+
+    calls = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(resources.ctypes, "CDLL", lambda _name: SimpleNamespace(mallopt=lambda *option: calls.append(option)))
+    result = CliRunner().invoke(_memory_probe, args)
+    assert result.exit_code == 0, result.output
+    assert calls == options
 
 
 @pytest.mark.parametrize(
