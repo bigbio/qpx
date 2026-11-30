@@ -134,6 +134,8 @@ nav:
           - Peptide-Protein Map: spec/pepmap.md
           - Modification Sites: spec/site.md
           - Proteoforms: spec/proteoform.md
+          - PrSM (top-down): spec/prsm.md
+          - Top-Down Proteoforms: spec/td-proteoform.md
           - Crosslinks (proposed): spec/crosslink.md
           - Proteins: spec/protein.md
           - Fragments: spec/fragment.md

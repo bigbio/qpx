@@ -31,7 +31,7 @@ All serialized QPX views (PSM, Feature, PG, MZ, and the other Parquet and AnnDat
 import pyarrow.parquet as pq
 
 # Writing a file with version metadata
-metadata = {"qpx_version": "1.3"}
+metadata = {"qpx_version": "1.4"}
 ```
 
 !!! tip "Reading the version from a file"
@@ -46,14 +46,27 @@ metadata = {"qpx_version": "1.3"}
 
 ## Current Version
 
-The current QPX specification version is **1.3**.
+The current QPX specification version is **1.4**.
 
-qpx 1.4.0 is the first package release to write specification 1.3; qpx 1.2.0 and 1.3.0 write specification 1.2.
+qpx 1.5.0 is the first package release to write specification 1.4; qpx 1.4.0 writes specification 1.3.
 
-This version defines all core serialized views (PSM, Feature, PG, MZ), the derived [API views](views.md) (Peptide, Protein) computed on demand from them, expression views (Absolute, Differential), and metadata views (SDRF, Project).
+This version defines all core serialized views (PSM, Feature, PG, MZ), the top-down views (PrSM, Top-Down Proteoform), the derived [API views](views.md) (Peptide, Protein) computed on demand from them, expression views (Absolute, Differential), and metadata views (SDRF, Project).
 
 ### Changelog
 
+- **1.4** (backward-compatible): adds the [prsm](prsm.md) and
+  [td_proteoform](td-proteoform.md) views for top-down proteomics, and the
+  `alteration` and `mass_shift` shared struct types they use. A `prsm` row
+  reports one proteoform-spectrum match; a `td_proteoform` row reports one
+  intact proteoform per quantification unit, with a proteoform-level q-value.
+  `prsm.proteoform_id` names the `td_proteoform` row, derived from the
+  proteoform's composition (protein, termini, N-terminal form and modifications),
+  so localisation ranges — in `mass_shifts` — do not split a proteoform.
+  `prsm` also carries the precursor m/z (`observed_mz`, `calculated_mz`) and
+  `pass_threshold`, so a top-down mzIdentML file maps onto it without losing the
+  spectrum's measurement, and the optional `mz_array`/`intensity_array` of the
+  spectrum (declared by the `spectrum_content` footer). Nothing is removed or
+  retyped, so 1.3 files are valid 1.4 files.
 - **1.3** (backward-incompatible for identities):
     - **Canonical peptidoform.** Every producer writes the
       [canonical form](peptidoform.md#canonical-form): fixed modifications and
@@ -219,6 +232,8 @@ Both fields are free-text strings in the Parquet metadata.
 | 1.1 | 1.0 | No\* | 1.0 core files lack the mandatory identity-ID columns, and 1.0 PG uses scalar `run_file_name`; re-convert the dataset. |
 | 1.0 | 1.1 | No | 1.1 adds mandatory identity-ID columns and replaces PG `run_file_name` with `grouped_runs`; a strict 1.0 reader cannot read it. |
 | 1.3 | 1.2 | Yes\* | Existing 1.2 columns remain readable; 1.3 adds optional fields and views and changes identity and value conventions. Do not merge 1.2 and 1.3 files of one dataset |
+| 1.4 | 1.3 | Yes | 1.4 only adds the top-down views and their shared types |
+| 1.3 | 1.4 | Yes\* | A 1.3 reader ignores the top-down views; every 1.3 view is unchanged |
 | 1.2 | 1.3 | Partly | New optional fields may be ignored, but struct-list files require a reader that understands `qpx.struct_lists`; identity and value conventions also differ |
 | 1.2 | 1.1 | Yes | 1.2 only adds views and optional columns |
 | 1.1 | 1.2 | Partly | A 1.1 reader ignores the new views and optional columns, but 1.1 validation reports run, MZ and PSM files that leave out columns 1.1 requires. |

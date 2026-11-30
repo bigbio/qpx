@@ -15,6 +15,7 @@ from .proteome_discoverer import convert_proteome_discoverer_cmd
 from .quantms_msstats import convert_quantms_msstats_cmd
 from .sdrf import convert_sdrf_cmd
 from .spectronaut import convert_spectronaut_cmd
+from .toppic import convert_toppic_cmd
 
 __all__ = [
     "convert",
@@ -30,6 +31,7 @@ __all__ = [
     "convert_quantms_msstats_cmd",
     "convert_sdrf_cmd",
     "convert_spectronaut_cmd",
+    "convert_toppic_cmd",
 ]
 
 
@@ -52,5 +54,6 @@ for _command in (
     convert_spectronaut_cmd,
     convert_cdap_cmd,
     convert_mz_cmd,
+    convert_toppic_cmd,
 ):
     convert.add_command(_command)

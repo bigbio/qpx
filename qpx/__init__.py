@@ -17,6 +17,7 @@ from qpx.core.data.pepmap import PepMap
 from qpx.core.data.pg import PG
 from qpx.core.data.protein import Protein
 from qpx.core.data.proteoform import Proteoform
+from qpx.core.data.prsm import Prsm
 from qpx.core.data.psm import PSM
 from qpx.core.data.run import Run
 from qpx.core.data.sample import Sample
@@ -24,6 +25,7 @@ from qpx.core.data.sample import Sample
 # --- Validation ---
 from qpx.core.data.schema import ValidationIssue, ValidationResult
 from qpx.core.data.site import Site
+from qpx.core.data.td_proteoform import TdProteoform
 from qpx.core.data.xic import Xic
 from qpx.dataset import Dataset
 from qpx.writers.dataset import DatasetWriter
@@ -38,10 +40,12 @@ from qpx.writers.pg import PgWriter
 from qpx.writers.protein import ProteinWriter
 from qpx.writers.proteoform import ProteoformWriter
 from qpx.writers.provenance import ProvenanceWriter
+from qpx.writers.prsm import PrsmWriter
 from qpx.writers.psm import PsmWriter
 from qpx.writers.run import RunWriter
 from qpx.writers.sample import SampleWriter
 from qpx.writers.site import SiteWriter
+from qpx.writers.td_proteoform import TdProteoformWriter
 from qpx.writers.xic import XicWriter
 
 __all__ = [
@@ -55,6 +59,8 @@ __all__ = [
     "Fragment",
     "Protein",
     "Proteoform",
+    "Prsm",
+    "TdProteoform",
     "PSM",
     "Run",
     "Sample",
@@ -72,6 +78,8 @@ __all__ = [
     "FragmentWriter",
     "ProteinWriter",
     "ProteoformWriter",
+    "PrsmWriter",
+    "TdProteoformWriter",
     "ProvenanceWriter",
     "PsmWriter",
     "RunWriter",
@@ -88,6 +96,8 @@ __all__ = [
     "read_pepmap",
     "read_site",
     "read_proteoform",
+    "read_prsm",
+    "read_td_proteoform",
     "read_xic",
 ]
 
@@ -142,6 +152,16 @@ def read_site(path: str, **kwargs):
 def read_proteoform(path: str, **kwargs):
     """Open a single proteoform.parquet file."""
     return Proteoform.from_file(path, **kwargs)
+
+
+def read_prsm(path: str, **kwargs):
+    """Open a single prsm.parquet file (top-down proteoform-spectrum matches)."""
+    return Prsm.from_file(path, **kwargs)
+
+
+def read_td_proteoform(path: str, **kwargs):
+    """Open a single td_proteoform.parquet file (top-down proteoforms)."""
+    return TdProteoform.from_file(path, **kwargs)
 
 
 def read_xic(path: str, **kwargs):

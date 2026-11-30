@@ -24,6 +24,7 @@ from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
 from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
 from qpx.converters.mzidentml.psm_adapter import MzIdentMLPsmAdapter
+from qpx.converters.mzidentml.topdown import MzIdentMLTopDownConverter
 from qpx.converters.orchestrator import BaseOrchestrator, build_dataset_record
 from qpx.converters.proteome_discoverer import ProteomeDiscovererConverter
 from qpx.converters.quantms_msstats.converter import QuantmsMsstatsConverter
@@ -32,6 +33,7 @@ from qpx.converters.sdrf import SdrfConverter
 from qpx.converters.spectronaut.converter import SpectronautConverter
 from qpx.converters.spectronaut.feature_adapter import SpectronautFeatureAdapter
 from qpx.converters.spectronaut.pg_adapter import SpectronautPgAdapter
+from qpx.converters.toppic.converter import ToppicConverter
 
 __all__ = [
     # Base
@@ -63,6 +65,7 @@ __all__ = [
     "ProteomeDiscovererConverter",
     # mzIdentML
     "MzIdentMLPsmAdapter",
+    "MzIdentMLTopDownConverter",
     # QuantMS MSstats
     "QuantmsMsstatsFeatureAdapter",
     "QuantmsMsstatsConverter",
@@ -70,4 +73,6 @@ __all__ = [
     "SpectronautFeatureAdapter",
     "SpectronautPgAdapter",
     "SpectronautConverter",
+    # TopPIC / TopMG (top-down)
+    "ToppicConverter",
 ]

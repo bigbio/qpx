@@ -584,3 +584,26 @@ _LINK_MEMBERSHIP_MESSAGE = {
     "site": "link to a pg row whose pg_accessions do not hold the protein_accession",
     "proteoform": "link to a pg row whose pg_accessions do not hold the family",
 }
+
+# A prsm row names the proteoform it matches; every populated id must resolve to
+# a td_proteoform row (top-down proteoform-spectrum match).
+_DANGLING_PRSM_PROTEOFORM_SQL = (
+    'SELECT count(*) FROM "prsm" p WHERE p.proteoform_id IS NOT NULL '
+    "AND NOT EXISTS (SELECT 1 FROM td_proteoform t WHERE t.proteoform_id = p.proteoform_id)"
+)
+
+
+def prsm_proteoform_link_issues(engine, severity: str) -> list[ValidationIssue]:
+    """Issues for prsm rows whose proteoform_id names no td_proteoform row."""
+    count = engine.execute(_DANGLING_PRSM_PROTEOFORM_SQL).fetchall()[0][0]
+    if not count:
+        return []
+    return [
+        _issue(
+            "prsm",
+            "dangling_proteoform_id",
+            severity,
+            "proteoform_id",
+            f"{count} prsm row(s) have a proteoform_id that does not resolve to a td_proteoform.proteoform_id",
+        )
+    ]

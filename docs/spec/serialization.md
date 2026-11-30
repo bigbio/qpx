@@ -366,7 +366,7 @@ other than the view's are errors; a missing `qpx_version`, `file_type`,
 
     # Define file-level metadata
     file_metadata = {
-        "qpx_version": "1.3",
+        "qpx_version": "1.4",
         "software_provider": "qpx",
         "creator": "quantms",
         "project_accession": "PXD012345",

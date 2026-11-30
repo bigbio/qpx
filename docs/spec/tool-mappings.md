@@ -112,6 +112,51 @@ The Protein Group view captures protein-level quantification and inference resul
 | `is_decoy` | Reverse | Decoy (`--report-decoys`; accessions prefixed `DECOY_`) | --- |
 | `contaminant` | Potential contaminant | --- | --- |
 
+## Top-Down Field Mappings
+
+The top-down views ([PrSM](prsm.md), [Top-Down Proteoform](td-proteoform.md)) read two producers:
+
+- **TopPIC / TopMG** result XML. Both files use the same `prsm_list`/`prsm`/`proteoform` layout; the proteoform file reports one representative PrSM per proteoform.
+- **Top-down mzIdentML** 1.2/1.3 (`qpxc convert mzidentml --top-down`). An intact proteoform is a `Peptide` whose `PeptideSequence` is the whole proteoform, with a `PeptideEvidence` naming the protein and the 1-based `start`/`end`.
+
+| QPX Field | TopPIC element | mzIdentML | Notes |
+| --- | --- | --- | --- |
+| `prsm_id` | `prsm_id` | — | Derived from run, scan and proteoform when absent |
+| `run_file_name` | `file_name` | `SpectraData@location` | Base name; `--run-file-name` overrides |
+| `scan` | `spectrum_scan` | `SpectrumIdentificationResult@spectrumID` | One-element list |
+| `spectrum_id` / `spectrum_number` | `spectrum_id` / `spectrum_number` | — | Producer-specific |
+| `sequence` | `proteo_db_seq`, else `proteo_match_seq` between the first and last dot | `Peptide/PeptideSequence` | Annotations removed; the residues inside `(...)` stay |
+| `peptidoform` | `mass_shift_list` | `Peptide/Modification` | ProForma 2.x: `[UNIMOD:<id>]` tags, a range placed on its first residue |
+| `modifications` | `mass_shift_list[].alteration_list[].mod_residue.ptm` | `Modification/cvParam` | Composition only, empty `positions` |
+| `mass_shifts` | `mass_shift_list[].mass_shift` | `Modification@location` | 1-based; TopPIC `[left_bp_pos + 1, right_bp_pos]`, mzIdentML a single residue |
+| `n_terminal_form` | `prot_mod/name` | inferred from `PeptideEvidence@start/pre` + an N-terminal acetylation | `NONE` becomes null; open vocabulary |
+| `charge` | — | `SpectrumIdentificationItem@chargeState` | TopPIC XML has no charge |
+| `observed_mz` / `calculated_mz` | — | `@experimentalMassToCharge` / `@calculatedMassToCharge` | --- |
+| `precursor_mass` | `ori_prec_mass` (else `precursor_mass`) | derived `(observed_mz - proton) * charge` | --- |
+| `adjusted_precursor_mass` | `adjusted_prec_mass` | — | --- |
+| `protein_accessions` / `protein_accession` | `fasta_seq/seq_name` | `PeptideEvidence@dBSequence_ref` → `DBSequence@accession` | Bare UniProt accession; a decoy marker stays |
+| `protein_start` / `protein_end` | `start_pos` / `end_pos` | `PeptideEvidence@start/end` | TopPIC is 0-based; QPX is 1-based and inclusive |
+| `prev_amino_acid` / `next_amino_acid` | the residues before the first and after the last dot of `proteo_match_seq` | `PeptideEvidence@pre/post` | Null at a protein terminus |
+| `qvalue` | `fdr` | — | PrSM-level |
+| `proteoform_qvalue` | `proteoform_fdr` | — | Proteoform-level |
+| `protein_qvalue` | `protein_fdr` | — | Newer TopPIC versions |
+| `e_value` / `p_value` | `extreme_value/e_value` / `extreme_value/p_value` | — | --- |
+| `pass_threshold` | — | `SpectrumIdentificationItem@passThreshold` | --- |
+| `is_decoy` | accession marker | `PeptideEvidence@isDecoy` | --- |
+| `rt` | `fraction_feature_time_apex` (else `frac_feature_apex_time`, `rt`) | `SpectrumIdentificationResult/cvParam` scan start time | Seconds |
+| `mz_array` / `intensity_array` | `.msalign` peaks (not read) | the spectrum of the scan (`SpectraData@location`) | Attached only with `--mzml-dir` / `--include-spectra` |
+| `sample_feature_id` / `intensity` | `sample_feature_id` / `sample_feature_inte` (else `frac_feature_*`) | — | mzIdentML has no quantification |
+| `proteo_cluster_id` / `prot_id` | `proteo_cluster_id` / `prot_id` | — | Producer-specific |
+| `psm_count` | — | — | Count of the PrSMs of the proteoform |
+| `grouped_runs` | `file_name` | `SpectraData@location` | The runs the PrSMs come from |
+| `additional_scores` | `frac_feature_score`, `match_peak_num`, `match_fragment_num`, `norm_match_fragment_num`, `match_exp_frag_num`, `match_theo_frag_num`, `norm_match_theo_frag_num`, `extreme_value/*`, `rescore` | every numeric `SpectrumIdentificationItem/cvParam`, plus `rank` | --- |
+
+!!! note "Charge is not in the TopPIC XML"
+    TopPIC's PrSM XML carries masses, not charges; `charge`, `observed_mz` and `calculated_mz` stay null. Read the charge from the `.msalign` file if a workflow needs it.
+
+!!! note "mzIdentML cannot localise to a range"
+    `Modification@location` is one residue, and a `Modification` without a `location` states only the residue types the modification may sit on (`residues`), not a position. Such a modification stays in `modifications` and `cv_params` (`unlocated_modification`); it is not placed in `peptidoform` or `mass_shifts`.
+
 !!! note "Tool version considerations"
     Column names may vary between tool versions. The mappings above reflect the commonly used versions at the time of writing:
 

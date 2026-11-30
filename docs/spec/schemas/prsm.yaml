@@ -1,0 +1,201 @@
+name: prsm
+file_type: prsm_file
+primary_key: [prsm_id]
+identity_composite: [run_file_name, scan, proteoform_id]
+doc: "Proteoform-spectrum matches (PrSMs) of top-down proteomics: one row per spectrum matched to an intact proteoform (its sequence, termini and modifications), with the precursor mass, the identification scores, the PrSM- and proteoform-level q-values and the intensity of the LC-MS feature the spectrum belongs to"
+
+fields:
+  # Identity
+  prsm_id:
+    type: int64
+    required: true
+    nullable: false
+    doc: "Opaque identity of the PrSM (int64), supplied by the producer or derived from the identity_composite declared in the footer; the primary key of this view."
+  proteoform_id:
+    type: int64
+    required: true
+    doc: "The proteoform this spectrum matches (td_proteoform.proteoform_id). Several spectra and features support one proteoform; the id is derived from the proteoform's own identity_composite, so a prsm row links to its td_proteoform row without a join on the sequence."
+  run_file_name:
+    type: string
+    required: true
+    doc: "Run file containing this PrSM"
+
+  # Spectrum
+  scan:
+    type: "list<int32>"
+    required: true
+    doc: "Scan number of the spectrum, with the components of the scan convention (see Scan Numbers); a deconvoluted spectrum keeps the scan it was deconvoluted from"
+  spectrum_id:
+    type: int32
+    nullable: true
+    doc: "Producer's index of the spectrum in the deconvoluted spectrum file (TopPIC spectrum_id); null when the producer does not name one"
+  spectrum_number:
+    type: int32
+    nullable: true
+    doc: "1-based position of this spectrum among the spectra supporting the PrSM (TopPIC spectrum_number): a proteoform identified from several spectra has one row per spectrum, numbered from 1"
+
+  # Proteoform
+  sequence:
+    type: string
+    required: true
+    doc: "Unmodified sequence of the proteoform, from its first to its last residue"
+  peptidoform:
+    type: string
+    required: true
+    doc: "ProForma 2.x notation of the proteoform: the residues of sequence with every modification the identification places, at 1-based positions of the proteoform (see Peptidoform)"
+  modifications:
+    type: "list<modification>"
+    doc: "The modifications of the matched proteoform, as a composition: one entry per modification occurrence, sorted, with an empty positions list. The localisation the spectrum supports is in mass_shifts (a residue or a range of residues)."
+  charge:
+    type: int16
+    nullable: true
+    doc: "Precursor charge; null when the producer reports no charge (TopPIC's PrSM XML carries masses, not charges)"
+  observed_mz:
+    type: float64
+    nullable: true
+    doc: "Measured precursor m/z (mzIdentML experimentalMassToCharge); null when the producer reports no m/z. A producer that reports masses fills precursor_mass instead, or both."
+  calculated_mz:
+    type: float64
+    nullable: true
+    doc: "Theoretical m/z of the proteoform (mzIdentML calculatedMassToCharge); null when the producer reports none"
+
+  # Masses
+  precursor_mass:
+    type: float64
+    required: true
+    doc: "Deconvoluted precursor mass (Da) of the spectrum (TopPIC ori_prec_mass), as the producer reported it, or (observed_mz - proton) * charge from a m/z"
+  adjusted_precursor_mass:
+    type: float64
+    nullable: true
+    doc: "Precursor mass (Da) after the producer adjusted it to the proteoform, e.g. for the N-terminal label and the N-terminal form (TopPIC adjusted_prec_mass); null when the producer reports none"
+  proteoform_mass:
+    type: float64
+    nullable: true
+    doc: "Theoretical monoisotopic mass (Da) of the annotated proteoform, including its named modifications and mass shifts; null when the producer does not compute it"
+  mass_error_ppm:
+    type: float64
+    nullable: true
+    doc: "Mass error in ppm, 1e6 * (adjusted_precursor_mass - proteoform_mass) / proteoform_mass; null when either mass is null"
+
+  # Protein
+  protein_accessions:
+    type: "list<string>"
+    required: true
+    doc: "Bare accessions of the protein the proteoform comes from (see the accession rule in pg); a proteoform of unknown protein has no row"
+  protein_start:
+    type: int32
+    required: true
+    doc: "Position of the proteoform's first residue in the protein (1-based, inclusive)"
+  protein_end:
+    type: int32
+    required: true
+    doc: "Position of the proteoform's last residue in the protein (1-based, inclusive); protein_end - protein_start + 1 equals len(sequence)"
+  prev_amino_acid:
+    type: string
+    nullable: true
+    doc: "Residue of the protein immediately N-terminal to the proteoform (one letter); null when the proteoform starts at the protein N-terminus"
+  next_amino_acid:
+    type: string
+    nullable: true
+    doc: "Residue of the protein immediately C-terminal to the proteoform (one letter); null when the proteoform ends at the protein C-terminus"
+
+  # Terminome and mass shifts
+  n_terminal_form:
+    type: string
+    nullable: true
+    doc: "Protein N-terminal form of the proteoform (TopPIC prot_mod name), e.g. NONE, NME (initiator Met excision), NME_ACETYLATION_<AA> or M_ACETYLATION. An open vocabulary: producers name their own forms. Null when the producer reports none."
+  mass_shifts:
+    type: "list<mass_shift>"
+    nullable: true
+    doc: "Unexpected mass shifts and the alterations that explain them, over ranges of the proteoform (TopPIC mass_shift_list); null when there are none"
+  variable_ptm_num:
+    type: int32
+    nullable: true
+    doc: "Number of variable modifications the producer reports for the proteoform (TopPIC variable_ptm_num)"
+  unexpected_ptm_num:
+    type: int32
+    nullable: true
+    doc: "Number of unexpected mass shifts the producer reports for the proteoform (TopPIC unexpected_ptm_num)"
+
+  # Error control
+  qvalue:
+    type: float64
+    minimum: 0
+    maximum: 1
+    nullable: true
+    doc: "PrSM-level q-value (TopPIC fdr): the estimated proportion of false PrSMs at least as well supported as this one; null when the producer gives none"
+  proteoform_qvalue:
+    type: float64
+    minimum: 0
+    maximum: 1
+    nullable: true
+    doc: "Proteoform-level q-value (TopPIC proteoform_fdr): the estimated proportion of false proteoforms at least as well supported; a PrSM-level q-value does not control error over proteoforms"
+  protein_qvalue:
+    type: float64
+    minimum: 0
+    maximum: 1
+    nullable: true
+    doc: "Protein-level q-value (TopPIC protein_fdr), when the producer reports one"
+  e_value:
+    type: float64
+    nullable: true
+    doc: "E-value of the match (TopPIC extreme_value/e_value): the expected number of random matches at least as good; not a probability, so it may exceed 1"
+  p_value:
+    type: float64
+    minimum: 0
+    maximum: 1
+    nullable: true
+    doc: "P-value of the match (TopPIC extreme_value/p_value)"
+  pass_threshold:
+    type: bool
+    nullable: true
+    doc: "Whether the match passed the producer's threshold (mzIdentML SpectrumIdentificationItem passThreshold); null when the producer does not say"
+  is_decoy:
+    type: bool
+    required: true
+    doc: "Decoy match flag; false when the identification did not use a target-decoy search"
+
+  # Chromatography and quantity
+  rt:
+    type: float32
+    nullable: true
+    doc: "Retention time (seconds) of the feature's apex (TopPIC fraction_feature_time_apex)"
+  sample_feature_id:
+    type: int64
+    nullable: true
+    doc: "Producer's LC-MS feature id (TopPIC sample_feature_id): the feature the spectrum was assigned to. Not a QPX feature.feature_id; a top-down converter does not produce the feature view."
+  intensity:
+    type: float32
+    minimum: 0
+    nullable: true
+    doc: "Intensity of the LC-MS feature the spectrum belongs to (TopPIC sample_feature_inte); null when not quantified"
+  label:
+    type: string
+    nullable: true
+    doc: "Channel/label of this quantity; null for label-free or identification-only output (see Intensities)"
+
+  # Spectral data (optional; the same arrays as psm, from the spectrum file)
+  mz_array:
+    type: "list<float32>"
+    optional: true
+    doc: "Peak m/z values of the spectrum (see Spectrum content); null unless the converter attached the spectra"
+  intensity_array:
+    type: "list<float32>"
+    optional: true
+    doc: "Peak intensities of the spectrum, aligned with mz_array; null unless the converter attached the spectra"
+
+  # Scores and metadata
+  proteo_cluster_id:
+    type: int64
+    nullable: true
+    doc: "Producer's cluster of proteoforms with the same mass shift composition (TopPIC proteo_cluster_id)"
+  prot_id:
+    type: int64
+    nullable: true
+    doc: "Producer's id of the protein entry in its database (TopPIC prot_id)"
+  additional_scores:
+    type: "list<score>"
+    doc: "Additional scores, e.g. match_peak_num, match_fragment_num, norm_match_fragment_num (see Scores & CV Terms)"
+  cv_params:
+    type: "list<cv_param>"
+    doc: "CV parameters, e.g. the producer's own proteoform annotation string"

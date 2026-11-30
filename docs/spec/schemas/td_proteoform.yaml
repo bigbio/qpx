@@ -1,0 +1,112 @@
+name: td_proteoform
+file_type: td_proteoform_file
+primary_key: [proteoform_id]
+identity_composite: [protein_accession, sequence, protein_start, protein_end, n_terminal_form, modifications, label]
+doc: "Top-down proteoforms: one row per intact proteoform (a protein's termini and modification combination) per quantification unit (grouped runs × label), with the proteoform-level q-value, the number of supporting PrSMs and the summed intensity"
+
+fields:
+  # Identity
+  proteoform_id:
+    type: int64
+    required: true
+    nullable: false
+    doc: "Opaque identity of the proteoform (int64), supplied by the producer or derived from the identity_composite declared in the footer; the primary key of this view, and the value prsm.proteoform_id carries."
+
+  # Proteoform
+  sequence:
+    type: string
+    required: true
+    doc: "Unmodified sequence of the proteoform, from its first to its last residue"
+  peptidoform:
+    type: string
+    required: true
+    doc: "ProForma 2.x notation of the proteoform: the residues of sequence with every modification the evidence places, at 1-based positions of the proteoform (see Peptidoform). Distinct combinations of modifications on one molecule are distinct rows."
+  modifications:
+    type: "list<modification>"
+    doc: "The modifications of the proteoform, as a composition: one entry per modification occurrence, sorted, with an empty positions list. The spectrum localises a modification to a residue or to a range of residues, and the localisation is in mass_shifts; it is not part of the proteoform's identity."
+
+  # Protein
+  protein_accession:
+    type: string
+    required: true
+    doc: "Bare accession of the protein the proteoform comes from (see the accession rule in pg)"
+  protein_start:
+    type: int32
+    required: true
+    doc: "Position of the proteoform's first residue in the protein (1-based, inclusive)"
+  protein_end:
+    type: int32
+    required: true
+    doc: "Position of the proteoform's last residue in the protein (1-based, inclusive); protein_end - protein_start + 1 equals len(sequence)"
+  prev_amino_acid:
+    type: string
+    nullable: true
+    doc: "Residue of the protein immediately N-terminal to the proteoform (one letter); null when the proteoform starts at the protein N-terminus"
+  next_amino_acid:
+    type: string
+    nullable: true
+    doc: "Residue of the protein immediately C-terminal to the proteoform (one letter); null when the proteoform ends at the protein C-terminus"
+
+  # Terminome and mass shifts
+  n_terminal_form:
+    type: string
+    nullable: true
+    doc: "Protein N-terminal form of the proteoform (TopPIC prot_mod name), e.g. NONE, NME (initiator Met excision), NME_ACETYLATION_<AA> or M_ACETYLATION. An open vocabulary: producers name their own forms. Null when the producer reports none."
+  mass_shifts:
+    type: "list<mass_shift>"
+    nullable: true
+    doc: "Unexpected mass shifts and the alterations that explain them, over ranges of the proteoform (TopPIC mass_shift_list); null when there are none"
+  proteoform_mass:
+    type: float64
+    nullable: true
+    doc: "Theoretical monoisotopic mass (Da) of the annotated proteoform, including its named modifications and mass shifts; null when the producer does not compute it"
+
+  # Error control and evidence
+  proteoform_qvalue:
+    type: float64
+    minimum: 0
+    maximum: 1
+    nullable: true
+    doc: "Proteoform-level q-value (TopPIC proteoform_fdr): the estimated proportion of false proteoforms among the proteoforms at least as well supported. The method and population belong in provenance; a PrSM-level q-value does not control error over proteoforms (see Proteoforms)."
+  psm_count:
+    type: int32
+    nullable: true
+    doc: "Number of PrSMs at their cutoff that support the proteoform"
+  is_decoy:
+    type: bool
+    required: true
+    doc: "Decoy proteoform flag; false when the identification did not use a target-decoy search"
+
+  # Quantification (flattened as in pg)
+  grouped_runs:
+    type: "list<string>"
+    required: true
+    doc: "Runs grouped into this quantification unit (as in pg)"
+  label:
+    type: string
+    nullable: true
+    doc: "Channel/label of this quantification; null for identification-only output. Part of the identity composite."
+  intensity:
+    type: float32
+    minimum: 0
+    nullable: true
+    doc: "Summed intensity of the proteoform's features for this label and these runs (TopPIC proteo_inte); null when not quantified"
+
+  # Scores and metadata
+  proteo_cluster_id:
+    type: int64
+    nullable: true
+    doc: "Producer's cluster of proteoforms with the same mass shift composition (TopPIC proteo_cluster_id)"
+  prot_id:
+    type: int64
+    nullable: true
+    doc: "Producer's id of the protein entry in its database (TopPIC prot_id)"
+  additional_intensities:
+    type: "list<additional_intensity>"
+    doc: "Other quantities for this row's label"
+  additional_scores:
+    type: "list<score>"
+    doc: "Additional scores"
+  cv_params:
+    type: "list<cv_param>"
+    doc: "CV parameters"

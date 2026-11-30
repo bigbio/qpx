@@ -27,7 +27,7 @@ _SCALAR_ACCESSION_COLUMNS = ("anchor_protein", "protein_accession", "accession",
 # List column -> the struct field holding the protein (a list<string> column uses its values).
 # sequence_edits[].accession is a variant id, not a protein, so it is left alone.
 _LIST_ACCESSION_COLUMNS = {"pg_accessions": "accession", "protein_accessions": "accession", "sequence_edits": "protein_accession"}
-ACCESSION_VIEWS = ("feature", "pg", "psm", "pepmap", "site", "proteoform")
+ACCESSION_VIEWS = ("feature", "pg", "psm", "pepmap", "site", "proteoform", "prsm", "td_proteoform")
 
 
 def to_bare(accession: str) -> str:

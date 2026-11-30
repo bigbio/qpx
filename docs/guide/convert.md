@@ -114,6 +114,7 @@ The `convert` command group provides converters for multiple proteomics software
 - [fragpipe](#fragpipe) - Convert FragPipe output to QPX format
 - [proteome-discoverer](#proteome-discoverer) - Convert Proteome Discoverer text exports to QPX format
 - [mzidentml](#mzidentml) - Convert mzIdentML file to PSM format
+- [toppic](#toppic) - Convert TopPIC/TopMG top-down PrSM and proteoform XML to QPX
 - [cdap](#cdap) - Convert CPTAC CDAP `.psm` files to QPX format
 - [mz](#mz) - Convert an mzML spectra directory to a QPX `<prefix>.mz.parquet` (full spectra)
 - [sdrf](#sdrf) - Convert SDRF to sample and run parquet files
@@ -671,6 +672,27 @@ qpxc convert mzidentml \
 
 `--mgf-path` alone fills scan numbers and m/z; `--include-spectra` also attaches the whole spectrum of each PSM as `mz_array` and `intensity_array`.
 
+#### Top-Down Results {#mzidentml-example-top-down}
+
+```bash
+qpxc convert mzidentml \
+    --mzid-path /path/to/topdown.mzid \
+    --top-down \
+    --output-folder ./output \
+    --output-prefix run
+```
+
+`--top-down` writes the [prsm](../spec/prsm.md) and [td_proteoform](../spec/td-proteoform.md) views instead of `psm`, `pg` and `pepmap`: the intact proteoform is a `Peptide` whose `PeptideSequence` is the whole proteoform, and its protein and termini are the `PeptideEvidence`'s `dBSequence_ref` and `start`/`end`. The neutral masses are derived as `(m/z - proton) * charge`, and the PrSMs of one composition are aggregated into one `td_proteoform` row. A file without `--top-down` is converted as bottom-up; the converter warns when a file looks top-down.
+
+With `--include-spectra` (and `--mzml-dir` when the `SpectraData@location` values are not readable as they are), each PrSM also gets the `mz_array` and `intensity_array` of its scan:
+
+```bash
+qpxc convert mzidentml \
+    --mzid-path /path/to/topdown.mzid \
+    --top-down --include-spectra --mzml-dir ./mzml \
+    --output-folder ./output --output-prefix run
+```
+
 ### Supported Native ID Formats {#mzidentml-native-id}
 
 The converter supports multiple native ID formats for scan number extraction:
@@ -711,6 +733,72 @@ The converter supports multiple native ID formats for scan number extraction:
 **Issue**: Scan numbers not extracted correctly
 
 - **Solution**: Check if your native ID format is supported; the converter auto-detects common formats
+
+---
+
+## toppic
+
+### Description {#toppic-description}
+
+Converts TopPIC/TopMG top-down results to the QPX top-down views. `--prsm-path` reads `*_prsm.xml` (or `*_prsm_cutoff.xml`) into `{PREFIX}.prsm.parquet`, one row per proteoform-spectrum match. `--proteoform-path` reads `*_proteoform.xml` (or `*_proteoform_cutoff.xml`) into `{PREFIX}.td_proteoform.parquet`, one row per proteoform.
+
+The proteoform file is the producer's **cutoff** result: when it is given, the PrSMs of the proteoforms it does not report are left out, so every `prsm` row resolves to a `td_proteoform` row. Without it, the proteoform view is aggregated from the PrSMs.
+
+See [PrSM](../spec/prsm.md) and [Top-Down Proteoforms](../spec/td-proteoform.md) for the views.
+
+### Parameters {#toppic-parameters}
+
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `--prsm-path` | TopPIC/TopMG PrSM XML (required) | --- |
+| `--proteoform-path` | TopPIC/TopMG proteoform XML; the cutoff result | Aggregate from the PrSMs |
+| `--output-folder` | Output directory | Current directory |
+| `--output-prefix` | Prefix of the QPX files | `toppic` |
+| `--run-file-name` | Run name for every row | Base name of the PrSM's `file_name` |
+| `--max-qvalue` | Keep PrSMs at or below this PrSM-level q-value | All rows |
+| `--mzml-dir` | Directory of the run's mzML files; attaches `mz_array`/`intensity_array` per scan | No peaks |
+| `--project-accession` | PRIDE/ProteomeXchange accession | --- |
+
+### Usage Examples {#toppic-examples}
+
+```bash
+# PrSM and proteoform files
+qpxc convert toppic \
+    --prsm-path run_prsm.xml \
+    --proteoform-path run_proteoform.xml \
+    --output-folder ./qpx_output \
+    --output-prefix run
+
+# PrSM file only, at 1% PrSM-level q-value
+qpxc convert toppic \
+    --prsm-path run_prsm.xml \
+    --max-qvalue 0.01 \
+    --output-folder ./qpx_output
+
+# Attach the mzML peaks of each identified scan (mz_array, intensity_array)
+qpxc convert toppic \
+    --prsm-path run_prsm.xml \
+    --proteoform-path run_proteoform.xml \
+    --mzml-dir ./mzml \
+    --output-folder ./qpx_output \
+    --output-prefix run
+```
+
+### Output Files {#toppic-output}
+
+- `{PREFIX}.prsm.parquet` — proteoform-spectrum matches
+- `{PREFIX}.td_proteoform.parquet` — proteoforms with their proteoform-level q-value and quantity
+- `{PREFIX}.dataset.parquet`, `{PREFIX}.provenance.parquet` — metadata
+
+### Common Issues {#toppic-issues}
+
+**Issue**: `TopPIC proteoform ... spans N residue(s) but its sequence has M`
+
+- **Solution**: The `proteo_match_seq` annotation is inconsistent with `start_pos`/`end_pos`. Check that the file is the PrSM/proteoform XML of the same search, not a hand-edited export.
+
+**Issue**: far fewer PrSMs than the PrSM file holds
+
+- **Solution**: `--proteoform-path` restricts the PrSM view to the proteoforms of the cutoff file. Omit it to keep every PrSM.
 
 ---
 

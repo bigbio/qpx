@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-11-30
+
+### Added
+
+- **Specification 1.4: top-down proteomics.** `{PREFIX}.prsm.parquet` reports proteoform-spectrum matches: one row per spectrum matched to an intact proteoform, with the precursor mass, the PrSM- and proteoform-level q-values and the intensity of the feature the spectrum belongs to. `{PREFIX}.td_proteoform.parquet` reports the proteoforms themselves: one row per proteoform per quantification unit, with a proteoform-level q-value, the number of supporting PrSMs and the summed intensity. A proteoform's identity is its composition — protein, 1-based termini, protein N-terminal form and modifications — so the localisation ranges the spectra support (in `mass_shifts`) do not split one proteoform into several; `prsm.proteoform_id` names its `td_proteoform` row. The views share the `alteration` and `mass_shift` struct types and write ProForma 2.x in `peptidoform`, canonical to QPX (a modification localised to a range is placed on the range's first residue, and the range is kept in `mass_shifts`). `PrsmWriter`, `TdProteoformWriter`, the `Prsm` and `TdProteoform` structures with their filters, `Dataset` discovery and `qpxc validate` link and range checks ship with them. See [PrSM](docs/spec/prsm.md) and [Top-Down Proteoforms](docs/spec/td-proteoform.md).
+- `qpxc convert toppic` reads TopPIC/TopMG `*_prsm.xml` (and, with `--proteoform-path`, `*_proteoform.xml`) into both top-down views. The proteoform file is the producer's cutoff result: the PrSMs of the proteoforms it does not report are left out, so every `prsm` row resolves to a `td_proteoform` row. `--max-qvalue`, `--run-file-name` and `--project-accession` are the other options.
+- `qpxc convert mzidentml --top-down` reads top-down mzIdentML 1.2/1.3 into the same two views: an intact proteoform is a `Peptide` whose `PeptideSequence` is the whole proteoform, with a `PeptideEvidence` naming the protein and the 1-based `start`/`end` (so `start = 2` with `pre = M` is initiator-Met excision). `chargeState`, `experimentalMassToCharge` and `calculatedMassToCharge` map to `charge`, `observed_mz` and `calculated_mz`, and the neutral masses are derived from them. A modification without `location` stays in `modifications` and `cv_params` (`unlocated_modification`) rather than being placed on a guessed residue, and the PrSMs of one composition are aggregated into one `td_proteoform` row. `pg` and `pepmap` are not written, since a top-down experiment has no digest. `looks_top_down()` warns when a file passed as top-down does not look like one. `prsm` gains `observed_mz`, `calculated_mz` and `pass_threshold`.
+- **Top-down spectra.** `prsm` gains the optional `mz_array` and `intensity_array` of the identified spectrum, like `psm`. `qpxc convert toppic --mzml-dir` and `qpxc convert mzidentml --top-down --include-spectra [--mzml-dir]` attach them, matching the mzML spectrum by scan (the `SpectraData@location` or the run's name, with and without TopPIC's `_ms2` suffix), and the file footer declares `spectrum_content=all_peaks`. An mzML holds no deconvoluted mass or fragment charge, so `charge_array` and `ion_type_array` stay absent: the deconvoluted fragments are the producer's `.msalign`.
+
+### Changed
+
+- `docs/spec/scope.md` states the top-down views as modelled; top-down data written into the bottom-up `psm`, `feature` or `pg` views is still not trustworthy, and the page says why.
+
 ## [1.4.0] - 2026-11-28
 
 ### Added

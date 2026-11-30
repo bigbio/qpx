@@ -86,6 +86,8 @@ class _DatasetWriteMixin:
         "pepmap": ("PepMapWriter", ".pepmap.parquet"),
         "site": ("SiteWriter", ".site.parquet"),
         "proteoform": ("ProteoformWriter", ".proteoform.parquet"),
+        "prsm": ("PrsmWriter", ".prsm.parquet"),
+        "td_proteoform": ("TdProteoformWriter", ".td_proteoform.parquet"),
         "protein": ("ProteinWriter", ".protein.parquet"),
         "fragment": ("FragmentWriter", ".fragment.parquet"),
         "xic": ("XicWriter", ".xic.parquet"),
