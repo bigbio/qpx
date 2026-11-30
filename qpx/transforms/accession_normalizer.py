@@ -21,6 +21,8 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from qpx.converters.utils import canonical_accession, uniprot_entry_name
+from qpx.core.engine import scratch_connection
+from qpx.core.sql import escape_path, sql_build, validate_identifier
 from qpx.transforms.relayout import SORT_ORDER_FOOTER_KEY
 
 logger = logging.getLogger(__name__)
@@ -73,7 +75,7 @@ def normalize_parquet(parquet_path: Path, output_path: Path) -> dict:
     parquet_path, output_path = Path(parquet_path), Path(output_path)
     parquet = pq.ParquetFile(str(parquet_path))
     total_rows = parquet.metadata.num_rows
-    accession_counts, accessions = _scan_accessions(parquet)
+    accession_counts, accessions = _scan_accessions(parquet_path, parquet.schema_arrow)
     changes = _changes(accessions)
     n_changed = sum(count for accession, count in accession_counts.items() if accession in changes)
 
@@ -118,9 +120,12 @@ def accession_view_files(dataset_dir: Path, prefix: str) -> list[Path]:
 
 
 def normalize_dataset_accessions(dataset_dir: Path, prefix: str) -> int:
-    """Strip every view of a dataset to bare accessions in place; returns the files rewritten or written bare."""
+    """Strip every view of a dataset to bare accessions in place; returns the files rewritten or written bare.
+
+    A file whose writer stored bare accessions (see :func:`written_bare`) has none left to change, so is not read.
+    """
     return sum(
-        bool(normalize_parquet(f, f)["distinct_changed"]) or f.resolve() in _wrote_bare
+        f.resolve() in _wrote_bare or bool(normalize_parquet(f, f)["distinct_changed"])
         for f in accession_view_files(dataset_dir, prefix)
     )
 
@@ -204,45 +209,48 @@ def _normalization_footer(parquet: pq.ParquetFile) -> dict[bytes, bytes | None]:
     return footer
 
 
-def _scan_accessions(parquet: pq.ParquetFile) -> tuple[dict[str, int], set[str]]:
+def _scan_accessions(path: Path, schema: pa.Schema) -> tuple[dict[str, int], set[str]]:
     """Count the first scalar accession column (else the first list column's members) and collect
     every distinct accession.
 
-    Each batch is reduced in Arrow, and the reductions are combined and read into Python once.
+    One DuckDB query reads every accession column on the threads of the command.
     """
-    columns = _accession_columns(parquet.schema_arrow.names)
-    if not columns:
-        return {}, set()
-    counted = columns[0]
-    counts: list[pa.StructArray] = []
-    uniques: dict[str, list[pa.Array]] = {}
-    for batch in parquet.iter_batches(columns=columns):
-        for name in columns:
-            values = _accession_values(batch.column(name), name)
-            if values is None:
-                continue
-            if name == counted:
-                counts.append(pc.call_function("value_counts", [values]))
-            else:
-                uniques.setdefault(name, []).append(pc.call_function("unique", [values]))
-    accession_counts: dict[str, int] = {}
-    if counts:
-        merged = pa.concat_arrays(counts)
-        summed = (
-            pa.table({"value": merged.field("values"), "count": merged.field("counts")})
-            .group_by("value")
-            .aggregate([("count", "sum")])
+    columns = _accession_columns(schema.names)
+    selects = [
+        sql_build(
+            "SELECT $values AS accession, $counted AS counted FROM read_parquet('$path')",
+            values=values,
+            counted=str(name == columns[0]),
+            path=escape_path(path),
         )
-        accession_counts = {
-            value: count
-            for value, count in zip(summed["value"].to_pylist(), summed["count_sum"].to_pylist())
-            if value is not None
-        }
-    accessions = set(accession_counts)
-    for chunks in uniques.values():
-        accessions.update(pc.call_function("unique", [pa.chunked_array(chunks)]).to_pylist())
-    accessions.discard(None)
-    return accession_counts, accessions
+        for name in columns
+        if (values := _accession_expression(name, schema.field(name).type)) is not None
+    ]
+    if not selects:
+        return {}, set()
+    query = sql_build(
+        "SELECT accession, count(*) FILTER (WHERE counted) FROM ($selects) WHERE accession IS NOT NULL GROUP BY accession",
+        selects=" UNION ALL ".join(selects),
+    )
+    connection = scratch_connection()
+    try:
+        rows = connection.execute(query).fetchall()
+    finally:
+        connection.close()
+    return {accession: count for accession, count in rows if count}, {accession for accession, _ in rows}
+
+
+def _accession_expression(name: str, arrow_type: pa.DataType) -> str | None:
+    """The SQL of the accessions of column *name*: its values, or the members of a list column, None for another layout."""
+    column = validate_identifier(name)
+    if name not in _LIST_ACCESSION_COLUMNS:
+        return column
+    if _is_list_of_strings(arrow_type):
+        return f"unnest({column})"
+    field = _LIST_ACCESSION_COLUMNS[name]
+    if _is_list_of_structs_with(arrow_type, field):
+        return f"unnest({column}).{validate_identifier(field)}"
+    return None
 
 
 def _member_accessions(column: pa.Array, field: str) -> pa.Array | None:

@@ -72,12 +72,16 @@ def conversion_summary(dataset: Dataset | str | Path) -> dict:
             ds.close()
 
 
+# The views the summary reads, the only ones it registers of a path.
+_SUMMARY_STRUCTURES = ["dataset", "psm", "feature", "pg", "xic"]
+
+
 def _as_dataset(dataset: Dataset | str | Path):
     """Return ``(dataset, opened)`` — opening a path if one was given."""
     from qpx.dataset import Dataset as _Dataset
 
     if isinstance(dataset, (str, Path)):
-        return _Dataset(dataset), True
+        return _Dataset(dataset, structures=_SUMMARY_STRUCTURES), True
     return dataset, False
 
 
