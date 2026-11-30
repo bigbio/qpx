@@ -4,6 +4,7 @@ import signal
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import duckdb
 import pytest
@@ -83,6 +84,24 @@ def test_a_command_waiting_on_a_thread_is_stopped_while_it_waits(resident):
             worker.start()
             worker.join()
     assert time.monotonic() - started < 3
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the limit is watched on Linux")
+def test_a_stopped_command_waits_for_its_pool_to_finish(resident, monkeypatch):
+    """Once stopped, the command is not stopped again while the pool it leaves waits for its threads."""
+    monkeypatch.setattr(memory, "_STOP_AGAIN_SECONDS", 0.05)
+    limit = MemoryLimit(10**6, "1MB")
+    finished = []
+
+    def work():
+        resident["peak"] = 3 * 10**6
+        time.sleep(0.5)
+        finished.append(True)
+
+    with pytest.raises(MemoryLimitExceeded, match="held 3MB"):
+        with limit.applied(), ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(work).result()
+    assert finished
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the limit is watched on Linux")

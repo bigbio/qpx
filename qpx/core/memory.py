@@ -209,7 +209,9 @@ class MemoryLimit:
             raise _PassedLimit
 
     def _stop(self, _signum, frame) -> None:
-        if self._armed and not _ending(frame):
+        # Not again while the first stop unwinds: that would end the waits for threads still
+        # running on the way out, such as a pool's on leaving its block.
+        if self._armed and not isinstance(sys.exc_info()[1], _PassedLimit) and not _ending(frame):
             raise _PassedLimit
 
     def _read_peak(self) -> None:
