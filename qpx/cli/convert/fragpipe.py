@@ -25,13 +25,13 @@ from .postprocess import _finish_conversion
 logger = logging.getLogger(__name__)
 
 # Estimate the larger of the PSM batch and the feature batch with its PSM lookup.
-# At a 256 MiB DuckDB share, PXD041421 (LFQ), PXD085647 (TMT) and PXD041421
-# with only psm.tsv peaked at 1035, 405 and 728 MB. The estimates (1058, 476
-# and 733 MB) leave 2%, 15% and 1% of headroom, respectively.
-# With gzipped PXD041421 tables, the peak was 1042 MB against 1081 MB
-# estimated. The ion and protein tables compress about 3:1 and the PSMs 5:1.
+# At a 256 MiB DuckDB share, PXD085647 (TMT) and PXD041421 with only psm.tsv
+# peaked at 405 and 728 MB, against estimates of 481 and 733 MB. PXD041421 (LFQ)
+# peaked at 1035 MB there, but at 1071 to 1131 MB in 14 conversions under the
+# 1130MB it was estimated to need then, which stopped one of them; its estimate
+# is 1173 MB. The ion and protein tables compress about 3:1 and the PSMs 5:1.
 _CONVERSION_BYTES = 2_000_000
-_ION_BYTES_PER_BYTE = 10
+_ION_BYTES_PER_BYTE = 12
 _PSM_BYTES_PER_BYTE = 7.8
 _TMT_REPORT_BYTES_PER_BYTE = 4
 _ANNOTATION_FILES = ("sdrf_file", "experiment_annotation_file", "annotation_file")
