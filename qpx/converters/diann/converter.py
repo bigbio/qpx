@@ -17,7 +17,7 @@ from qpx.converters.orchestrator import BaseOrchestrator
 from qpx.converters.sdrf import convert_sdrf_views
 from qpx.core.constants import FEATURE, MZ, ONTOLOGY, PEPMAP, PG, RUN, SAMPLE
 from qpx.core.engine import create_connection
-from qpx.core.memory import active_limit
+from qpx.core.memory import active_limit, hold_less_freed_memory
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 
 logger = logging.getLogger(__name__)
@@ -166,6 +166,9 @@ class DiaNNConverter(BaseOrchestrator):
         by_column = False
         if limit is not None and parquet:
             by_column = self._fit_to_limit(self.report_path, limit)
+        elif limit is not None:
+            # The estimate comes after the copy, whose threads would keep arenas of their own.
+            hold_less_freed_memory()
         copy = None
         try:
             with limit.deferred() if limit is not None and not parquet else contextlib.nullcontext():

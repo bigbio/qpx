@@ -262,7 +262,7 @@ def convert_diann_cmd(**kwargs):
 @_output_prefix_option
 @_max_memory_option
 @_max_cpus_option
-@convert_resource_options
+@convert_resource_options(estimates=False)
 @_verbose_option
 def convert_diann_xic_cmd(**options):
     """Merge DIA-NN XIC exports into one QPX xic view.

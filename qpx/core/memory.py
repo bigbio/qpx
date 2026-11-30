@@ -11,6 +11,7 @@ what the command needs can run first without being stopped (see MemoryLimit.defe
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import mmap
 import re
 import signal
@@ -43,6 +44,17 @@ _RESERVE_FRACTION = 0.05
 
 _WATCHED = sys.platform == "linux"
 
+# glibc's mallopt parameters: the most malloc arenas, and how many arenas glibc makes before it
+# sets that most from the CPUs, after which it ignores another.
+_M_ARENA_MAX = -8
+_M_ARENA_TEST = -7
+
+# A limit that holds this many times a command's estimated peak leaves each of its threads a
+# malloc arena of its own (see MemoryLimit.require). Without the two arenas, PDC000615 peaked
+# at 1.04 times a limit that held 1.5 times its estimate, 0.97 times one of 2 and 0.73 of 3;
+# eight other inputs at most 0.95, 0.84 and 0.64 times.
+_ARENA_ROOM = 3
+
 # The limit of the running command (see MemoryLimit.applied), innermost last.
 _active: list[MemoryLimit] = []
 
@@ -63,6 +75,25 @@ def _reset_peak() -> None:
     """Start this process's high-water mark again from the memory it holds now, on Linux."""
     with open("/proc/self/clear_refs", "w", encoding="ascii") as refs:
         refs.write("5")
+
+
+def hold_less_freed_memory() -> None:
+    """Have the threads that allocate from now on share two glibc malloc arenas, on Linux, at some speed.
+
+    Each thread that allocates while others do gets an arena of its own, up to eight per CPU,
+    and what they free stays with the process: more than 1 GiB after a DIA-NN conversion of
+    48 runs, on top of which the MuData view was built. Two arenas keep about half of it, for
+    up to 20% more time. A thread keeps the arena it has, and once glibc has made more than eight
+    arenas with no most set, it ignores one set later, unless :func:`defer_arena_limit` came first.
+    """
+    if sys.platform == "linux":
+        ctypes.CDLL(None).mallopt(_M_ARENA_MAX, 2)
+
+
+def defer_arena_limit() -> None:
+    """Let glibc make an arena per thread, on Linux, until :func:`hold_less_freed_memory` sets their most."""
+    if sys.platform == "linux":
+        ctypes.CDLL(None).mallopt(_M_ARENA_TEST, 2**31 - 1)
 
 
 def megabytes(size: int, step: int = 1) -> str:
@@ -129,7 +160,11 @@ class MemoryLimit:
         """Raise MemoryLimitExceeded, with the limit the input needs, when *size*, an estimate of the command's peak beside the baseline, passes :meth:`held`.
 
         *without* is the estimate with ``--no-mudata``, whose limit the error gives too when it is lower.
+        Under a limit that holds less than :data:`_ARENA_ROOM` times *size*, the threads that
+        allocate from then on share two malloc arenas (see :func:`hold_less_freed_memory`).
         """
+        if size * _ARENA_ROOM > self.held():
+            hold_less_freed_memory()
         if size <= self.held():
             return
         figure = self._needs(size)

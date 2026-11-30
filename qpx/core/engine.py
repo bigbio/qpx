@@ -66,14 +66,25 @@ _MEMORY_LIMIT_UNITS = {
 }
 
 
+def _threadless_database() -> duckdb.DuckDBPyConnection:
+    """An in-memory database that runs its queries on the calling thread and starts no other."""
+    try:
+        return duckdb.connect(":memory:", config={"threads": 1, "async_threads": 0})
+    except duckdb.InvalidInputException:
+        # DuckDB before 2.0 has no async threads.
+        return duckdb.connect(":memory:", config={"threads": 1})
+
+
 def memory_limit_bytes(memory_limit: str) -> int:
     """The bytes of a DuckDB memory limit such as ``16GB``, as DuckDB reads it.
 
     DuckDB shows a limit to a tenth of a unit, rounded down (1488MB as 1.3 GiB), so the bytes
     of a number and a unit are read from the text; those of another limit DuckDB reads, such
-    as 1e9B, from what DuckDB shows.
+    as 1e9B, from what DuckDB shows. The database that reads it starts no thread, as each would
+    keep a malloc arena of its own before a command's estimate (see
+    qpx.core.memory.defer_arena_limit).
     """
-    with duckdb.connect(":memory:") as conn:
+    with _threadless_database() as conn:
         conn.execute(sql_build("SET memory_limit='$val'", val=_validate_set_value(memory_limit, "memory_limit")))
         value, unit = conn.execute("SELECT current_setting('memory_limit')").fetchone()[0].split()
     match = _MEMORY_LIMIT.fullmatch(memory_limit)

@@ -48,7 +48,7 @@ from .postprocess import _finish_conversion
 @_output_prefix_option
 @_max_memory_option
 @_max_cpus_option
-@convert_resource_options
+@convert_resource_options(estimates=False)
 @_project_accession_option
 @_verbose_option
 @_dataset_metadata_options

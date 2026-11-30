@@ -103,6 +103,24 @@ def test_memory_limit_bytes_reads_a_limit_as_duckdb_does():
         memory_limit_bytes("2 GB")
 
 
+def test_memory_limit_bytes_reads_a_limit_on_the_calling_thread(monkeypatch):
+    """The database that reads a --max-memory value starts no thread, which would keep a malloc arena before the estimate."""
+    from qpx.core import engine
+
+    settings = []
+    connect = duckdb.connect
+
+    def recording_connect(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        query = "SELECT name, value FROM duckdb_settings() WHERE name IN ('threads', 'async_threads')"
+        settings.append(dict(conn.execute(query).fetchall()))
+        return conn
+
+    monkeypatch.setattr(engine.duckdb, "connect", recording_connect)
+    engine.memory_limit_bytes("16GB")
+    assert settings and all(s["threads"] == "1" and s.get("async_threads", "0") == "0" for s in settings)
+
+
 def test_command_resources_reach_connections_opened_in_the_block(tmp_path):
     """duckdb_defaults sets memory, threads and the spill folder of connections without their own, until the block ends."""
     spill = tmp_path / "spill dir"
