@@ -220,7 +220,9 @@ writes no feature. Convert each plex with its own `--output-prefix`.
 A FragPipe feature is one experiment's quantity. Its `run_file_name` is the
 first raw run of the experiment (from `experiment_annotation.tsv`, else the SDRF
 `source name` of the same name), which is a member of the experiment's pg
-`grouped_runs`; an experiment neither resolves stops the conversion. Its
+`grouped_runs`; an experiment that a given annotation or SDRF leaves out stops the
+conversion. Without either, each experiment is written, with a warning, as one run
+of its own name, which no run view describes. Its
 `pg_accessions` are the members of the group led by `Protein`: the lead and its
 `Indistinguishable Proteins` in `combined_protein.tsv` (only the lead without
 `--pg-file`). `unique` is true when `Protein` and `Mapped Proteins` name one

@@ -45,8 +45,9 @@ from .postprocess import _finish_conversion
 @click.option(
     "--experiment-annotation-file",
     help=(
-        "FragPipe experiment_annotation.tsv mapping experiments to member raw files; "
-        "--ion-file and --pg-file need it unless the SDRF source names are the experiments"
+        "FragPipe experiment_annotation.tsv mapping the experiments of --ion-file and --pg-file to "
+        "member raw files; without it, or an SDRF whose source names are the experiments, each "
+        "experiment is written as a run of its own name"
     ),
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )

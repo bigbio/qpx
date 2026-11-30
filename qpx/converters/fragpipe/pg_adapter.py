@@ -149,11 +149,19 @@ def resolve_experiment_runs(
 
     The results mapping (``experiment_annotation.tsv`` or an explicit
     ``experiment_to_runs``) comes first, then the SDRF ``source name`` of the same
-    name. An experiment in neither cannot be tied to run.parquet, so conversion
-    fails with the full list rather than writing the experiment as a run.
+    name. Without either, each experiment stands for one run of its own name, with
+    a warning. An experiment that a given mapping leaves out cannot be tied to
+    run.parquet, so conversion fails with the full list.
     """
     if experiment_to_runs is not None and experiment_annotation_path is not None:
         raise ValueError("Provide either experiment_to_runs or experiment_annotation_path, not both")
+    if experiment_annotation_path is None and not experiment_to_runs and not sdrf_path:
+        logger.warning(
+            "No experiment_annotation.tsv or SDRF maps the FragPipe experiments to raw runs: "
+            "each is written as a run of its own name (%s)",
+            ", ".join(experiments),
+        )
+        return {experiment: [normalize_run_name(experiment)] for experiment in experiments}
     if experiment_annotation_path is not None:
         mapping = load_experiment_annotation(experiment_annotation_path)
     else:
