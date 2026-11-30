@@ -9,26 +9,24 @@ beside the work of the main thread. Modules use it as they would pandas:
 from __future__ import annotations
 
 import importlib
+import types
 from typing import TYPE_CHECKING
 
 
-class _LazyModule:
-    """Module *name*, imported on the first read of one of its attributes.
+def _import_pandas(attr: str):
+    """Attribute *attr* of pandas, which this first imports into :data:`pd`.
 
-    It keeps the attributes the module had then: one set on the module later, as by a mock, is not seen.
+    :data:`pd` keeps the attributes pandas had then: one set on pandas later, as by a mock, is not seen.
     """
-
-    def __init__(self, name: str):
-        self.__dict__["_name"] = name
-
-    def __getattr__(self, attr: str):
-        module = importlib.import_module(self.__dict__["_name"])
-        # Later reads find the module's attributes here, without a call of this method.
-        self.__dict__.update(vars(module))
-        return getattr(module, attr)
+    module = importlib.import_module("pandas")
+    # Later reads find the attributes of pandas in pd, without a call of this function.
+    vars(pd).update(vars(module))
+    return getattr(module, attr)
 
 
 if TYPE_CHECKING:
     import pandas as pd
 else:
-    pd = _LazyModule("pandas")
+    pd = types.ModuleType("pandas")
+    # Called for an attribute pd does not have, as for any module (PEP 562).
+    pd.__getattr__ = _import_pandas

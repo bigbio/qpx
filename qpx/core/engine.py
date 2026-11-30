@@ -265,7 +265,7 @@ class DuckDBEngine:
             )
         if "use_ssl" in config:
             # False for a service served over plain HTTP, such as a local MinIO.
-            self._conn.execute("SET GLOBAL s3_use_ssl=" + ("true" if config["use_ssl"] else "false"))
+            self._conn.execute("SET GLOBAL s3_use_ssl=true" if config["use_ssl"] else "SET GLOBAL s3_use_ssl=false")
         if config.get("anonymous", False):
             self._conn.execute("SET GLOBAL s3_url_style='path'")
         if "url_style" in config:

@@ -33,6 +33,7 @@ from qpx.converters.fragments import write_fragment_view
 from qpx.converters.localization import LOCALIZATION_SCORE, localize_modifications
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.utils import pg_accessions_array
+from qpx.core.data import FeatureSchema
 from qpx.core.lazy_pandas import pd
 from qpx.core.query import _escape_sql_string
 from qpx.core.scan import scan_from_native_id
@@ -190,7 +191,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
 
         # 5. Get target Arrow schema, with the fixed DIA-NN structs the writer stores
         target_schema = struct_schema(
-            FeatureWriter._schema_class.get_arrow_schema().with_metadata({}), FIXED_STRUCT_TABLES["diann"]["feature"]
+            FeatureSchema.get_arrow_schema().with_metadata({}), FIXED_STRUCT_TABLES["diann"]["feature"]
         ).remove_metadata()
         modifications = pa.array([mods for _, mods in precursors], type=target_schema.field("modifications").type)
 

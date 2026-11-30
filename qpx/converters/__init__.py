@@ -40,33 +40,34 @@ if TYPE_CHECKING:
     from qpx.converters.spectronaut.feature_adapter import SpectronautFeatureAdapter  # noqa: F401
     from qpx.converters.spectronaut.pg_adapter import SpectronautPgAdapter  # noqa: F401
 
+# Each export and the import of its module.
 _EXPORTS = {
-    "BaseConverter": "qpx.converters.base",
-    "CdapConverter": "qpx.converters.cdap.converter",
-    "CdapFeatureAdapter": "qpx.converters.cdap.feature_adapter",
-    "CdapPgAdapter": "qpx.converters.cdap.pg_adapter",
-    "CdapPsmAdapter": "qpx.converters.cdap.psm_adapter",
-    "DiaNNConverter": "qpx.converters.diann.converter",
-    "DiannFeatureAdapter": "qpx.converters.diann.feature_adapter",
-    "DiannPgAdapter": "qpx.converters.diann.pg_adapter",
-    "FragPipeConverter": "qpx.converters.fragpipe.converter",
-    "FragPipeFeatureAdapter": "qpx.converters.fragpipe.feature_adapter",
-    "FragPipePgAdapter": "qpx.converters.fragpipe.pg_adapter",
-    "FragPipePsmAdapter": "qpx.converters.fragpipe.psm_adapter",
-    "MaxQuantConverter": "qpx.converters.maxquant.converter",
-    "MaxQuantFeatureAdapter": "qpx.converters.maxquant.feature_adapter",
-    "MaxQuantPgAdapter": "qpx.converters.maxquant.pg_adapter",
-    "MaxQuantPsmAdapter": "qpx.converters.maxquant.psm_adapter",
-    "MzIdentMLPsmAdapter": "qpx.converters.mzidentml.psm_adapter",
-    "BaseOrchestrator": "qpx.converters.orchestrator",
-    "build_dataset_record": "qpx.converters.orchestrator",
-    "ProteomeDiscovererConverter": "qpx.converters.proteome_discoverer",
-    "QuantmsMsstatsConverter": "qpx.converters.quantms_msstats.converter",
-    "QuantmsMsstatsFeatureAdapter": "qpx.converters.quantms_msstats.feature_adapter",
-    "SdrfConverter": "qpx.converters.sdrf",
-    "SpectronautConverter": "qpx.converters.spectronaut.converter",
-    "SpectronautFeatureAdapter": "qpx.converters.spectronaut.feature_adapter",
-    "SpectronautPgAdapter": "qpx.converters.spectronaut.pg_adapter",
+    "BaseConverter": lambda: import_module("qpx.converters.base"),
+    "CdapConverter": lambda: import_module("qpx.converters.cdap.converter"),
+    "CdapFeatureAdapter": lambda: import_module("qpx.converters.cdap.feature_adapter"),
+    "CdapPgAdapter": lambda: import_module("qpx.converters.cdap.pg_adapter"),
+    "CdapPsmAdapter": lambda: import_module("qpx.converters.cdap.psm_adapter"),
+    "DiaNNConverter": lambda: import_module("qpx.converters.diann.converter"),
+    "DiannFeatureAdapter": lambda: import_module("qpx.converters.diann.feature_adapter"),
+    "DiannPgAdapter": lambda: import_module("qpx.converters.diann.pg_adapter"),
+    "FragPipeConverter": lambda: import_module("qpx.converters.fragpipe.converter"),
+    "FragPipeFeatureAdapter": lambda: import_module("qpx.converters.fragpipe.feature_adapter"),
+    "FragPipePgAdapter": lambda: import_module("qpx.converters.fragpipe.pg_adapter"),
+    "FragPipePsmAdapter": lambda: import_module("qpx.converters.fragpipe.psm_adapter"),
+    "MaxQuantConverter": lambda: import_module("qpx.converters.maxquant.converter"),
+    "MaxQuantFeatureAdapter": lambda: import_module("qpx.converters.maxquant.feature_adapter"),
+    "MaxQuantPgAdapter": lambda: import_module("qpx.converters.maxquant.pg_adapter"),
+    "MaxQuantPsmAdapter": lambda: import_module("qpx.converters.maxquant.psm_adapter"),
+    "MzIdentMLPsmAdapter": lambda: import_module("qpx.converters.mzidentml.psm_adapter"),
+    "BaseOrchestrator": lambda: import_module("qpx.converters.orchestrator"),
+    "build_dataset_record": lambda: import_module("qpx.converters.orchestrator"),
+    "ProteomeDiscovererConverter": lambda: import_module("qpx.converters.proteome_discoverer"),
+    "QuantmsMsstatsConverter": lambda: import_module("qpx.converters.quantms_msstats.converter"),
+    "QuantmsMsstatsFeatureAdapter": lambda: import_module("qpx.converters.quantms_msstats.feature_adapter"),
+    "SdrfConverter": lambda: import_module("qpx.converters.sdrf"),
+    "SpectronautConverter": lambda: import_module("qpx.converters.spectronaut.converter"),
+    "SpectronautFeatureAdapter": lambda: import_module("qpx.converters.spectronaut.feature_adapter"),
+    "SpectronautPgAdapter": lambda: import_module("qpx.converters.spectronaut.pg_adapter"),
 }
 __all__ = list(_EXPORTS)
 
@@ -74,4 +75,4 @@ __all__ = list(_EXPORTS)
 def __getattr__(name):
     if name not in _EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return getattr(import_module(_EXPORTS[name]), name)
+    return getattr(_EXPORTS[name](), name)
