@@ -218,14 +218,8 @@ def _footer(data: memoryview) -> tuple[list[list], int]:
     return _Reader(data[start:-8]).struct(), start
 
 
-def parquet_writer(where, schema: pa.Schema, **options) -> pq.ParquetWriter | ParallelParquetWriter:
-    """A writer of the file ``pq.ParquetWriter(where, schema, **options)`` writes, its row groups encoded at once.
-
-    Before pyarrow 17 a writer cannot add footer keys, which the footer of
-    :class:`ParallelParquetWriter` replays, so it is the pyarrow writer there.
-    """
-    if not hasattr(pq.ParquetWriter, "add_key_value_metadata"):
-        return pq.ParquetWriter(where, schema, **options)
+def parquet_writer(where, schema: pa.Schema, **options) -> ParallelParquetWriter:
+    """A writer of the file ``pq.ParquetWriter(where, schema, **options)`` writes, its row groups encoded at once."""
     return ParallelParquetWriter(where, schema, encoding_threads(), **options)
 
 
@@ -315,6 +309,11 @@ class ParallelParquetWriter:
             # The threads have exited: what they freed is returned from this one.
             release_freed_memory()
             self._file.close()
+
+    def abort(self) -> None:
+        """Close the file unfinished, as :meth:`close` does after a failed write, dropping the row groups still encoding."""
+        self._failed = True
+        self.close()
 
     def _append_encoded(self, encoding: int) -> None:
         """Append the encoded row groups, in order, until *encoding* of them are left."""

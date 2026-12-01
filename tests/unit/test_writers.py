@@ -17,6 +17,7 @@ from qpx.writers import (
     RunWriter,
     SampleWriter,
     encoding,
+    parallel_parquet,
 )
 from qpx.writers.derived import _distinct_group_ids, _row_group_ids
 from tests.conftest import (
@@ -443,6 +444,33 @@ class TestAtomicWrites:
 
         assert path.read_bytes() == good_bytes
         assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
+    def test_write_thread_failure_raised_at_close_closes_the_staging_file(self, tmp_path, monkeypatch):
+        """A row group that fails on the write thread and raises at close still closes the staging file and its threads."""
+        closed = []
+        close = parallel_parquet.ParallelParquetWriter.close
+
+        def recording_close(writer):
+            closed.append(writer)
+            close(writer)
+
+        def fail(writer, table, schema):
+            """Simulate a full disk while a row group is encoded."""
+            raise OSError("disk full")
+
+        monkeypatch.setattr(encoding, "ROW_GROUP_ROWS", 1)
+        # On one encoding thread the second row group waits for the first, whose error the close then raises.
+        monkeypatch.setattr(parallel_parquet, "encoding_threads", lambda: 1)
+        monkeypatch.setattr(parallel_parquet.ParallelParquetWriter, "_encode", fail)
+        monkeypatch.setattr(parallel_parquet.ParallelParquetWriter, "close", recording_close)
+        path = tmp_path / "closed.feature.parquet"
+        with pytest.raises(OSError, match="disk full"):
+            with FeatureWriter(str(path), batch_size=self.BATCH) as writer:
+                for index in range(2):
+                    writer.write_batch([make_feature_record(sequence=f"S{index}", peptidoform=f"S{index}")])
+
+        assert len(closed) == 1
+        assert not list(tmp_path.iterdir())
 
     def test_two_writers_in_one_process_do_not_share_a_staging_file(self, tmp_path, monkeypatch):
         """The staging name must be unique per writer, not per process."""

@@ -198,10 +198,10 @@ class SampledParquetWriter:
         self._schema = schema
         self._compression = compression
         self._writer_options = writer_options
-        self._writer: pq.ParquetWriter | ParallelParquetWriter | None = None
+        self._writer: ParallelParquetWriter | None = None
         self._queue = RowGroupQueue(self._write)
 
-    def _open(self, sample: pa.Table | None) -> pq.ParquetWriter | ParallelParquetWriter:
+    def _open(self, sample: pa.Table | None) -> ParallelParquetWriter:
         options = parquet_write_options(self._schema, self._compression, sample)
         return parquet_writer(self._where, self._schema, **self._writer_options, **options)
 

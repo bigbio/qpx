@@ -11,10 +11,6 @@ from qpx.writers import parallel_parquet
 from qpx.writers.encoding import parquet_write_options
 from qpx.writers.parallel_parquet import ParallelParquetWriter, encoding_threads
 
-pytestmark = pytest.mark.skipif(
-    not hasattr(pq.ParquetWriter, "add_key_value_metadata"), reason="the parallel writer needs pyarrow 17"
-)
-
 _SCHEMA = pa.schema(
     [
         ("id", pa.int64()),

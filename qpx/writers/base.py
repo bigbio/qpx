@@ -272,9 +272,6 @@ class BaseWriter(IdentityMixin):
     def _add_footer_metadata(self, entries: dict[bytes, bytes]) -> None:
         self._staged.wait()
         writer = self._staged.writer
-        if writer is not None and not hasattr(writer, "add_key_value_metadata"):
-            logger.warning("Cannot add %s after batches were written: PyArrow 17 or newer is required", sorted(entries))
-            return
         self._file_metadata.update(entries)
         if writer is not None:
             writer.add_key_value_metadata(entries)
@@ -283,13 +280,6 @@ class BaseWriter(IdentityMixin):
         """Keep footer keys and the serialized Arrow schema in sync atomically."""
         self._staged.wait()
         writer = self._staged.writer
-        if writer is not None and not hasattr(writer, "add_key_value_metadata"):
-            logger.warning(
-                "Cannot add scan_format after batches were written: PyArrow 17 or newer is required; "
-                "keeping the existing footer declaration for %s",
-                self._staged.path,
-            )
-            return
         self._file_metadata[b"scan_format"] = scan_format.encode()
         if writer is not None:
             writer.add_key_value_metadata(
@@ -442,7 +432,6 @@ class BaseWriter(IdentityMixin):
             if not completed:
                 staged.settle()
                 self._buffered.clear()
-                staged.writer = None
                 staged.discard()
             staged.shutdown()
 

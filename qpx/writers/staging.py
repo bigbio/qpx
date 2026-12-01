@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Callable
 
 import pyarrow as pa
-import pyarrow.parquet as pq
 
 from qpx.writers.encoding import parquet_write_options
 from qpx.writers.parallel_parquet import ParallelParquetWriter, parquet_writer
@@ -36,7 +35,7 @@ class StagedParquet:
         # corrupt each other.
         self.staging = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
         self.compression = compression
-        self.writer: pq.ParquetWriter | ParallelParquetWriter | None = None
+        self.writer: ParallelParquetWriter | None = None
         # Set when a write raises. __exit__ sees the exception and discards, but a
         # converter that catches its own write error and then calls close()
         # normally would otherwise promote the partial file — publishing exactly
@@ -86,7 +85,10 @@ class StagedParquet:
         os.replace(self.staging, self.path)
 
     def discard(self) -> None:
-        """Remove the staged file, leaving any existing destination intact."""
+        """Close the staged file unfinished and remove it, leaving any existing destination intact."""
+        writer, self.writer = self.writer, None
+        if writer is not None:
+            writer.abort()
         try:
             self.staging.unlink(missing_ok=True)
         except OSError as exc:  # pragma: no cover - best effort cleanup
