@@ -440,13 +440,14 @@ def test_an_unlocated_substitution_is_part_of_the_composition(tmp_path):
     assert _validation_issues(out, semantic=True, check_identity=True) == set()
 
 
-def test_an_unlocated_substitution_to_an_unknown_residue_states_no_mass(tmp_path):
-    """A change to X has no mass to put in the peptidoform; it is still part of the composition."""
-    substitution = '<SubstitutionModification originalResidue="A" replacementResidue="X"/>'
+@pytest.mark.parametrize(("delta", "prefix"), [("", ""), (' monoisotopicMassDelta="12.0000"', "[+12.0000]?")])
+def test_an_unlocated_substitution_to_an_unknown_residue_takes_the_file_mass(tmp_path, delta, prefix):
+    """A change to X has only the file's mass delta to put in the peptidoform; it is part of the composition either way."""
+    substitution = f'<SubstitutionModification originalResidue="A" replacementResidue="X"{delta}/>'
     row = pq.read_table(
         _convert(tmp_path, MZID.replace("</Modification>", "</Modification>" + substitution, 1)) / "run.prsm.parquet"
     ).to_pylist()[0]
-    assert row["peptidoform"] == "PKRK[UNIMOD:36]AE"
+    assert row["peptidoform"] == f"{prefix}PKRK[UNIMOD:36]AE"
     assert row["modification_signature"] == "A->X;UNIMOD:36"
 
 
