@@ -48,7 +48,7 @@ metadata = {"qpx_version": "1.4"}
 
 The current QPX specification version is **1.4**.
 
-qpx 1.5.0 is the first package release to write specification 1.4; qpx 1.4.0 writes specification 1.3.
+qpx 1.4.0 is the first package release to write specification 1.4, which includes the changes of 1.3; no release writes specification 1.3 alone. qpx 1.3.0 writes specification 1.2.
 
 This version defines all core serialized views (PSM, Feature, PG, MZ), the top-down views (PrSM, Top-Down Proteoform), the derived [API views](views.md) (Peptide, Protein) computed on demand from them, expression views (Absolute, Differential), and metadata views (SDRF, Project).
 
