@@ -3,32 +3,13 @@
 from collections.abc import Iterable
 from pathlib import Path
 
-_QPX_PARQUET_SUFFIXES = (
-    ".psm.parquet",
-    ".feature.parquet",
-    ".pg.parquet",
-    ".sample.parquet",
-    ".run.parquet",
-    ".dataset.parquet",
-    ".ontology.parquet",
-    ".provenance.parquet",
-    ".pepmap.parquet",
-    ".site.parquet",
-    ".proteoform.parquet",
-    ".protein.parquet",
-    ".fragment.parquet",
-    ".mz.parquet",
-)
+from qpx.dataset import Dataset
 
 
 def discover_qpx_file_prefix(dataset_path: Path) -> str:
     """Return the single file prefix shared by QPX Parquet views in a directory."""
-    prefixes = {
-        path.name[: -len(suffix)]
-        for suffix in _QPX_PARQUET_SUFFIXES
-        for path in dataset_path.glob(f"*{suffix}")
-        if path.is_file()
-    }
+    suffixes = [Dataset.structure_for(name)[1] for name in Dataset.structure_names()]
+    prefixes = {path.name[: -len(suffix)] for suffix in suffixes for path in dataset_path.glob(f"*{suffix}") if path.is_file()}
     if not prefixes:
         raise ValueError(f"No QPX Parquet files found in {dataset_path}")
     if len(prefixes) > 1:
