@@ -18,7 +18,8 @@ import logging
 import re
 from collections import defaultdict
 from functools import cache
-from importlib.resources import files
+from importlib.util import find_spec
+from pathlib import Path
 from typing import Iterable, NamedTuple, Optional
 
 from qpx.core.files import load_yaml, run_file_stem
@@ -56,13 +57,13 @@ class _ChannelMap(NamedTuple):
 
 @cache
 def _channel_map() -> _ChannelMap:
-    """The sdrf-pipelines channel map, read from its ``channel_map.yaml`` as its ``channel_map`` module reads it.
+    """The sdrf-pipelines channel map, read from the ``channel_map.yaml`` that its ``channel_map`` module reads.
 
     Importing that module imports every sdrf-pipelines converter and the SDRF schemas,
-    0.14 s of each conversion.
+    0.14 s of each conversion. The file is found without importing sdrf-pipelines at all.
     """
-    resource = files("sdrf_pipelines") / "converters" / "channel_map.yaml"
-    document = load_yaml(resource.read_text(encoding="utf-8"))
+    package = Path(find_spec("sdrf_pipelines").origin).parent
+    document = load_yaml((package / "converters" / "channel_map.yaml").read_text(encoding="utf-8"))
     labels = {plex: {index: label for label, index in channels.items()} for plex, channels in document["channel_map"].items()}
     synonyms = {}
     for label, alternates in (document.get("synonyms") or {}).items():
