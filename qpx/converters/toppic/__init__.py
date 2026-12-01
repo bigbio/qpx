@@ -1,4 +1,4 @@
-"""TopPIC/TopMG (top-down) converter."""
+"""TopPIC (top-down) converter."""
 
 from qpx.converters.toppic.converter import ToppicConverter
 from qpx.converters.toppic.reader import ProteoformAnnotation, ToppicPrsm, iter_prsms, parse_prsm

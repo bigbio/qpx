@@ -1,4 +1,4 @@
-"""TopPIC/TopMG converter — top-down PrSM and proteoform XML to QPX.
+"""TopPIC converter — top-down PrSM and proteoform XML to QPX.
 
 Writes two views:
 
@@ -149,7 +149,7 @@ def _best(current: float | None, candidate: float | None) -> float | None:
 
 
 class ToppicConverter(BaseConverter, BaseOrchestrator):
-    """Convert TopPIC/TopMG PrSM (and optionally proteoform) XML to QPX views."""
+    """Convert TopPIC PrSM (and optionally proteoform) XML to QPX views."""
 
     def convert(
         self,

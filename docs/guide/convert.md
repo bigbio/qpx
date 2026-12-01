@@ -114,7 +114,7 @@ The `convert` command group provides converters for multiple proteomics software
 - [fragpipe](#fragpipe) - Convert FragPipe output to QPX format
 - [proteome-discoverer](#proteome-discoverer) - Convert Proteome Discoverer text exports to QPX format
 - [mzidentml](#mzidentml) - Convert mzIdentML file to PSM format
-- [toppic](#toppic) - Convert TopPIC/TopMG top-down PrSM and proteoform XML to QPX
+- [toppic](#toppic) - Convert TopPIC top-down PrSM and proteoform XML to QPX
 - [cdap](#cdap) - Convert CPTAC CDAP `.psm` files to QPX format
 - [mz](#mz) - Convert an mzML spectra directory to a QPX `<prefix>.mz.parquet` (full spectra)
 - [sdrf](#sdrf) - Convert SDRF to sample and run parquet files
@@ -750,8 +750,8 @@ See [PrSM](../spec/prsm.md) and [Top-Down Proteoforms](../spec/td-proteoform.md)
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|
-| `--prsm-path` | TopPIC/TopMG PrSM XML (required) | --- |
-| `--proteoform-path` | TopPIC/TopMG proteoform XML; the cutoff result | Aggregate from the PrSMs |
+| `--prsm-path` | TopPIC PrSM XML (required) | --- |
+| `--proteoform-path` | TopPIC proteoform XML; the cutoff result | Aggregate from the PrSMs |
 | `--output-folder` | Output directory | Current directory |
 | `--output-prefix` | Prefix of the QPX files | `toppic` |
 | `--run-file-name` | Run name for every row | Base name of the PrSM's `file_name` |

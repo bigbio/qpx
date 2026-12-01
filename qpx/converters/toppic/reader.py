@@ -1,4 +1,4 @@
-"""Parse TopPIC and TopMG result XML into the values the QPX views need.
+"""Parse TopPIC result XML into the values the QPX views need (TopMG is untested).
 
 TopPIC writes two XML files with the same ``prsm_list``/``prsm`` layout: the
 PrSM file (one ``prsm`` element per spectrum) and the proteoform file (one per

@@ -1,4 +1,4 @@
-"""Convert CLI TopPIC/TopMG implementation."""
+"""Convert CLI TopPIC implementation."""
 
 from __future__ import annotations
 
@@ -16,13 +16,13 @@ from .postprocess import _finish_conversion
 @click.command("toppic")
 @click.option(
     "--prsm-path",
-    help="Input TopPIC/TopMG PrSM XML (e.g. *_prsm.xml or *_prsm_cutoff.xml)",
+    help="Input TopPIC PrSM XML (e.g. *_prsm.xml or *_prsm_cutoff.xml)",
     required=True,
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
 @click.option(
     "--proteoform-path",
-    help="Input TopPIC/TopMG proteoform XML (e.g. *_proteoform.xml); the proteoform view is aggregated from the PrSMs when omitted",
+    help="Input TopPIC proteoform XML (e.g. *_proteoform.xml); the proteoform view is aggregated from the PrSMs when omitted",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
 @_output_folder_option
@@ -55,7 +55,7 @@ from .postprocess import _finish_conversion
 @_verbose_option
 @_dataset_metadata_options
 def convert_toppic_cmd(**kwargs):
-    """Convert TopPIC/TopMG results to a QPX dataset.
+    """Convert TopPIC results to a QPX dataset.
 
     Writes the top-down views: ``prsm`` (one row per proteoform-spectrum match)
     and ``td_proteoform`` (one row per proteoform), with the dataset, provenance
