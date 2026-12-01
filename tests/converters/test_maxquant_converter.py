@@ -73,9 +73,10 @@ _EVIDENCE_HEADER = (
 )
 
 
-# Without a memory cap the dedup joins the kept rows back by rowid; with one it windows every evidence column.
-@pytest.mark.parametrize("duckdb_memory", [None, "1GB"])
-def test_feature_dedup_collapses_identity_equal_rows(tmp_path, duckdb_memory):
+# Without a memory cap the dedup joins the kept rows back by rowid; with one, or with an evidence column named
+# rowid, which hides DuckDB's, it windows every evidence column.
+@pytest.mark.parametrize(("duckdb_memory", "rowid_column"), [(None, False), ("1GB", False), (None, True)])
+def test_feature_dedup_collapses_identity_equal_rows(tmp_path, duckdb_memory, rowid_column):
     """Bug #248 (H): rows sharing the feature identity composite must collapse.
 
     The two ``run1`` rows share (peptidoform, charge, run, rt_start, rt_stop, scan)
@@ -87,14 +88,17 @@ def test_feature_dedup_collapses_identity_equal_rows(tmp_path, duckdb_memory):
     from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 
     evidence = tmp_path / "evidence.txt"
-    evidence.write_text(
-        _EVIDENCE_HEADER
+    lines = [
+        _EVIDENCE_HEADER.rstrip("\n"),
         # Identified row and its MBR twin: same scan/rt-window, differ in calibrated RT.
-        + "PEPTIDEK\t_PEPTIDEK_\t2\trun1\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1\t1000\t898.5\t1\n"
-        + "PEPTIDEK\t_PEPTIDEK_\t2\trun1\tMULTI-MATCH\t100\t450.25\t30.4\t29.5\t30.5\t0.90\tP1\tP1\t1000\t898.5\t2\n"
+        "PEPTIDEK\t_PEPTIDEK_\t2\trun1\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1\t1000\t898.5\t1",
+        "PEPTIDEK\t_PEPTIDEK_\t2\trun1\tMULTI-MATCH\t100\t450.25\t30.4\t29.5\t30.5\t0.90\tP1\tP1\t1000\t898.5\t2",
         # A genuinely distinct feature (different charge/scan) must survive.
-        + "PEPTIDEK\t_PEPTIDEK_\t3\trun1\tMULTI-MSMS\t200\t300.50\t40.0\t39.5\t40.5\t0.02\tP1\tP1\t2000\t898.5\t3\n"
-    )
+        "PEPTIDEK\t_PEPTIDEK_\t3\trun1\tMULTI-MSMS\t200\t300.50\t40.0\t39.5\t40.5\t0.02\tP1\tP1\t2000\t898.5\t3",
+    ]
+    if rowid_column:
+        lines = [lines[0] + "\trowid"] + [line + "\t7" for line in lines[1:]]
+    evidence.write_text("\n".join(lines) + "\n")
     output = tmp_path / "feature.parquet"
 
     with MaxQuantFeatureAdapter(duckdb_memory=duckdb_memory) as adapter:

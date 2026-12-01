@@ -50,7 +50,7 @@ from qpx.converters.maxquant.protein_fields import group_ids
 from qpx.converters.maxquant.silac import identified_states, multiplet_labels, ratio_letters
 from qpx.converters.ptm import from_proforma
 from qpx.converters.utils import mq_flag_to_bool
-from qpx.core.engine import release_freed_memory
+from qpx.core.engine import _command_resources, release_freed_memory
 from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build, validate_identifier
@@ -75,7 +75,8 @@ _EVIDENCE_DEDUP_SQL = """
 # Without a memory cap, the window ranks the identity and preference columns only and the kept rows are joined
 # back by rowid, so DuckDB does not hold every evidence column twice for the window and the sort. The join's
 # hash table and the sort do not fit the small share --max-memory can give each table, where the window over
-# every column above spills.
+# every column above spills. A connection the caller passes may have a cap, and one the adapter opens takes the
+# command's (see duckdb_defaults); an evidence column named rowid hides DuckDB's.
 _EVIDENCE_KEY_DEDUP_SQL = """
             WITH kept AS (
                 SELECT rowid AS __kept_row$evidence_ids
@@ -132,7 +133,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             duckdb_threads=duckdb_threads,
             conn=conn,
         )
-        self._memory_capped = duckdb_memory is not None
+        self._key_dedup = conn is None and not (duckdb_memory or _command_resources.get("memory_limit"))
         self._warned_tmt_channels: set[str] = set()
         # Canonical labels the SDRF assigns a sample, per run file stem.
         self._run_labels: dict[str, set[str]] = {}
@@ -371,7 +372,11 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             else ""
         )
         return sql_build(
-            _EVIDENCE_DEDUP_SQL if self._memory_capped else _EVIDENCE_KEY_DEDUP_SQL,
+            (
+                _EVIDENCE_KEY_DEDUP_SQL
+                if self._key_dedup and "rowid" not in {column.lower() for column in actual_cols}
+                else _EVIDENCE_DEDUP_SQL
+            ),
             evidence_ids=evidence_ids,
             kept_ids=f", kept.{_EVIDENCE_IDS}" if evidence_ids else "",
             partition_by=partition_by,
