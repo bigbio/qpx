@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 
 import pyarrow.parquet as pq
 import pytest
@@ -494,6 +495,17 @@ def test_unclustered_prsm_matches_reference_by_composition(tmp_path):
     assert row["prsm_id"] == 1
     assert row["proteo_cluster_id"] is None
     assert row["proteoform_id"] == td["proteoform_id"]
+
+
+@pytest.mark.parametrize("dropped", [("sample_feature_id", "sample_feature_inte"), ("sample_feature_inte",)])
+def test_identification_only_xml_has_no_intensity(tmp_path, dropped):
+    """Without a feature intensity a proteoform is unquantified: null, not a measured zero."""
+    report = PRSM_XML
+    for tag in dropped:
+        report = re.sub(rf"<{tag}>[^<]*</{tag}>", "", report)
+    ToppicConverter().convert(_write(tmp_path, "prsm.xml", report), tmp_path, "run")
+    assert set(pq.read_table(tmp_path / "run.td_proteoform.parquet").column("intensity").to_pylist()) == {None}
+    assert set(pq.read_table(tmp_path / "run.prsm.parquet").column("intensity").to_pylist()) == {None}
 
 
 def test_clusters_with_the_same_composition_merge_quantification(tmp_path):
