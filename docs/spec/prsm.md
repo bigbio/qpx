@@ -17,7 +17,7 @@ The YAML schema definition lives at `qpx/core/data/schemas/prsm.yaml` in the sou
 
 A proteoform's identity is its **composition**: the protein, the first and last residue, and the modifications. The localisation a spectrum supports — a residue or a range of residues — is evidence, not identity, so it is *not* part of `proteoform_id`. The N-terminal form and the channel label are annotations too, not identity: a proteoform that starts at residue 2 has lost its initiator Met whether or not the producer labels it `NME`.
 
-- `modification_signature` is the identity-bearing composition: the sorted, `;`-joined mass-bearing tags (e.g. `UNIMOD:36;UNIMOD:36;+15.9949`), with `N:`/`C:` prefixes for terminal modifications. It keeps apart modifications that share a name or have no accession (an open search reports both `+15.9949` and `+42.0106` as `No PTM`).
+- `modification_signature` is the identity-bearing composition: the sorted, `;`-joined mass-bearing tags (e.g. `UNIMOD:36;UNIMOD:36;+15.9949`), with `N:`/`C:` prefixes for terminal modifications. It keeps apart modifications that share a name or have no accession (an open search reports both `+15.9949` and `+42.0106` as `No PTM`). A residue substitution without a position, which cannot be applied to `sequence`, enters it as its change (`A->V`) and `peptidoform` as its mass at an unknown position.
 - `modifications` is the human-readable composition: one entry per modification occurrence, with an empty `positions` list.
 - `mass_shifts` holds the localisation: each shift covers a 1-based range of the proteoform and lists the alterations that explain it. A producer that localises only to a residue writes `left_bp_pos = right_bp_pos`.
 - A modification the spectrum localises only to a range keeps the range in `mass_shifts` and is written as an **unknown-position** ProForma tag (`[UNIMOD:36]?SEQ`), not on the range's first residue: placing two range-localised methylations on one lysine would state a molecule that cannot exist. A producer that cannot localise at all leaves it in `modifications` and names it in `cv_params` (`unlocated_modification`).
@@ -59,7 +59,7 @@ A PrSM-level q-value does not control error over proteoforms: many true spectra 
 | `sequence` | Unmodified proteoform sequence | string | yes |
 | `peptidoform` | ProForma 2.x of the proteoform | string | yes |
 | `modifications` | Modification composition (empty `positions`) | list\<modification\> | no |
-| `modification_signature` | Identity-bearing composition: sorted mass-bearing tags, `N:`/`C:` for termini | string | yes |
+| `modification_signature` | Identity-bearing composition: sorted mass-bearing tags, `N:`/`C:` for termini, `A->V` for an unplaced substitution | string | yes |
 | `charge` | Precursor charge; null when the producer reports none | int16, null | no |
 | `observed_mz` / `calculated_mz` | Measured and theoretical precursor m/z | float64, null | no |
 | `precursor_mass` | Deconvoluted precursor mass (Da), or `(observed_mz - proton) * charge` | float64 | yes |

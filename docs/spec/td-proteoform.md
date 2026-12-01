@@ -15,7 +15,7 @@ The YAML schema definition lives at `qpx/core/data/schemas/td_proteoform.yaml` i
 
 ## Identity: composition, not localisation
 
-`proteoform_id` is derived from the **composition**: `protein_accession`, `sequence`, `protein_start`, `protein_end` and `modification_signature` (the sorted mass-bearing tags, with `N:`/`C:` for terminal modifications). The localisation of a modification — the residue or range of residues the spectra support — is evidence and is in `mass_shifts`, so the spectra of one proteoform share its id however each localises a shift. The N-terminal form and `label` are annotations, not identity: a proteoform that starts at residue 2 has lost its initiator Met whether or not the producer labels it `NME`.
+`proteoform_id` is derived from the **composition**: `protein_accession`, `sequence`, `protein_start`, `protein_end` and `modification_signature` (the sorted mass-bearing tags, with `N:`/`C:` for terminal modifications and a residue substitution without a position as `A->V`). The localisation of a modification — the residue or range of residues the spectra support — is evidence and is in `mass_shifts`, so the spectra of one proteoform share its id however each localises a shift. The N-terminal form and `label` are annotations, not identity: a proteoform that starts at residue 2 has lost its initiator Met whether or not the producer labels it `NME`.
 
 A producer that groups spectra into proteoforms itself gives every spectrum of a group the composition of the group's representative. TopPIC refines an unknown mass shift per spectrum, so the spectra of one of its proteoform clusters differ in the shift's last digits; each `prsm` keeps its own shift, and `proteoform_id` names the cluster's proteoform (see [TopPIC](../guide/convert.md#toppic-description)).
 
@@ -32,7 +32,7 @@ A producer that groups spectra into proteoforms itself gives every spectrum of a
 | `sequence` | Unmodified proteoform sequence | string | yes |
 | `peptidoform` | ProForma 2.x of the representative localisation | string | yes |
 | `modifications` | Modification composition (empty `positions`) | list\<modification\> | no |
-| `modification_signature` | Identity-bearing composition: sorted mass-bearing tags, `N:`/`C:` for termini | string | yes |
+| `modification_signature` | Identity-bearing composition: sorted mass-bearing tags, `N:`/`C:` for termini, `A->V` for an unplaced substitution | string | yes |
 | `protein_accession` | Bare accession of the protein | string | yes |
 | `protein_start` / `protein_end` | 1-based, inclusive termini | int32 | yes |
 | `prev_amino_acid` / `next_amino_acid` | Flanking residues; null at a terminus | string, null | no |

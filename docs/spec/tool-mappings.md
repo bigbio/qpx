@@ -126,7 +126,7 @@ The top-down views ([PrSM](prsm.md), [Top-Down Proteoform](td-proteoform.md)) re
 | `scan` | `spectrum_scan` | `SpectrumIdentificationResult@spectrumID` | One-element list; a TopPIC combined spectrum (`42 43`) keeps its first scan |
 | `spectrum_id` / `spectrum_number` | `spectrum_id` / `spectrum_number` | — | Producer-specific |
 | `sequence` | `proteo_db_seq`, else `proteo_match_seq` between the first and last dot | `Peptide/PeptideSequence`, with each located `SubstitutionModification` applied | Annotations removed; the residues inside `(...)` stay |
-| `peptidoform` | `mass_shift_list` | `Peptide/Modification` | ProForma 2.x; a range or unlocated modification is an unknown-position `[tag]?` prefix |
+| `peptidoform` | `mass_shift_list` | `Peptide/Modification` | ProForma 2.x; a range or unlocated modification, or the mass of an unlocated substitution, is an unknown-position `[tag]?` prefix |
 | `modifications` | `mass_shift_list[].alteration_list[].mod_residue.ptm`, and `trunc_n_term_mod` | `Modification/cvParam` | Composition only, empty `positions` |
 | `modification_signature` | the same alterations | the same modifications, and an unlocated `SubstitutionModification` as `A->V` | Sorted mass-bearing tags; the identity-bearing composition |
 | `mass_shifts` | `mass_shift_list[].mass_shift` | `Modification@location` | 1-based; TopPIC `[left_bp_pos + 1, right_bp_pos]`, mzIdentML a single residue |

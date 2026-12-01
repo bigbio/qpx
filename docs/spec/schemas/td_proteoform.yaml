@@ -27,7 +27,7 @@ fields:
   modification_signature:
     type: string
     required: true
-    doc: "Canonical composition of the modifications, the part of the proteoform's identity that is not the protein, termini or sequence: the sorted, ';'-joined mass-bearing tags (e.g. UNIMOD:36;UNIMOD:36;+15.9949), with N:/C: prefixes for terminal modifications; empty when the proteoform has none. It distinguishes modifications that share a name or have no accession."
+    doc: "Canonical composition of the modifications, the part of the proteoform's identity that is not the protein, termini or sequence: the sorted, ';'-joined mass-bearing tags (e.g. UNIMOD:36;UNIMOD:36;+15.9949), with N:/C: prefixes for terminal modifications and a residue substitution without a position as its change (A->V); empty when the proteoform has none. It distinguishes modifications that share a name or have no accession."
 
   # Protein
   protein_accession:

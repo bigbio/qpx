@@ -47,7 +47,7 @@ from qpx.converters.mzidentml.psm_records import _parse_native_id
 from qpx.converters.mzidentml.scores import _extract_scores
 from qpx.converters.mzml_spectra import MzmlPeaks
 from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
-from qpx.converters.ptm import PROTON_MASS, build_proforma, canonical_mod_tag, unimod_mass
+from qpx.converters.ptm import AA_MASS, PROTON_MASS, build_proforma, canonical_mod_tag, unimod_mass
 from qpx.converters.utils import canonical_accession
 from qpx.core.data import TdProteoformSchema
 from qpx.core.data.identity import derive_composite_id, derive_id
@@ -83,6 +83,7 @@ class _Substitution:
     location: int | None
     original: str
     replacement: str
+    mass_delta: float | None
 
 
 @dataclass
@@ -180,6 +181,7 @@ def _parse_substitutions(peptide, ns: str) -> list[_Substitution]:
             location=int(element.get("location")) if element.get("location") is not None else None,
             original=element.get("originalResidue", ""),
             replacement=element.get("replacementResidue", ""),
+            mass_delta=float(element.get("monoisotopicMassDelta")) if element.get("monoisotopicMassDelta") is not None else None,
         )
         for element in peptide.findall(f"{{{ns}}}SubstitutionModification")
     ]
@@ -266,24 +268,31 @@ def _single_residue_shift(modification: _Modification, sequence: str) -> dict:
     }
 
 
-def _substitution_notes(substitutions: list[_Substitution]) -> tuple[list[str], list[dict]]:
-    """The signature entries and cv_params of a proteoform's substitutions.
+def _substitution_notes(substitutions: list[_Substitution]) -> tuple[list[str], list[dict], list[str]]:
+    """The signature entries, cv_params and unknown-position ProForma tags of a proteoform's substitutions.
 
     A located substitution is already in the sequence, so it is only named. One
     without a location is not in the sequence: it enters the composition by its
-    residue change.
+    residue change, and the ProForma by its mass at an unknown position.
     """
     signature: list[str] = []
     cv_params: list[dict] = []
+    unlocated_tags: list[str] = []
     for substitution in substitutions:
         change = f"{substitution.original}->{substitution.replacement}"
         if substitution.location is None:
             signature.append(change)
             cv_params.append({"cv_name": "mzid_unlocated_substitution", "cv_value": change})
+            delta = substitution.mass_delta
+            if delta is None and substitution.original in AA_MASS and substitution.replacement in AA_MASS:
+                delta = AA_MASS[substitution.replacement] - AA_MASS[substitution.original]
+            # A change to or from a residue of no known mass (X, B, Z) states no mass.
+            if delta is not None:
+                unlocated_tags.append(f"{delta:+.4f}")
         else:
             located = f"{substitution.original}{substitution.location}{substitution.replacement}"
             cv_params.append({"cv_name": "mzid_substitution", "cv_value": located})
-    return signature, cv_params
+    return signature, cv_params, unlocated_tags
 
 
 def _annotation(
@@ -312,8 +321,7 @@ def _annotation(
     composition: list[dict] = []
     mass_shifts: list[dict] = []
     proforma_tags: list[tuple[int, str]] = []
-    unlocated_tags: list[str] = []
-    signature, cv_params = _substitution_notes(substitutions)
+    signature, cv_params, unlocated_tags = _substitution_notes(substitutions)
     for modification in modifications:
         if form_is_acetylation and modification.tag == _ACETYL_TAG and modification.location == 0:
             continue  # the N-terminal form writes it, once, as the ProForma prefix

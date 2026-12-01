@@ -246,8 +246,8 @@ def _parse_mass_shifts(
         for alteration in shift.findall("alteration_list/alteration"):
             modification = _alteration_modification(alteration)
             mass = _float(alteration, "mass")
-            left = _int(alteration, "left_bp_pos") or 0
-            right = _int(alteration, "right_bp_pos") or 0
+            left = _int(alteration, "left_bp_pos")
+            right = _int(alteration, "right_bp_pos")
             raw_type = _text(alteration, "alter_type/name") or ""
             alteration_type = raw_type.strip().lower().replace(" ", "_")
             tag = _modification_tag(modification, mass)
@@ -260,7 +260,7 @@ def _parse_mass_shifts(
                     "left_bp_pos": left + 1,
                     "right_bp_pos": right,
                     "alteration_type": alteration_type,
-                    "mass": mass if mass is not None else 0.0,
+                    "mass": mass,
                     "original_amino_acid": _text(alteration, "mod/ori_residue/amino_acid/name"),
                     "modified_amino_acid": _text(alteration, "mod/mod_residue/amino_acid/name"),
                     "modification_name": modification["name"],
@@ -284,9 +284,9 @@ def _parse_mass_shifts(
         if alterations:
             mass_shifts.append(
                 {
-                    "left_bp_pos": (_int(shift, "left_bp_pos") or 0) + 1,
-                    "right_bp_pos": _int(shift, "right_bp_pos") or 0,
-                    "shift": _float(shift, "shift") or 0.0,
+                    "left_bp_pos": _int(shift, "left_bp_pos") + 1,
+                    "right_bp_pos": _int(shift, "right_bp_pos"),
+                    "shift": _float(shift, "shift"),
                     "alterations": alterations,
                 }
             )

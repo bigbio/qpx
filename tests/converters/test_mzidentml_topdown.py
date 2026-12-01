@@ -402,29 +402,52 @@ def test_a_target_and_a_decoy_protein_make_a_target_proteoform(tmp_path, refs):
     ]
 
 
+def _substituted_mzid(substitution):
+    """MZID with *substitution* on PEP1 and the m/z of the substituted proteoform, A->V adding 28.0313 Da at charge 5."""
+    return (
+        MZID.replace("</Modification>", "</Modification>" + substitution, 1)
+        .replace('experimentalMassToCharge="152.1005"', 'experimentalMassToCharge="157.7068"')
+        .replace('calculatedMassToCharge="152.1003"', 'calculatedMassToCharge="157.7066"')
+    )
+
+
 def test_a_located_substitution_is_applied_to_the_sequence(tmp_path):
     """mzIdentML gives the unsubstituted sequence; the PrSM has the residue the proteoform has."""
     substitution = (
         '<SubstitutionModification originalResidue="A" replacementResidue="V" location="5" monoisotopicMassDelta="28.0313"/>'
     )
-    out = _convert(tmp_path, MZID.replace("</Modification>", "</Modification>" + substitution, 1))
+    out = _convert(tmp_path, _substituted_mzid(substitution))
     row = pq.read_table(out / "run.prsm.parquet").to_pylist()[0]
     assert row["sequence"] == "PKRKVE"
     assert row["peptidoform"] == "PKRK[UNIMOD:36]VE"
     assert {"cv_name": "mzid_substitution", "cv_value": "A5V"} in row["cv_params"]
     assert pq.read_table(out / "run.td_proteoform.parquet").column("sequence").to_pylist() == ["PKRKVE"]
+    assert _validation_issues(out, semantic=True, check_identity=True) == set()
 
 
 def test_an_unlocated_substitution_is_part_of_the_composition(tmp_path):
     """A substitution without a location cannot be applied, but it still tells the proteoform apart."""
     plain = pq.read_table(_convert(tmp_path / "plain", MZID) / "run.prsm.parquet").to_pylist()[0]
     substitution = '<SubstitutionModification originalResidue="A" replacementResidue="V"/>'
-    out = _convert(tmp_path / "substituted", MZID.replace("</Modification>", "</Modification>" + substitution, 1))
+    out = _convert(tmp_path / "substituted", _substituted_mzid(substitution))
     row = pq.read_table(out / "run.prsm.parquet").to_pylist()[0]
     assert row["sequence"] == "PKRKAE"
+    # Its mass is an unknown-position shift, so the peptidoform states the mass the spectrum was matched to.
+    assert row["peptidoform"] == "[+28.0313]?PKRK[UNIMOD:36]AE"
     assert row["modification_signature"] == "A->V;UNIMOD:36"
     assert {"cv_name": "mzid_unlocated_substitution", "cv_value": "A->V"} in row["cv_params"]
     assert row["proteoform_id"] != plain["proteoform_id"]
+    assert _validation_issues(out, semantic=True, check_identity=True) == set()
+
+
+def test_an_unlocated_substitution_to_an_unknown_residue_states_no_mass(tmp_path):
+    """A change to X has no mass to put in the peptidoform; it is still part of the composition."""
+    substitution = '<SubstitutionModification originalResidue="A" replacementResidue="X"/>'
+    row = pq.read_table(
+        _convert(tmp_path, MZID.replace("</Modification>", "</Modification>" + substitution, 1)) / "run.prsm.parquet"
+    ).to_pylist()[0]
+    assert row["peptidoform"] == "PKRK[UNIMOD:36]AE"
+    assert row["modification_signature"] == "A->X;UNIMOD:36"
 
 
 @pytest.mark.parametrize("given", ['start="2"', 'end="7"'])
