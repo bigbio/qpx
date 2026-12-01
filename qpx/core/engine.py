@@ -485,6 +485,8 @@ def release_freed_memory() -> None:
     """Return the memory DuckDB has freed, but still caches for reuse, to the operating system.
 
     DuckDB's allocator flushes its caches, those of every connection in the process, when a
-    database closes; an empty one is opened and closed to do so.
+    database closes; an empty one, which starts no thread, is opened and closed to do so. Like
+    any database that closes, it also stops the allocator's background threads, which a
+    connection may have started with allocator_background_threads.
     """
-    duckdb.connect(config={"threads": 1}).close()
+    _threadless_database().close()
