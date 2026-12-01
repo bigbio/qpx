@@ -631,9 +631,10 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
         if record is None:
             return None
         if peaks is not None and record["scan"]:
-            record["mz_array"], record["intensity_array"] = peaks.arrays(
-                record["run_file_name"], record["scan"][0], parsed["scan_scheme"]
-            )
+            scheme = parsed["scan_scheme"]
+            # A multi-part native ID is looked up by all its components, never by one of them.
+            scan = tuple(record["scan"]) if scheme == "nativeId" else record["scan"][0]
+            record["mz_array"], record["intensity_array"] = peaks.arrays(record["run_file_name"], scan, scheme)
         return record
 
     @staticmethod

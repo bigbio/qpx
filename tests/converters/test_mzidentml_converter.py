@@ -58,6 +58,20 @@ class TestParseNativeId:
         # No ``[0]`` sentinel: distinct unparseable spectra must not alias.
         assert _parse_native_id("something_else") == ([], None)
 
+    @pytest.mark.parametrize(
+        ("native_id", "scan"),
+        [
+            ("frame=120 scan=475", [120, 475]),
+            ("function=10 process=1 scan=345", [10, 1, 345]),
+            ("sample=1 period=1 cycle=2740 experiment=10", [1, 1, 2740, 10]),
+            ("controllerType=5 controllerNumber=1 scan=7", [5, 1, 7]),
+        ],
+    )
+    def test_multi_part_native_id_keeps_every_component(self, native_id, scan):
+        # frame=120 scan=475 and frame=121 scan=475 are two spectra; scan=475 alone names neither.
+        assert _parse_native_id(native_id) == (scan, "nativeId")
+
+
 
 class TestGroupSiis:
     def _make_sii(self, sii_id, cv_params=None):

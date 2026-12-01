@@ -70,12 +70,16 @@ class MzmlPeaks:
         self._resolved[run_file_name] = path
         return path
 
-    def arrays(self, run_file_name: str, scan: int, scheme: str | None = None) -> tuple[list[float] | None, list[float] | None]:
+    def arrays(
+        self, run_file_name: str, scan: int | tuple[int, ...], scheme: str | None = None
+    ) -> tuple[list[float] | None, list[float] | None]:
         """``(mz_array, intensity_array)`` of one spectrum, or ``(None, None)`` when it is not found.
 
         *scheme* is the native-ID scheme of the identification: ``index`` values are
         a 0-based position in the file, not an acquisition scan number, so they are
         looked up by position (``scan_format=index``), as the bottom-up converter does.
+        A tuple *scan* holds every component of a multi-part native ID (``scan_format=nativeId``)
+        and matches only the spectrum with that complete native ID.
         """
         path = self._path(run_file_name)
         if path is None:

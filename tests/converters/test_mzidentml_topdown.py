@@ -274,6 +274,30 @@ def test_include_spectra_attaches_peaks(tmp_path):
     assert metadata[b"spectrum_content"] == b"all_peaks"
 
 
+def test_include_spectra_matches_the_complete_native_id(tmp_path):
+    """Two spectra share scan=475 in different frames; each PrSM gets the peaks of its own frame."""
+    import pyopenms as oms
+
+    mzml = tmp_path / "mzml"
+    mzml.mkdir()
+    experiment = oms.MSExperiment()
+    for frame, mz in ((120, 100.5), (121, 300.75)):
+        spectrum = oms.MSSpectrum()
+        spectrum.setNativeID(f"frame={frame} scan=475")
+        spectrum.setMSLevel(2)
+        spectrum.set_peaks(([mz], [10.0]))
+        experiment.addSpectrum(spectrum)
+    oms.MzMLFile().store(str(mzml / "run01.mzML"), experiment)
+    text = MZID.replace('spectrumID="scan=42"', 'spectrumID="frame=120 scan=475"').replace(
+        'spectrumID="scan=43"', 'spectrumID="frame=121 scan=475"'
+    )
+    out = _convert(tmp_path, text, include_spectra=True, mzml_dir=mzml)
+
+    rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
+    assert {tuple(row["scan"]): row["mz_array"] for row in rows} == {(120, 475): [100.5], (121, 475): [300.75]}
+    assert pq.ParquetFile(out / "run.prsm.parquet").metadata.metadata[b"scan_format"] == b"nativeId"
+
+
 def test_two_sii_of_one_spectrum_get_distinct_prsm_ids(tmp_path):
     """Two charge hypotheses of one peptide in one spectrum are two PrSMs, not a duplicate key."""
     second = (
