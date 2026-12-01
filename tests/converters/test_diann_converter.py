@@ -1275,6 +1275,9 @@ class TestDiannReportLoading:
         from qpx.core.memory import MemoryLimit, MemoryLimitExceeded
 
         monkeypatch.setattr(memory, "resident_bytes", lambda: 0)
+        # fit_to_limit sets the process-wide resources; outside a duckdb_defaults block nothing restores them.
+        monkeypatch.setitem(_command_resources, "memory_limit", None)
+        monkeypatch.setitem(_command_resources, "threads", None)
         report = tmp_path / "report.parquet"
         runs = [f"run{i % 10}" for i in range(10_000)]
         pq.write_table(pa.table({"Run": runs, "Precursor.Id": [f"P{i}" for i in range(10_000)]}), report, row_group_size=3_000)
