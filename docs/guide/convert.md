@@ -137,6 +137,7 @@ On Linux, a command run with `--max-memory` also keeps glibc to two malloc arena
 | `fragpipe` | `--max-memory` | DuckDB, batches in pandas and the protein table. PXD041421 peaked at 1.3 GiB by default; it needs about 1250MB, at which it peaked at 1.0 GiB | Set `--max-memory`, then use a machine with more RAM |
 | `maxquant` | `--max-memory`, `--max-cpus` | Batches of 100,000 rows and the deduplicated tables; `proteinGroups.txt`, the SDRF views and `msms.txt` are converted beside the features, each on its own DuckDB connection, unless `--max-cpus` is given or `--max-memory` has no room for a connection per table. PXD001819 peaked at 1.3 GiB by default; it needs about 1050MB, at which it peaked at 0.8 GiB. PXD014145 (TMT, with PSMs) needs about 1050MB, or 1550MB with `--include-spectra` | Set `--max-memory`, then use a machine with more RAM |
 | `mzidentml` | `--max-memory` | The parsed document and the spectra index, which a limit does not lower. A 1.06 GB file of PXD058551 peaked at 4.4 GiB and needs about 5570MB | Use a machine with more RAM |
+| `toppic` | `--max-memory` | The representative PrSM of each proteoform cluster, read before the PrSMs are written, and one batch of rows. The estimate is 145 MB plus 5.5 times the size of the XML files; synthetic PrSM files of 38 and 137 MB peaked at 0.42 and 0.85 GiB | Set `--max-memory`, then use a machine with more RAM |
 | `openms-consensus` | `--streaming`, `--max-memory` | The in-memory reader peaks near 7× the file size, the streaming one at 1.8–2.6×. Streaming is the default above 1 GB, or under a `--max-memory` too low for the in-memory reader. A 769 MB file of PXD007683 peaked at 4.8 GiB with the in-memory reader, which needs about 5490MB; the streaming reader needs about 2090MB, at which it peaked at 1.8 GiB | Set `--max-memory`, or force `--streaming` |
 
 Writing the output as Hive partitions does not lower the conversion's peak: partition afterwards ([Hive partitioning](../spec/serialization.md#hive-partitioning)).
@@ -746,7 +747,9 @@ The converter supports multiple native ID formats for scan number extraction:
 
 Converts TopPIC top-down results to the QPX top-down views. `--prsm-path` reads `*_prsm.xml` (or `*_prsm_cutoff.xml`) into `{PREFIX}.prsm.parquet`, one row per proteoform-spectrum match. `--proteoform-path` reads `*_proteoform.xml` (or `*_proteoform_cutoff.xml`) into `{PREFIX}.td_proteoform.parquet`, one row per proteoform.
 
-The proteoform file is the producer's **cutoff** result: when it is given, the PrSMs of the proteoforms it does not report are left out, so every `prsm` row resolves to a `td_proteoform` row. Without it, the proteoform view is aggregated from the PrSMs.
+TopPIC groups its PrSMs into proteoform clusters (`proteo_cluster_id`), refining an unknown mass shift per spectrum, so the spectra of one cluster can differ in a shift's last digits. Every PrSM of a cluster gets the `proteoform_id` of the cluster's representative: its entry in the proteoform file, or without one the cluster's PrSM with the smallest E-value. The `td_proteoform` row takes the representative's composition; each `prsm` row keeps its own. A PrSM without a cluster id is its own proteoform.
+
+The proteoform file is the producer's **cutoff** result: when it is given, the PrSMs of the clusters it does not report are left out, so every `prsm` row resolves to a `td_proteoform` row, and the row's `intensity` is the file's `proteo_inte`. Without it, the proteoform view is aggregated from the PrSMs.
 
 See [PrSM](../spec/prsm.md) and [Top-Down Proteoforms](../spec/td-proteoform.md) for the views.
 
@@ -760,8 +763,10 @@ See [PrSM](../spec/prsm.md) and [Top-Down Proteoforms](../spec/td-proteoform.md)
 | `--output-prefix` | Prefix of the QPX files | `toppic` |
 | `--run-file-name` | Run name for every row | Base name of the PrSM's `file_name` |
 | `--max-qvalue` | Keep PrSMs at or below this PrSM-level q-value | All rows |
-| `--mzml-dir` | Directory of the run's mzML files; attaches `mz_array`/`intensity_array` per scan | No peaks |
+| `--mzml-dir` | Directory of the run's mzML files; attaches `mz_array`/`intensity_array` to the PrSMs of a single scan (a combined spectrum is not in the mzML) | No peaks |
 | `--project-accession` | PRIDE/ProteomeXchange accession | --- |
+| `--max-memory` | Memory limit of the whole command; see [Memory](#memory) | No limit |
+| `--max-cpus` | Maximum number of threads | All CPUs |
 
 ### Usage Examples {#toppic-examples}
 

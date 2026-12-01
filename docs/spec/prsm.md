@@ -55,7 +55,7 @@ A PrSM-level q-value does not control error over proteoforms: many true spectra 
 | `run_file_name` | Run containing the spectrum | string | yes |
 | `scan` | Scan number | list\<int32\> | yes |
 | `spectrum_id` | Producer's spectrum index | int32, null | no |
-| `spectrum_number` | Producer's spectrum ordinal, as reported (producer-specific; TopPIC writes 1) | int32, null | no |
+| `spectrum_number` | Number of spectra the producer combined into the matched spectrum (TopPIC; 1 for a single spectrum) | int32, null | no |
 | `sequence` | Unmodified proteoform sequence | string | yes |
 | `peptidoform` | ProForma 2.x of the proteoform | string | yes |
 | `modifications` | Modification composition (empty `positions`) | list\<modification\> | no |

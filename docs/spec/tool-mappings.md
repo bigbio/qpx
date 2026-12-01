@@ -123,11 +123,11 @@ The top-down views ([PrSM](prsm.md), [Top-Down Proteoform](td-proteoform.md)) re
 | --- | --- | --- | --- |
 | `prsm_id` | `prsm_id` | `SpectrumIdentificationItem@id` | TopPIC supplies it; mzIdentML derives it from the SII id, so charge hypotheses stay distinct |
 | `run_file_name` | `file_name` | `SpectraData@location` | Stem without `_ms2`; `--run-file-name` overrides |
-| `scan` | `spectrum_scan` | `SpectrumIdentificationResult@spectrumID` | One-element list |
+| `scan` | `spectrum_scan` | `SpectrumIdentificationResult@spectrumID` | One-element list; a TopPIC combined spectrum (`42 43`) keeps its first scan |
 | `spectrum_id` / `spectrum_number` | `spectrum_id` / `spectrum_number` | — | Producer-specific |
 | `sequence` | `proteo_db_seq`, else `proteo_match_seq` between the first and last dot | `Peptide/PeptideSequence`, with each located `SubstitutionModification` applied | Annotations removed; the residues inside `(...)` stay |
 | `peptidoform` | `mass_shift_list` | `Peptide/Modification` | ProForma 2.x; a range or unlocated modification is an unknown-position `[tag]?` prefix |
-| `modifications` | `mass_shift_list[].alteration_list[].mod_residue.ptm` | `Modification/cvParam` | Composition only, empty `positions` |
+| `modifications` | `mass_shift_list[].alteration_list[].mod_residue.ptm`, and `trunc_n_term_mod` | `Modification/cvParam` | Composition only, empty `positions` |
 | `modification_signature` | the same alterations | the same modifications, and an unlocated `SubstitutionModification` as `A->V` | Sorted mass-bearing tags; the identity-bearing composition |
 | `mass_shifts` | `mass_shift_list[].mass_shift` | `Modification@location` | 1-based; TopPIC `[left_bp_pos + 1, right_bp_pos]`, mzIdentML a single residue |
 | `n_terminal_form` | `prot_mod/name` | inferred from `PeptideEvidence@start/pre` + an N-terminal acetylation | `NONE` becomes null; open vocabulary |
@@ -146,11 +146,16 @@ The top-down views ([PrSM](prsm.md), [Top-Down Proteoform](td-proteoform.md)) re
 | `pass_threshold` | — | `SpectrumIdentificationItem@passThreshold` | --- |
 | `is_decoy` | accession marker | `PeptideEvidence@isDecoy` | mzIdentML: a decoy when every evidence is |
 | `rt` | `fraction_feature_time_apex` (else `frac_feature_apex_time`, `rt`) | `SpectrumIdentificationResult/cvParam` scan start time | Seconds; a time in minutes (`unitName` or `unitAccession` `UO:0000031`) is converted |
-| `mz_array` / `intensity_array` | `.msalign` peaks (not read) | the spectrum of the scan (an mzML `SpectraData@location`, else the run's mzML in `--mzml-dir`) | Attached only with `--mzml-dir` / `--include-spectra`; not for an index into an MGF |
+| `mz_array` / `intensity_array` | `.msalign` peaks (not read) | the spectrum of the scan (an mzML `SpectraData@location`, else the run's mzML in `--mzml-dir`) | Attached only with `--mzml-dir` / `--include-spectra`; not for a combined spectrum or an index into an MGF |
 | `sample_feature_id` / `intensity` | `sample_feature_id` / `sample_feature_inte` (else `frac_feature_*`) | — | mzIdentML has no quantification |
-| `proteo_cluster_id` / `prot_id` | `proteo_cluster_id` / `prot_id` | — | Producer-specific |
-| `psm_count` | — | — | Count of the PrSMs of the proteoform || `grouped_runs` | `file_name` | `SpectraData@location` | The runs the PrSMs come from |
+| `proteo_cluster_id` / `prot_id` | `proteo_cluster_id` / `prot_id` | — | Producer-specific; TopPIC's cluster groups PrSMs into a proteoform |
+| `psm_count` | — | — | Count of the PrSMs of the proteoform |
+| `td_proteoform.intensity` | the proteoform file's `proteo_inte`, else the sum over the distinct features of the PrSMs | — | mzIdentML has no quantification |
+| `grouped_runs` | `file_name` | `SpectraData@location` | The runs the PrSMs come from |
 | `additional_scores` | `frac_feature_score`, `match_peak_num`, `match_fragment_num`, `norm_match_fragment_num`, `match_exp_frag_num`, `match_theo_frag_num`, `norm_match_theo_frag_num`, `extreme_value/*`, `rescore` | every numeric `SpectrumIdentificationItem/cvParam`, plus `rank` | --- |
+
+!!! note "TopPIC writes -1 for a value it did not compute"
+    A -1 retention time, feature, q-value (`fdr`, `proteoform_fdr`, `protein_fdr`), cluster id or proteoform intensity is read as null. A PrSM with a null q-value does not pass `--max-qvalue`.
 
 !!! note "Charge is not in the TopPIC XML"
     TopPIC's PrSM XML carries masses, not charges; `charge`, `observed_mz` and `calculated_mz` stay null. Read the charge from the `.msalign` file if a workflow needs it.

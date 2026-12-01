@@ -9,7 +9,7 @@ import click
 
 from qpx.cli.resources import convert_resource_options
 
-from .options import _dataset_metadata_options, _output_folder_option, _verbose_option
+from .options import _dataset_metadata_options, _max_cpus_option, _max_memory_option, _output_folder_option, _verbose_option
 from .postprocess import _finish_conversion
 
 
@@ -43,7 +43,7 @@ from .postprocess import _finish_conversion
 )
 @click.option(
     "--mzml-dir",
-    help="Directory of the run's mzML files: each PrSM gets the peaks of its scan in mz_array and intensity_array",
+    help="Directory of the run's mzML files: attach peaks to PrSMs identified from a single scan",
     type=click.Path(exists=True, file_okay=False, path_type=Path),
     default=None,
 )
@@ -51,6 +51,8 @@ from .postprocess import _finish_conversion
     "--project-accession",
     help="PRIDE / ProteomeXchange accession (e.g. PXD054720)",
 )
+@_max_memory_option
+@_max_cpus_option
 @convert_resource_options
 @_verbose_option
 @_dataset_metadata_options

@@ -4,20 +4,21 @@ Writes two views:
 
 * ``prsm.parquet`` — one row per proteoform-spectrum match (the ``*_prsm.xml``
   file, one ``prsm`` element per spectrum).
-* ``td_proteoform.parquet`` — one row per proteoform (the ``*_proteoform.xml``
-  file, one ``prsm`` element per proteoform, the representative PrSM).
+* ``td_proteoform.parquet`` — one row per representative composition. Each
+  TopPIC cluster uses the PrSM in the ``*_proteoform.xml`` file when supplied,
+  or its lowest-e-value PrSM otherwise.
 
-Both name a proteoform by the same ``proteoform_id``, derived from the
-proteoform's composition (protein, termini, N-terminal form and modifications),
-so a PrSM links to its proteoform without joining on the sequence. Localisation
-ranges differ between the spectra of one proteoform and are evidence, not
-identity: they are in ``mass_shifts``.
+Every PrSM links to the id of its cluster's representative, derived from the
+protein accession, sequence, termini and modification signature. A PrSM
+without a cluster uses its own composition. Each PrSM keeps its annotation,
+including its own localisation ranges in ``mass_shifts``.
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 
 from qpx._version import __version__
@@ -27,23 +28,40 @@ from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
 from qpx.converters.toppic.reader import ProteoformAnnotation, ToppicPrsm, iter_prsms, parse_prsm
 from qpx.core.data import TdProteoformSchema
 from qpx.core.data.identity import derive_composite_id
+from qpx.core.engine import set_command_resources
+from qpx.core.memory import DUCKDB_FLOOR, active_limit, megabytes
+from qpx.core.threads import command_cpus
 from qpx.writers import PrsmWriter, RunWriter, TdProteoformWriter
 
 logger = logging.getLogger(__name__)
 
-# The proteoform's identity, as the td_proteoform schema declares it: composition
-# only, so the spectra of one proteoform share the id whatever range each localises.
-PROTEOFORM_COMPOSITE = TdProteoformSchema.identity_composite or (
-    "protein_accession",
-    "sequence",
-    "protein_start",
-    "protein_end",
-    "n_terminal_form",
-    "modifications",
-    "label",
-)
+PROTEOFORM_COMPOSITE = TdProteoformSchema.identity_composite
 
 _BATCH = 10_000
+
+# Peak RSS above the pandas-loaded baseline, with 256 MiB for DuckDB on two threads.
+# Repeating the TopPIC test PrSM with unique PrSM, spectrum, cluster and protein IDs
+# gave 288 and 712 MB at 38 and 137 MB of XML. Unmodified records gave 459 and
+# 728 MB at 66 and 135 MB. Two 38 MB XMLs (PrSM and reference) gave 292 MB.
+_XML_FIXED_BYTES_AT_FLOOR = 145_000_000
+_XML_BYTES_PER_BYTE = 5.5
+
+
+def _fit_to_limit(prsm_path: str | Path, proteoform_path: str | Path | None) -> None:
+    """Reserve memory for the XML conversion before creating output."""
+    limit = active_limit()
+    if limit is None:
+        return
+    with limit.deferred():
+        size = Path(prsm_path).stat().st_size
+        if proteoform_path is not None:
+            size += Path(proteoform_path).stat().st_size
+        peak_at_floor = max(DUCKDB_FLOOR, _XML_FIXED_BYTES_AT_FLOOR + int(_XML_BYTES_PER_BYTE * size))
+        limit.require(peak_at_floor)
+        share = DUCKDB_FLOOR + limit.held() - peak_at_floor
+        threads = limit.duckdb_threads(share, command_cpus())
+        set_command_resources(f"{share}B", threads)
+        logger.info("Under --max-memory %s, DuckDB gets %s on %d threads for TopPIC", limit.text, megabytes(share), threads)
 
 
 def _proteoform_row(annotation: ProteoformAnnotation) -> dict:
@@ -71,12 +89,12 @@ def _mass_error_ppm(prsm: ToppicPrsm) -> float | None:
     return 1e6 * (observed - theoretical) / theoretical
 
 
-def prsm_record(prsm: ToppicPrsm, *, label: str | None = None) -> dict:
+def prsm_record(prsm: ToppicPrsm, pid: int) -> dict:
     """A ``prsm`` view row for one PrSM."""
     annotation = prsm.proteoform
     return {
         "prsm_id": prsm.prsm_id,
-        "proteoform_id": proteoform_id(annotation),
+        "proteoform_id": pid,
         "run_file_name": prsm.run_file_name,
         "scan": [prsm.scan],
         "spectrum_id": prsm.spectrum_id,
@@ -110,7 +128,7 @@ def prsm_record(prsm: ToppicPrsm, *, label: str | None = None) -> dict:
         "rt": prsm.rt,
         "sample_feature_id": prsm.sample_feature_id,
         "intensity": prsm.intensity,
-        "label": label,
+        "label": None,
         "proteo_cluster_id": annotation.proteo_cluster_id,
         "prot_id": annotation.prot_id,
         "additional_scores": prsm.additional_scores,
@@ -118,27 +136,68 @@ def prsm_record(prsm: ToppicPrsm, *, label: str | None = None) -> dict:
     }
 
 
-@dataclass
-class _ProteoformSummary:
-    """What the PrSMs of one proteoform establish, for its ``td_proteoform`` row."""
+def _cluster_key(annotation: ProteoformAnnotation) -> tuple[str, int]:
+    cluster_id = annotation.proteo_cluster_id
+    return ("cluster", cluster_id) if cluster_id is not None else ("composition", proteoform_id(annotation))
 
-    annotation: ProteoformAnnotation
+
+@dataclass(slots=True)
+class _Cluster:
+    """The representative and the retained PrSMs of one TopPIC cluster."""
+
+    representative: ToppicPrsm
+    proteoform_id: int
     psm_count: int = 0
     runs: set[str] = field(default_factory=set)
-    features: set[int] = field(default_factory=set)
-    intensity: float = 0.0
-    qvalue: float | None = None
+    features: dict[int, float] = field(default_factory=dict)
     proteoform_qvalue: float | None = None
 
     def add(self, prsm: ToppicPrsm) -> None:
-        """Add one PrSM: its run, its distinct feature and its q-values."""
+        """Accumulate the retained PrSM and a measurement of its LC-MS feature."""
         self.psm_count += 1
         self.runs.add(prsm.run_file_name)
-        if prsm.sample_feature_id is not None and prsm.sample_feature_id not in self.features:
-            self.features.add(prsm.sample_feature_id)
-            self.intensity += prsm.intensity or 0.0
-        self.qvalue = _best(self.qvalue, prsm.qvalue)
+        if prsm.sample_feature_id is not None and prsm.intensity is not None:
+            self.features.setdefault(prsm.sample_feature_id, prsm.intensity)
         self.proteoform_qvalue = _best(self.proteoform_qvalue, prsm.proteoform_qvalue)
+
+
+@dataclass(slots=True)
+class _ProteoformSummary:
+    """One QPX composition, which may represent more than one TopPIC cluster."""
+
+    representative: ToppicPrsm
+    psm_count: int = 0
+    runs: set[str] = field(default_factory=set)
+    features: dict[int, float] = field(default_factory=dict)
+    reported_intensity: float | None = None
+    proteoform_qvalue: float | None = None
+
+    def add(self, cluster: _Cluster, from_reference: bool) -> None:
+        """Combine the retained evidence and quantification of another cluster of this composition."""
+        representative = cluster.representative
+        if _better_evalue(representative, self.representative):
+            self.representative = representative
+        self.psm_count += cluster.psm_count
+        self.runs.update(cluster.runs or [representative.run_file_name])
+
+        qvalue = representative.proteoform_qvalue if from_reference else None
+        if qvalue is None:
+            qvalue = cluster.proteoform_qvalue
+        self.proteoform_qvalue = _best(self.proteoform_qvalue, qvalue)
+
+        intensity = representative.proteoform.intensity if from_reference else None
+        if intensity is not None:
+            self.reported_intensity = (self.reported_intensity or 0.0) + intensity
+        else:
+            for feature, value in cluster.features.items():
+                self.features.setdefault(feature, value)
+
+    @property
+    def intensity(self) -> float | None:
+        """The reported totals and the distinct feature measurements used in their absence."""
+        if self.features:
+            return (self.reported_intensity or 0.0) + sum(self.features.values())
+        return self.reported_intensity
 
 
 def _best(current: float | None, candidate: float | None) -> float | None:
@@ -148,13 +207,43 @@ def _best(current: float | None, candidate: float | None) -> float | None:
     return candidate if current is None else min(current, candidate)
 
 
+def _better_evalue(candidate: ToppicPrsm, current: ToppicPrsm) -> bool:
+    return candidate.e_value is not None and (current.e_value is None or candidate.e_value < current.e_value)
+
+
+def _passes_qvalue(qvalue: float | None, cutoff: float | None) -> bool:
+    return cutoff is None or (qvalue is not None and qvalue <= cutoff)
+
+
+def _read_clusters(path: str | Path, run_file_name: str | None, max_qvalue: float | None) -> dict[tuple[str, int], _Cluster]:
+    """Choose representatives in file order, taking the best e-value when a cluster repeats."""
+    clusters = {}
+    for element in iter_prsms(path):
+        prsm = parse_prsm(element, run_file_name)
+        if not _passes_qvalue(prsm.proteoform_qvalue, max_qvalue):
+            continue
+        key = _cluster_key(prsm.proteoform)
+        current = clusters.get(key)
+        if current is None or _better_evalue(prsm, current.representative):
+            clusters[key] = _Cluster(prsm, proteoform_id(prsm.proteoform))
+    return clusters
+
+
+def _summarize(clusters: dict[tuple[str, int], _Cluster], from_reference: bool) -> dict[int, _ProteoformSummary]:
+    """Combine distinct TopPIC clusters that share a representative composition."""
+    summaries = {}
+    for cluster in clusters.values():
+        if not cluster.psm_count and not from_reference:
+            continue
+        pid = cluster.proteoform_id
+        if pid not in summaries:
+            summaries[pid] = _ProteoformSummary(cluster.representative)
+        summaries[pid].add(cluster, from_reference)
+    return summaries
+
+
 class ToppicConverter(BaseConverter, BaseOrchestrator):
     """Convert TopPIC PrSM (and optionally proteoform) XML to QPX views."""
-
-    def __init__(self, *args, **kwargs):
-        """Initialize the converter; ``_tool_version`` is filled from the first PrSM."""
-        super().__init__(*args, **kwargs)
-        self._tool_version: str | None = None
 
     def convert(
         self,
@@ -177,39 +266,32 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
             proteoform_path: ``*_proteoform.xml`` (or ``*_proteoform_cutoff.xml``);
                 when omitted, the proteoform view is aggregated from the PrSMs.
             run_file_name: Run name for every row; the base name of ``file_name`` by default.
-            max_qvalue: Keep PrSMs at or below this PrSM-level q-value (and proteoforms
-                below the corresponding proteoform q-value); all rows by default.
-            mzml_dir: Directory of the run's mzML files; when given, each PrSM gets the
-                peaks of its scan in ``mz_array`` and ``intensity_array``.
+            max_qvalue: Keep PrSMs at or below this PrSM-level q-value. A supplied
+                proteoform file uses the proteoform-level q-value for the same cutoff.
+            mzml_dir: Directory of the run's mzML files for attaching peaks to
+                PrSMs that come from a single scan.
             project_accession: PRIDE/ProteomeXchange accession for ``dataset.parquet``.
         """
+        _fit_to_limit(prsm_path, proteoform_path)
         output_folder = Path(output_folder)
         output_folder.mkdir(parents=True, exist_ok=True)
-        summaries: dict[int, _ProteoformSummary] = {}
         peaks = MzmlPeaks(mzml_dir) if mzml_dir is not None else None
 
-        # The proteoform file is the producer's cutoff result: it decides which
-        # proteoforms the dataset reports, and the PrSMs of the others are left out
-        # so that every prsm row resolves to a td_proteoform row.
-        reference = (
-            self._read_proteoform_reference(proteoform_path, run_file_name, max_qvalue) if proteoform_path is not None else None
+        from_reference = proteoform_path is not None
+        clusters = _read_clusters(proteoform_path or prsm_path, run_file_name, max_qvalue if from_reference else None)
+        tool_version = (
+            self._write_prsms(
+                prsm_path, output_folder / f"{output_prefix}.prsm.parquet", clusters, run_file_name, max_qvalue, peaks
+            )
+            or __version__
         )
-        self._write_prsms(
-            prsm_path,
-            output_folder,
-            output_prefix,
-            run_file_name,
-            max_qvalue,
-            summaries,
-            allowed=set(reference) if reference is not None else None,
-            peaks=peaks,
-        )
-        self._write_proteoforms(reference, output_folder, output_prefix, summaries)
-        self._write_runs(output_folder, output_prefix, summaries)
         if peaks is not None:
             peaks.clear()
+        summaries = _summarize(clusters, from_reference)
+        del clusters
+        self._write_proteoforms(output_folder / f"{output_prefix}.td_proteoform.parquet", summaries)
+        self._write_runs(output_folder, output_prefix, summaries)
 
-        tool_version = self._tool_version or __version__
         provenance = [
             build_provenance_step(
                 step_category="identification",
@@ -237,7 +319,7 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
 
     @staticmethod
     def _write_runs(output_folder: Path, output_prefix: str, summaries: dict[int, "_ProteoformSummary"]) -> None:
-        """Write a minimal run view: the runs the PrSMs name, with no sample channels.
+        """Write a minimal run view covering every proteoform's grouped runs.
 
         A top-down converter has no SDRF; ``qpxc convert sdrf`` or ``pdc2qpx`` adds
         the sample channels. The run rows keep ``run_file_name`` resolvable by
@@ -258,41 +340,35 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
     def _write_prsms(
         self,
         prsm_path: str | Path,
-        output_folder: Path,
-        output_prefix: str,
+        path: Path,
+        clusters: dict[tuple[str, int], _Cluster],
         run_file_name: str | None,
         max_qvalue: float | None,
-        summaries: dict[int, _ProteoformSummary],
-        *,
-        allowed: set[int] | None = None,
-        peaks: MzmlPeaks | None = None,
-    ) -> None:
-        """Write ``prsm.parquet``, summarising each proteoform as it goes.
-
-        *allowed* restricts the view to the proteoforms the proteoform file reports,
-        and *peaks* attaches the peaks of each PrSM's scan.
-        """
-        path = output_folder / f"{output_prefix}.prsm.parquet"
+        peaks: MzmlPeaks | None,
+    ) -> str | None:
+        """Write PrSMs linked to the retained clusters and collect their quantification."""
+        tool_version = None
         total = 0
+        by_composition = None
         with PrsmWriter(path, creator="toppic") as writer:
             batch: list[dict] = []
             for element in iter_prsms(prsm_path):
-                prsm = parse_prsm(element)
-                if self._tool_version is None and prsm.version:
-                    self._tool_version = prsm.version
-                if run_file_name:
-                    prsm.run_file_name = run_file_name
-                if max_qvalue is not None and prsm.qvalue is not None and prsm.qvalue > max_qvalue:
+                prsm = parse_prsm(element, run_file_name)
+                tool_version = tool_version or prsm.version
+                if not _passes_qvalue(prsm.qvalue, max_qvalue):
                     continue
-                record = prsm_record(prsm)
-                if allowed is not None and record["proteoform_id"] not in allowed:
+                key = _cluster_key(prsm.proteoform)
+                cluster = clusters.get(key)
+                if cluster is None and key[0] == "composition":
+                    if by_composition is None:
+                        by_composition = {entry.proteoform_id: entry for entry in clusters.values()}
+                    cluster = by_composition.get(key[1])
+                if cluster is None:
                     continue
-                if peaks is not None:
+                record = prsm_record(prsm, cluster.proteoform_id)
+                if peaks is not None and not prsm.combined_spectrum:
                     record["mz_array"], record["intensity_array"] = peaks.arrays(record["run_file_name"], prsm.scan)
-                summary = summaries.get(record["proteoform_id"])
-                if summary is None:
-                    summary = summaries[record["proteoform_id"]] = _ProteoformSummary(annotation=prsm.proteoform)
-                summary.add(prsm)
+                cluster.add(prsm)
                 batch.append(record)
                 total += 1
                 if len(batch) >= _BATCH:
@@ -302,82 +378,29 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
                 writer.write_batch(batch)
             if peaks is not None and peaks.attached:
                 writer.add_footer_metadata({b"spectrum_content": b"all_peaks"})
-        logger.info("Wrote %d PrSMs of %d proteoform(s) to %s", total, len(summaries), path)
+        logger.info("Wrote %d PrSMs to %s", total, path)
+        return tool_version
 
     # ------------------------------------------------------------------
     # Proteoform view
     # ------------------------------------------------------------------
 
-    def _read_proteoform_reference(
-        self,
-        proteoform_path: str | Path,
-        run_file_name: str | None,
-        max_qvalue: float | None,
-    ) -> dict[int, dict]:
-        """The proteoforms the proteoform XML reports, by id, with their annotation and quantity."""
-        reference: dict[int, dict] = {}
-        for element in iter_prsms(proteoform_path):
-            prsm = parse_prsm(element)
-            if run_file_name:
-                prsm.run_file_name = run_file_name
-            if max_qvalue is not None and prsm.proteoform_qvalue is not None and prsm.proteoform_qvalue > max_qvalue:
-                continue
-            pid = proteoform_id(prsm.proteoform)
-            reference.setdefault(
-                pid,
-                {
-                    "annotation": prsm.proteoform,
-                    "intensity": prsm.intensity,
-                    "proteoform_qvalue": prsm.proteoform_qvalue,
-                    "run_file_name": prsm.run_file_name,
-                },
-            )
-        return reference
-
-    def _write_proteoforms(
-        self,
-        reference: dict[int, dict] | None,
-        output_folder: Path,
-        output_prefix: str,
-        summaries: dict[int, _ProteoformSummary],
-    ) -> None:
-        """Write ``td_proteoform.parquet`` from the proteoform XML, or from the PrSMs."""
-        path = output_folder / f"{output_prefix}.td_proteoform.parquet"
-        if reference is not None:
-            records = [
-                self._proteoform_record(
-                    pid,
-                    summaries.get(pid),
-                    annotation=entry["annotation"],
-                    proteoform_qvalue=entry["proteoform_qvalue"],
-                    run_file_name=entry["run_file_name"],
-                )
-                for pid, entry in reference.items()
-            ]
-        else:
-            records = [self._proteoform_record(pid, summary) for pid, summary in summaries.items()]
+    def _write_proteoforms(self, path: Path, summaries: dict[int, _ProteoformSummary]) -> None:
+        """Write one ``td_proteoform`` row per representative composition."""
+        records = (self._proteoform_record(summary) for summary in summaries.values())
         with TdProteoformWriter(path, creator="toppic") as writer:
-            for start in range(0, len(records), _BATCH):
-                writer.write_batch(records[start : start + _BATCH])
-        logger.info("Wrote %d proteoforms to %s", len(records), path)
+            while batch := list(islice(records, _BATCH)):
+                writer.write_batch(batch)
+        logger.info("Wrote %d proteoforms to %s", len(summaries), path)
 
     @staticmethod
-    def _proteoform_record(
-        pid: int,
-        summary: _ProteoformSummary | None,
-        *,
-        annotation: ProteoformAnnotation | None = None,
-        proteoform_qvalue: float | None = None,
-        run_file_name: str | None = None,
-    ) -> dict:
-        """A ``td_proteoform`` row, from the proteoform file or the PrSM summary.
+    def _proteoform_record(summary: _ProteoformSummary) -> dict:
+        """A ``td_proteoform`` row of the representative and its aggregated evidence.
 
         ``proteoform_id`` is left null: the writer derives it from the composite, so
         its footer records a derived identity and ``--check-identity`` can verify it.
         """
-        annotation = annotation or (summary.annotation if summary is not None else None)
-        if annotation is None:
-            raise ValueError(f"proteoform {pid} has no annotation")
+        annotation = summary.representative.proteoform
         return {
             "proteoform_id": None,
             "sequence": annotation.sequence,
@@ -392,16 +415,12 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
             "n_terminal_form": annotation.n_terminal_form,
             "mass_shifts": annotation.mass_shifts or None,
             "proteoform_mass": annotation.proteoform_mass,
-            "proteoform_qvalue": proteoform_qvalue
-            if proteoform_qvalue is not None
-            else (summary.proteoform_qvalue if summary is not None else None),
-            "psm_count": summary.psm_count if summary is not None else None,
+            "proteoform_qvalue": summary.proteoform_qvalue,
+            "psm_count": summary.psm_count or None,
             "is_decoy": annotation.is_decoy,
-            "grouped_runs": sorted(summary.runs)
-            if summary is not None and summary.runs
-            else ([run_file_name] if run_file_name else []),
+            "grouped_runs": sorted(summary.runs),
             "label": None,
-            "intensity": summary.intensity if summary is not None else None,
+            "intensity": summary.intensity,
             "proteo_cluster_id": annotation.proteo_cluster_id,
             "prot_id": annotation.prot_id,
             "additional_intensities": [],

@@ -27,11 +27,12 @@ from qpx.converters.utils import canonical_accession
 
 # Frame shifts are written with four decimals and an explicit sign (``+79.9663``).
 _MASS_SHIFT = re.compile(r"[+-]\d+(?:\.\d+)?")
+_UNIMOD_TAG = re.compile(r"UNIMOD:(\d+)")
 # Annotations nest (a shift's parentheses enclose the modifications it spans), so
 # strip the innermost tag until none is left. The residues inside the parentheses
 # are part of the sequence: the parentheses only mark the localisation range.
 _TAG_GROUP = re.compile(r"\[[^\[\]]*\]")
-# TopPIC marks decoy proteins with a prefix; ``canonical_accession`` keeps it.
+# TopPIC prepends DECOY_ to its own decoys. Also recognise markers in a supplied FASTA.
 _DECOY_PREFIX = re.compile(r"^(?:DECOY_|XXX_|REV_|REV__|DEC_|SHUFFLED_|RANDOM_)", re.IGNORECASE)
 
 
@@ -59,27 +60,19 @@ def _int(element, path: str) -> int | None:
     return None if value is None else int(value)
 
 
-def _first_text(element, *paths: str) -> str | None:
-    """The text of the first path that has one (an element renamed between versions)."""
-    for path in paths:
-        value = _text(element, path)
-        if value is not None:
-            return value
-    return None
-
-
-def _first_float(element, *paths: str) -> float | None:
+def _reported_float(element, *paths: str) -> float | None:
+    """The first numeric field that TopPIC has set, across XML versions."""
     for path in paths:
         value = _float(element, path)
-        if value is not None:
+        if value not in (None, -1):
             return value
     return None
 
 
-def _first_int(element, *paths: str) -> int | None:
+def _reported_int(element, *paths: str) -> int | None:
     for path in paths:
         value = _int(element, path)
-        if value is not None:
+        if value not in (None, -1):
             return value
     return None
 
@@ -97,7 +90,7 @@ def strip_annotations(text: str) -> str:
     return text.replace("(", "").replace(")", "").strip("-")
 
 
-@dataclass
+@dataclass(slots=True)
 class ProteoformAnnotation:  # pylint: disable=too-many-instance-attributes
     """A TopPIC proteoform: protein, termini, sequence, modifications and mass shifts."""
 
@@ -123,6 +116,7 @@ class ProteoformAnnotation:  # pylint: disable=too-many-instance-attributes
     prot_id: int | None = None
     variable_ptm_num: int | None = None
     unexpected_ptm_num: int | None = None
+    intensity: float | None = None
 
     @property
     def is_decoy(self) -> bool:
@@ -175,33 +169,37 @@ def _flanking(match_seq: str | None) -> tuple[str | None, str | None, str | None
     return _flank(match_seq[:first]), strip_annotations(match_seq[first + 1 : last]), _flank(match_seq[last + 1 :])
 
 
-def _modification_tags(alteration) -> tuple[dict, float | None]:
-    """The QPX modification of one alteration, and its mass (None when the producer reports none)."""
-    residue = alteration.find("mod/mod_residue")
-    ptm = residue.find("ptm") if residue is not None else None
+def _modification(ptm) -> dict:
+    """A TopPIC PTM in the QPX composition representation."""
     name = _text(ptm, "abbreviation") if ptm is not None else None
     unimod = _int(ptm, "unimod") if ptm is not None else None
-    mass = _float(alteration, "mass")
     accession = f"UNIMOD:{unimod}" if unimod is not None and unimod > 0 else None
-    return {"name": name or (accession or "unknown"), "accession": accession}, mass
+    return {"name": name or accession or "unknown", "accession": accession, "positions": []}
 
 
-def _alteration_tag(alteration: dict) -> str:
-    """The ProForma tag body of one parsed alteration (no brackets), from its accession, mass or name."""
-    if alteration["modification_accession"]:
-        return alteration["modification_accession"]
-    if alteration["mass"]:
-        return f"{alteration['mass']:+.4f}"
-    return alteration["modification_name"]
+def _alteration_modification(alteration) -> dict:
+    """The identified PTM can be reported by the localisation annotation."""
+    modification = _modification(alteration.find("mod/mod_residue/ptm"))
+    if modification["name"] in ("No PTM", "unknown") and modification["accession"] is None:
+        localized = alteration.find("localization_annotation/ptm")
+        if localized is not None:
+            return _modification(localized)
+    return modification
+
+
+def _modification_tag(modification: dict, mass: float | None = None) -> str:
+    """The ProForma tag body, from the PTM accession, mass or name."""
+    if modification["accession"]:
+        return modification["accession"]
+    if mass:
+        return f"{mass:+.4f}"
+    return modification["name"]
 
 
 def _tag_mass(tag: str) -> float | None:
     """The monoisotopic mass of a canonical tag (``UNIMOD:n`` or a signed mass), or None when unknown."""
-    if tag.startswith("UNIMOD:"):
-        try:
-            return unimod_mass(int(tag.split(":", 1)[1]))
-        except (ValueError, IndexError):
-            return None
+    if match := _UNIMOD_TAG.fullmatch(tag):
+        return unimod_mass(int(match[1]))
     if _MASS_SHIFT.fullmatch(tag):
         return float(tag)
     return None
@@ -225,7 +223,7 @@ def _theoretical_mass(sequence: str, tags: list[str]) -> float | None:
 
 def _parse_mass_shifts(
     proteoform, form: str | None, sequence: str
-) -> tuple[list[dict], list[dict], str, list[tuple[int, str]], list[str], list[str]]:
+) -> tuple[list[dict], list[dict], list[str], list[tuple[int, str]], list[str], list[str]]:
     """The mass shifts, composition, signature, ProForma tags, unknown tags and mass tags.
 
     A modification at the protein N-terminus (TopPIC's ``Protein variable`` over
@@ -246,14 +244,13 @@ def _parse_mass_shifts(
     for shift in proteoform.findall("mass_shift_list/mass_shift"):
         alterations = []
         for alteration in shift.findall("alteration_list/alteration"):
-            modification, mass = _modification_tags(alteration)
+            modification = _alteration_modification(alteration)
+            mass = _float(alteration, "mass")
             left = _int(alteration, "left_bp_pos") or 0
             right = _int(alteration, "right_bp_pos") or 0
             raw_type = _text(alteration, "alter_type/name") or ""
             alteration_type = raw_type.strip().lower().replace(" ", "_")
-            tag = _alteration_tag(
-                {"modification_accession": modification["accession"], "mass": mass, "modification_name": modification["name"]}
-            )
+            tag = _modification_tag(modification, mass)
             is_n_terminal = left == 0 and right == 1 and alteration_type.startswith("protein")
             is_form_acetylation = is_n_terminal and tag == "UNIMOD:1" and form_is_acetylation
             if is_form_acetylation:
@@ -270,7 +267,7 @@ def _parse_mass_shifts(
                     "modification_accession": modification["accession"],
                 }
             )
-            composition.append({"name": modification["name"], "accession": modification["accession"], "positions": []})
+            composition.append(modification)
             if is_n_terminal:
                 signature.append(f"N:{tag}")
                 proforma_tags.append((0, tag))
@@ -300,24 +297,8 @@ def _parse_mass_shifts(
         if not any(position == 0 and tag == "UNIMOD:1" for position, tag in proforma_tags):
             proforma_tags.append((0, "UNIMOD:1"))
 
-    composition.sort(key=lambda entry: (entry["accession"] or "", entry["name"] or ""))
-    proforma_tags.sort(key=lambda entry: (entry[0], entry[1]))
     unlocated.sort()
-    signature.sort()
-    return mass_shifts, composition, ";".join(signature), proforma_tags, unlocated, mass_tags
-
-
-def _accession(seq_name: str) -> str:
-    """The bare accession of a TopPIC FASTA name, keeping a decoy marker.
-
-    TopPIC prefixes decoys with ``XXX_``; ``canonical_accession`` does not know
-    that marker, so it is stripped, the UniProt id inside is canonicalized and the
-    marker is put back (``XXX_sp|P02313|...`` -> ``XXX_P02313``).
-    """
-    accession = canonical_accession(seq_name)
-    if accession == seq_name and seq_name[:4].upper() in ("XXX_SP", "XXX_TR"):
-        return "XXX_" + canonical_accession(seq_name[4:])
-    return accession
+    return mass_shifts, composition, signature, proforma_tags, unlocated, mass_tags
 
 
 def parse_proteoform(element) -> ProteoformAnnotation:
@@ -338,8 +319,18 @@ def parse_proteoform(element) -> ProteoformAnnotation:
     n_terminal_form = _text(element, "prot_mod/name")
     form = None if n_terminal_form in (None, "NONE") else n_terminal_form
     mass_shifts, composition, signature, proforma_tags, unlocated, mass_tags = _parse_mass_shifts(element, form, sequence)
+    truncated_ptm = element.find("trunc_n_term_mod/mod/mod_residue/ptm")
+    if truncated_ptm is not None:
+        modification = _modification(truncated_ptm)
+        tag = _modification_tag(modification)
+        composition.append(modification)
+        signature.append(f"N:{tag}")
+        proforma_tags.append((0, tag))
+        mass_tags.append(tag)
+    composition.sort(key=lambda entry: (entry["accession"] or "", entry["name"]))
+    proforma_tags.sort()
     return ProteoformAnnotation(
-        protein_accession=_accession(seq_name),
+        protein_accession=canonical_accession(seq_name),
         start=start + 1,
         end=end + 1,
         sequence=sequence,
@@ -348,24 +339,26 @@ def parse_proteoform(element) -> ProteoformAnnotation:
         n_terminal_form=form,
         modifications=composition,
         mass_shifts=mass_shifts,
-        signature=signature,
+        signature=";".join(sorted(signature)),
         proforma_tags=proforma_tags,
         unlocated_tags=unlocated,
         proteoform_mass=_float(element, "proteoform_mass") or _theoretical_mass(sequence, mass_tags),
-        proteo_cluster_id=_int(element, "proteo_cluster_id"),
+        proteo_cluster_id=_reported_int(element, "proteo_cluster_id"),
         prot_id=_int(element, "prot_id"),
         variable_ptm_num=_int(element, "variable_ptm_num"),
         unexpected_ptm_num=_int(element, "unexpected_ptm_num"),
+        intensity=_reported_float(element, "proteo_inte"),
     )
 
 
-@dataclass
+@dataclass(slots=True)
 class ToppicPrsm:  # pylint: disable=too-many-instance-attributes
     """One ``prsm`` element: a spectrum matched to a proteoform."""
 
     prsm_id: int
     spectrum_id: int | None
     scan: int
+    combined_spectrum: bool
     spectrum_number: int | None
     run_file_name: str
     precursor_mass: float | None
@@ -393,7 +386,9 @@ def _score(name: str, value: float | None, *, higher_better: bool | None = None)
 def _additional_scores(element) -> list[dict]:
     """The scores QPX has no column for, in a stable order."""
     candidates = [
-        _score("frac_feature_score", _first_float(element, "frac_feature_score", "fraction_feature_score"), higher_better=True),
+        _score(
+            "frac_feature_score", _reported_float(element, "frac_feature_score", "fraction_feature_score"), higher_better=True
+        ),
         _score("match_peak_num", _int(element, "match_peak_num"), higher_better=True),
         _score("match_fragment_num", _int(element, "match_fragment_num"), higher_better=True),
         _score("norm_match_fragment_num", _int(element, "norm_match_fragment_num"), higher_better=True),
@@ -423,30 +418,32 @@ def run_name(file_name: str | None, override: str | None = None) -> str:
     return stem.removesuffix("_ms2")
 
 
-def parse_prsm(element) -> ToppicPrsm:
+def parse_prsm(element, run_file_name: str | None = None) -> ToppicPrsm:
     """Read one ``prsm`` element."""
     proteoform = element.find("proteoform")
     if proteoform is None:
         raise ValueError(f"prsm {_text(element, 'prsm_id')} has no proteoform")
-    scan = _int(element, "spectrum_scan")
+    scans = (_text(element, "spectrum_scan") or "").split()
     prsm_id = _int(element, "prsm_id")
-    if scan is None or prsm_id is None:
+    if not scans or prsm_id is None:
         raise ValueError("TopPIC prsm has no prsm_id or spectrum_scan")
+    spectrum_number = _int(element, "spectrum_number")
     return ToppicPrsm(
         prsm_id=prsm_id,
         spectrum_id=_int(element, "spectrum_id"),
-        scan=scan,
-        spectrum_number=_int(element, "spectrum_number"),
-        run_file_name=run_name(_text(element, "file_name")),
-        precursor_mass=_first_float(element, "ori_prec_mass", "precursor_mass"),
+        scan=int(scans[0]),
+        combined_spectrum=len(scans) > 1 or (spectrum_number or 0) > 1,
+        spectrum_number=spectrum_number,
+        run_file_name=run_name(_text(element, "file_name"), run_file_name),
+        precursor_mass=_reported_float(element, "ori_prec_mass", "precursor_mass"),
         adjusted_precursor_mass=_float(element, "adjusted_prec_mass"),
-        qvalue=_float(element, "fdr"),
-        proteoform_qvalue=_float(element, "proteoform_fdr"),
-        protein_qvalue=_float(element, "protein_fdr"),
+        qvalue=_reported_float(element, "fdr"),
+        proteoform_qvalue=_reported_float(element, "proteoform_fdr"),
+        protein_qvalue=_reported_float(element, "protein_fdr"),
         additional_scores=_additional_scores(element),
-        rt=_first_float(element, "fraction_feature_time_apex", "frac_feature_apex_time", "rt"),
-        sample_feature_id=_first_int(element, "sample_feature_id", "frac_feature_id"),
-        intensity=_first_float(element, "sample_feature_inte", "frac_feature_inte"),
+        rt=_reported_float(element, "fraction_feature_time_apex", "frac_feature_apex_time", "rt"),
+        sample_feature_id=_reported_int(element, "sample_feature_id", "frac_feature_id"),
+        intensity=_reported_float(element, "sample_feature_inte", "frac_feature_inte"),
         e_value=_float(element, "extreme_value/e_value"),
         p_value=_float(element, "extreme_value/p_value"),
         proteoform=parse_proteoform(proteoform),

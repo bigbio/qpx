@@ -17,6 +17,8 @@ The YAML schema definition lives at `qpx/core/data/schemas/td_proteoform.yaml` i
 
 `proteoform_id` is derived from the **composition**: `protein_accession`, `sequence`, `protein_start`, `protein_end` and `modification_signature` (the sorted mass-bearing tags, with `N:`/`C:` for terminal modifications). The localisation of a modification — the residue or range of residues the spectra support — is evidence and is in `mass_shifts`, so the spectra of one proteoform share its id however each localises a shift. The N-terminal form and `label` are annotations, not identity: a proteoform that starts at residue 2 has lost its initiator Met whether or not the producer labels it `NME`.
 
+A producer that groups spectra into proteoforms itself gives every spectrum of a group the composition of the group's representative. TopPIC refines an unknown mass shift per spectrum, so the spectra of one of its proteoform clusters differ in the shift's last digits; each `prsm` keeps its own shift, and `proteoform_id` names the cluster's proteoform (see [TopPIC](../guide/convert.md#toppic-description)).
+
 `modifications` is the human-readable composition: one entry per modification occurrence, with an empty `positions` list. `peptidoform` is ProForma 2.x of the **representative** localisation (a range is an unknown-position `[tag]?` prefix; see [PrSM](prsm.md#the-proteoform-is-a-composition)).
 
 !!! note "One row per proteoform"
