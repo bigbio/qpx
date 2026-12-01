@@ -231,6 +231,29 @@ def _unstamped(path):
     return data[: -8 - int.from_bytes(data[-8:-4], "little")], groups, keys
 
 
+@pytest.mark.parametrize(
+    "members",
+    [
+        pa.array([["sp|P02768|ALBU_HUMAN", "P1"], None, ["P01308"]] * 20, pa.list_(pa.string())),
+        pa.array(
+            [[{"accession": "sp|P02768|ALBU_HUMAN", "start": 3}], None, [{"accession": "P01308", "start": None}]] * 20,
+            pa.list_(_MEMBER),
+        ),
+    ],
+    ids=["strings", "structs"],
+)
+def test_the_members_of_a_sliced_table_are_normalized(members):
+    """A table sliced out of a larger one, as a writer may be given, has the members of its own rows mapped."""
+    from qpx.transforms.accession_normalizer import _normalize_table, table_changes
+
+    sliced = pa.table({"pg_accessions": members}).slice(21, 30)
+    copied = sliced.take(pa.array(range(sliced.num_rows)))
+    changes, _ = table_changes(copied)
+
+    assert changes
+    assert _normalize_table(sliced, changes).equals(_normalize_table(copied, changes))
+
+
 @pytest.mark.parametrize("first", ["sp|P04637|P53_HUMAN", "P04637"])
 def test_a_view_written_bare_is_the_file_its_normalization_writes(tmp_path, monkeypatch, first):
     """Inside ``written_bare``, a writer stores the file the normalization post-pass makes of its output.

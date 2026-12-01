@@ -318,7 +318,8 @@ def _normalize_members(chunk: pa.Array, changes: dict[str, str], field: str) -> 
             _mapped(values.field(i), changes) if child.name == field else values.field(i) for i, child in enumerate(values.type)
         ]
         mapped = pa.StructArray.from_arrays(children, fields=list(values.type), mask=values.is_null())
-    return type(chunk).from_arrays(chunk.offsets, mapped, type=chunk.type, mask=chunk.is_null())
+    # The offsets and validity of the chunk as they are: a sliced chunk's offsets start inside its values.
+    return pa.Array.from_buffers(chunk.type, len(chunk), chunk.buffers()[:2], offset=chunk.offset, children=[mapped])
 
 
 def _mapped(values: pa.Array, changes: dict[str, str]) -> pa.Array:
