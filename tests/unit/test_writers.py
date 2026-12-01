@@ -403,7 +403,7 @@ class TestAtomicWrites:
         assert path.read_bytes() == good_bytes
         assert [p.name for p in tmp_path.iterdir()] == [path.name]
 
-    @pytest.mark.parametrize("failure_target", ["_validate_identity_uniqueness", "_promote_staged"])
+    @pytest.mark.parametrize("failure_target", ["_validate_identity_uniqueness", "promote"])
     def test_finalization_failure_discards_staging(self, tmp_path, monkeypatch, failure_target):
         """Validation and promotion failures both clean up staged output."""
         path = tmp_path / "finalization.feature.parquet"
@@ -416,7 +416,7 @@ class TestAtomicWrites:
             """Simulate a failure after the staged Parquet file is closed."""
             raise RuntimeError("finalization failed")
 
-        monkeypatch.setattr(writer, failure_target, fail_finalization)
+        monkeypatch.setattr(writer._staged if failure_target == "promote" else writer, failure_target, fail_finalization)
         with pytest.raises(RuntimeError, match="finalization failed"):
             writer.close()
 
@@ -452,8 +452,8 @@ class TestAtomicWrites:
             first.write_batch([make_feature_record(sequence="FIRST", peptidoform="FIRST")])
             second.write_batch([make_feature_record(sequence="SECOND", peptidoform="SECOND")])
             # The write thread opens each staging file with its first row group.
-            first._wait_for_write()
-            second._wait_for_write()
+            first._staged.wait()
+            second._staged.wait()
             staging_files = list(tmp_path.glob(f".{path.name}.*.tmp"))
             assert len(staging_files) == 2, "two writers share a staging file"
 

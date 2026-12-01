@@ -5,9 +5,7 @@ from __future__ import annotations
 import base64
 import datetime
 import logging
-import os
 import uuid
-from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -22,9 +20,10 @@ from qpx.core.engine import scratch_connection
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.core.struct_tables import FIXED_STRUCT_TABLES
 from qpx.version import QPX_SPEC_VERSION
-from qpx.writers.encoding import ROW_GROUP_BYTES, ROW_GROUP_ROWS, RowGroupQueue, parquet_write_options, row_group_rows
+from qpx.writers.encoding import ROW_GROUP_BYTES, ROW_GROUP_ROWS, RowGroupQueue, row_group_rows
 from qpx.writers.identity import IdentityMixin
-from qpx.writers.parallel_parquet import ParallelParquetWriter, parquet_writer
+from qpx.writers.parallel_parquet import ParallelParquetWriter
+from qpx.writers.staging import StagedParquet
 from qpx.writers.struct_lists import pack_struct_lists, struct_schema
 
 if TYPE_CHECKING:
@@ -43,9 +42,13 @@ def _cast_column(column: pa.ChunkedArray, target: pa.DataType) -> pa.ChunkedArra
 
 @dataclass
 class _IdentityState:
-    """A writer's identity composite override and where the ids written so far came from."""
+    """A writer's identity composite override, whether it re-derives provided ids, and where the ids written so far came from."""
 
     composite_override: tuple[str, ...] | None
+    # Override mode (e.g. consensusXML): re-derive the id even when the
+    # producer supplied one, stashing the original as a cv_param so it is
+    # preserved/traceable.
+    override_provided_ids: bool = False
     sources: set[str] = dataclass_field(default_factory=set)
 
 
@@ -55,6 +58,73 @@ class _WriterColumns:
 
     extensions: list[str]
     struct_layouts: dict[str, list[dict]]
+
+
+@dataclass
+class _BufferedRows:
+    """Rows written but not yet handed to the file: records and table rows short of a batch, and batches short of a row group."""
+
+    batch_size: int
+    # Tables and flushed batches that do not fill a row group yet: the next one
+    # or close() completes the group, so consecutive writes share row groups.
+    pending: RowGroupQueue
+    # Records short of a batch; PgWriter keeps its exploded tables here.
+    records: list = dataclass_field(default_factory=list)
+    # Rows of record tables not yet written: write_record_table writes whole batch_size slices.
+    table: Optional[pa.Table] = None
+
+    def clear(self) -> None:
+        """Drop the buffered rows without writing them."""
+        self.records = []
+        self.table = None
+        self.pending.clear()
+
+
+class _BareAccessions:
+    """Whether a file stores bare accessions (accession_normalizer.written_bare), and how many it changed.
+
+    ``stored`` is None until the first row groups show whether the file has an accession to
+    change, as the normalization post-pass sees it.
+    """
+
+    def __init__(self, path: Path):
+        from qpx.transforms.accession_normalizer import writes_bare
+
+        self.stored: bool | None = None if writes_bare(path) else False
+        self.changed = 0
+
+    def rewrite(self, table: pa.Table) -> pa.Table:
+        """*table* as the normalization post-pass rewrites it, once the first row groups have an accession to change.
+
+        The post-pass reads each row group back as one batch, fills the null pg_names of
+        every batch and writes each group as one chunk, encoded as its first group measures
+        smallest. A file whose first groups have nothing to change, or whose rows are so large
+        that the post-pass might cut its groups otherwise, is left to the post-pass.
+        """
+        from qpx.transforms.accession_normalizer import _normalize_table, table_changes
+        from qpx.transforms.protein_properties import _REWRITE_PROBE_ROWS
+
+        changes, changed = table_changes(table)
+        if self.stored is None:
+            row_bytes = ROW_GROUP_BYTES // ROW_GROUP_ROWS // 2
+            probe = table.slice(0, _REWRITE_PROBE_ROWS)
+            self.stored = (
+                bool(changes) and table.nbytes <= row_bytes * table.num_rows and probe.nbytes <= row_bytes * probe.num_rows
+            )
+            if not self.stored:
+                return table
+        self.changed += changed
+        return _normalize_table(table.combine_chunks(), changes)
+
+    def stamp(self, writer: ParallelParquetWriter, path: Path) -> None:
+        """Give the file *writer* wrote to *path* with bare accessions the footer the normalization post-pass gives its rewrite."""
+        from qpx.transforms.accession_normalizer import _normalization_footer, wrote_bare
+        from qpx.transforms.protein_properties import rewritten_schema
+
+        written = pq.ParquetFile(pa.BufferReader(writer.footer_file()))
+        writer.replace_footer(rewritten_schema(written, _normalization_footer(written))[0])
+        wrote_bare(path)
+        logger.info("Stored bare accessions in %s as written (%d accession changes)", path.name, self.changed)
 
 
 class BaseWriter(IdentityMixin):
@@ -87,56 +157,21 @@ class BaseWriter(IdentityMixin):
         struct_tables: str | None = None,
         struct_layouts: dict[str, list[dict]] | None = None,
     ):
-        self._path = Path(path)
-        # A per-instance nonce, not just the pid: two writers in the SAME process
-        # targeting one destination would otherwise share a staging file and
-        # corrupt each other.
-        # Bytes go to a sibling temp file and are moved onto _path only after a
-        # clean close. Opening the destination directly meant a converter that
-        # failed mid-run replaced an existing valid file with a truncated one and
-        # there was no way back (bigbio/qpx#288). A sibling keeps the rename on
-        # the same filesystem, so os.replace is atomic.
-        self._staging_path = self._path.with_name(f".{self._path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-        self._compression = compression
-        self._batch_size = batch_size
-        self._buffer: list[dict] = []
-        # Rows of record tables not yet written: write_record_table writes whole batch_size slices.
-        self._table_buffer: Optional[pa.Table] = None
-        self._writer: pq.ParquetWriter | ParallelParquetWriter | None = None
-        # Row groups are encoded on one thread of their own while the caller builds the
-        # next table; at most one write is in flight, and its error surfaces at the next
-        # write or at close.
-        self._write_thread: ThreadPoolExecutor | None = None
-        self._write_in_flight: Future | None = None
-        # Set when a write raises. __exit__ sees the exception and discards, but a
-        # converter that catches its own write error and then calls close()
-        # normally would otherwise promote the partial file — publishing exactly
-        # the truncated output the staging was added to prevent (bigbio/qpx#288).
-        self._write_failed = False
+        path = Path(path)
+        self._staged = StagedParquet(path, compression)
+        self._buffered = _BufferedRows(batch_size, RowGroupQueue(self._write_groups))
         self._warned_checks: set[str] = set()
         if struct_layouts is None:
             struct_layouts = FIXED_STRUCT_TABLES[struct_tables][self._schema_class.view_name] if struct_tables else {}
         self._columns = _WriterColumns(extra_columns or [], struct_layouts)
-        # Tables and flushed batches that do not fill a row group yet: the next one
-        # or close() completes the group, so consecutive writes share row groups.
-        self._pending = RowGroupQueue(self._write_groups)
-        from qpx.transforms.accession_normalizer import writes_bare
-
-        # Whether the file stores bare accessions (accession_normalizer.written_bare): None until its
-        # first row groups show whether it has an accession to change, as the normalization post-pass sees it.
-        self._bare: bool | None = None if writes_bare(self._path) else False
-        self._bare_changed = 0
-        # Override mode (e.g. consensusXML): re-derive the id even when the
-        # producer supplied one, stashing the original as a cv_param so it is
-        # preserved/traceable.
-        self._override_provided_ids = override_provided_ids
+        self._bare = _BareAccessions(path)
         # Producer-specific identity composite override. When set, the writer
         # hashes THIS composite into the derived id (feature_id / psm_id / pg_id)
         # instead of the schema default, letting each converter declare the
         # measured keys its producer emits (bigbio/qpx#229). Stored as a tuple so
         # the footer stamps the effective composite via the ``_identity_composite``
         # property below.
-        self._identity = _IdentityState(tuple(identity_composite) if identity_composite else None)
+        self._identity = _IdentityState(tuple(identity_composite) if identity_composite else None, override_provided_ids)
         self._validate_identity_composite()
 
         # Build Parquet footer metadata. Two distinct versions are stamped:
@@ -201,7 +236,7 @@ class BaseWriter(IdentityMixin):
         try:
             return fn(*args, **kwargs)
         except BaseException:
-            self._write_failed = True
+            self._staged.failed = True
             raise
 
     def write_batch(self, records: list[dict]):
@@ -218,13 +253,13 @@ class BaseWriter(IdentityMixin):
         self._guard(self._flush)
 
     def _flush(self) -> None:
-        if self._buffer:
-            self._write_arrow_batch(self._buffer)
-            self._buffer = []
-        if self._table_buffer is not None:
-            self._write_filled_table(self._table_buffer.combine_chunks())
-            self._table_buffer = None
-        self._pending.flush()
+        if self._buffered.records:
+            self._write_arrow_batch(self._buffered.records)
+            self._buffered.records = []
+        if self._buffered.table is not None:
+            self._write_filled_table(self._buffered.table.combine_chunks())
+            self._buffered.table = None
+        self._buffered.pending.flush()
 
     def set_scan_format(self, scan_format: str) -> None:
         """Declare a confirmed format before close, including after streamed batches."""
@@ -235,27 +270,29 @@ class BaseWriter(IdentityMixin):
         self._guard(self._add_footer_metadata, entries)
 
     def _add_footer_metadata(self, entries: dict[bytes, bytes]) -> None:
-        self._wait_for_write()
-        if self._writer is not None and not hasattr(self._writer, "add_key_value_metadata"):
+        self._staged.wait()
+        writer = self._staged.writer
+        if writer is not None and not hasattr(writer, "add_key_value_metadata"):
             logger.warning("Cannot add %s after batches were written: PyArrow 17 or newer is required", sorted(entries))
             return
         self._file_metadata.update(entries)
-        if self._writer is not None:
-            self._writer.add_key_value_metadata(entries)
+        if writer is not None:
+            writer.add_key_value_metadata(entries)
 
     def _set_scan_format(self, scan_format: str) -> None:
         """Keep footer keys and the serialized Arrow schema in sync atomically."""
-        self._wait_for_write()
-        if self._writer is not None and not hasattr(self._writer, "add_key_value_metadata"):
+        self._staged.wait()
+        writer = self._staged.writer
+        if writer is not None and not hasattr(writer, "add_key_value_metadata"):
             logger.warning(
                 "Cannot add scan_format after batches were written: PyArrow 17 or newer is required; "
                 "keeping the existing footer declaration for %s",
-                self._path,
+                self._staged.path,
             )
             return
         self._file_metadata[b"scan_format"] = scan_format.encode()
-        if self._writer is not None:
-            self._writer.add_key_value_metadata(
+        if writer is not None:
+            writer.add_key_value_metadata(
                 {
                     b"scan_format": self._file_metadata[b"scan_format"],
                     b"ARROW:schema": base64.b64encode(self._parquet_schema.serialize().to_pybytes()),
@@ -276,10 +313,11 @@ class BaseWriter(IdentityMixin):
             )
 
     def _write_batch(self, records: list[dict]):
-        self._buffer.extend(records)
-        while len(self._buffer) >= self._batch_size:
-            batch = self._buffer[: self._batch_size]
-            self._buffer = self._buffer[self._batch_size :]
+        buffered = self._buffered
+        buffered.records.extend(records)
+        while len(buffered.records) >= buffered.batch_size:
+            batch = buffered.records[: buffered.batch_size]
+            buffered.records = buffered.records[buffered.batch_size :]
             self._write_arrow_batch(batch)
 
     @property
@@ -298,11 +336,12 @@ class BaseWriter(IdentityMixin):
 
     def _write_record_table(self, table: pa.Table) -> pa.ChunkedArray:
         table = self._fill_identity_table(table)
-        rows = table if self._table_buffer is None else pa.concat_tables([self._table_buffer, table])
-        while rows.num_rows >= self._batch_size:
-            self._write_filled_table(rows.slice(0, self._batch_size).combine_chunks())
-            rows = rows.slice(self._batch_size)
-        self._table_buffer = rows if rows.num_rows else None
+        buffered = self._buffered
+        rows = table if buffered.table is None else pa.concat_tables([buffered.table, table])
+        while rows.num_rows >= buffered.batch_size:
+            self._write_filled_table(rows.slice(0, buffered.batch_size).combine_chunks())
+            rows = rows.slice(buffered.batch_size)
+        buffered.table = rows if rows.num_rows else None
         return table.column(self._id_field) if self._id_field else None
 
     def write_table(self, table: pa.Table):
@@ -367,73 +406,45 @@ class BaseWriter(IdentityMixin):
 
         A write that already failed is never promoted, however close() is reached.
         """
-        self._close(validate=not self._write_failed)
+        self._close(validate=not self._staged.failed)
 
     def _close(self, *, validate: bool) -> None:
         """Close the writer, discarding buffered rows after a body error."""
+        staged = self._staged
         completed = False
-        writer = None
         try:
             if validate:
                 self._flush()
-                self._wait_for_write()
+                staged.wait()
             else:
-                self._settle_write()
-            self._buffer = []
-            self._table_buffer = None
-            self._pending.clear()
+                staged.settle()
+            self._buffered.clear()
             if validate and self._identity.sources:
                 self._add_footer_metadata(self.identity_source_metadata())
-            wrote_file = self._writer is not None
-            writer = self._writer
-            self._writer = None
-            if writer:
-                if validate and self._bare:
-                    self._stamp_bare_footer(writer)
+            writer, staged.writer = staged.writer, None
+            if writer is not None:
+                if validate and self._bare.stored:
+                    self._bare.stamp(writer, staged.path)
                 writer.close()
-                writer = None
-            if not wrote_file or not validate:
+            if writer is None or not validate:
                 # The body raised: leave the destination untouched and discard
                 # any partial staging file.
-                self._discard_staged()
+                staged.discard()
             else:
                 # Validate before the atomic publish so invalid output never
                 # reaches the destination.
                 self._validate_identity_uniqueness()
                 self._validate_referential()
                 self._validate_scan_format()
-                self._promote_staged()
+                staged.promote()
             completed = True
         finally:
             if not completed:
-                self._settle_write()
-                self._buffer = []
-                self._table_buffer = None
-                self._pending.clear()
-                self._writer = None
-                writer = None
-                self._discard_staged()
-            if self._write_thread is not None:
-                self._write_thread.shutdown()
-                self._write_thread = None
-
-    @property
-    def _validation_path(self) -> Path:
-        """Where the bytes currently live: the staging file until it is promoted."""
-        return self._staging_path if self._staging_path.exists() else self._path
-
-    def _promote_staged(self) -> None:
-        """Atomically move the staged file onto the destination."""
-        if not self._staging_path.exists():
-            return
-        os.replace(self._staging_path, self._path)
-
-    def _discard_staged(self) -> None:
-        """Remove the staged file, leaving any existing destination intact."""
-        try:
-            self._staging_path.unlink(missing_ok=True)
-        except OSError as exc:  # pragma: no cover - best effort cleanup
-            logger.warning("Could not remove staging file %s: %s", self._staging_path, exc)
+                staged.settle()
+                self._buffered.clear()
+                staged.writer = None
+                staged.discard()
+            staged.shutdown()
 
     def _validate_referential(self) -> None:
         """Warn on pg referential / run-disjointness problems over the full file.
@@ -449,7 +460,7 @@ class BaseWriter(IdentityMixin):
         """
         if getattr(self._schema_class, "view_name", None) != "pg":
             return
-        issues = pg_referential_issues_from_parquet(str(self._validation_path), self._schema_class.view_name, "warning")
+        issues = pg_referential_issues_from_parquet(str(self._staged.validation_path), self._schema_class.view_name, "warning")
         for issue in issues:
             logger.warning("pg referential check '%s': %s", issue.check, issue.message)
 
@@ -459,7 +470,7 @@ class BaseWriter(IdentityMixin):
         if self._schema_class.view_name != "psm" or not declared:
             return
         declared = declared.decode()
-        with pq.ParquetFile(self._validation_path) as file:
+        with pq.ParquetFile(self._staged.validation_path) as file:
             count = sum(_scan_format_violations(batch.column(0), declared) for batch in file.iter_batches(columns=["scan"]))
         self._log_validation_warnings(_scan_format_issues(declared, count, "psm", "warning"))
 
@@ -485,7 +496,7 @@ class BaseWriter(IdentityMixin):
         )
         connection = scratch_connection()
         try:
-            total_count, unique_count, null_count = connection.execute(query, [str(self._validation_path)]).fetchall()[0]
+            total_count, unique_count, null_count = connection.execute(query, [str(self._staged.validation_path)]).fetchall()[0]
         finally:
             connection.close()
 
@@ -508,7 +519,9 @@ class BaseWriter(IdentityMixin):
         for issue in issues:
             if issue.check not in self._warned_checks:
                 self._warned_checks.add(issue.check)
-                logger.warning("%s: %s check '%s': %s", self._path.name, self._schema_class.view_name, issue.check, issue.message)
+                logger.warning(
+                    "%s: %s check '%s': %s", self._staged.path.name, self._schema_class.view_name, issue.check, issue.message
+                )
 
     def _records_problem(self, records: list[dict], schema: pa.Schema) -> str | None:
         """Name the first column and row of *records* that the schema cannot hold."""
@@ -553,7 +566,7 @@ class BaseWriter(IdentityMixin):
 
     def _write_parquet(self, table: pa.Table) -> None:
         """Queue *table* behind the earlier tables and batches; full row groups reach the file."""
-        self._pending.add(self._packed(table))
+        self._buffered.pending.add(self._packed(table))
 
     def _packed(self, table: pa.Table) -> pa.Table:
         if self._columns.struct_layouts:
@@ -566,80 +579,16 @@ class BaseWriter(IdentityMixin):
 
         The first write also opens the file there, as measuring its encodings takes a while.
         """
-        self._wait_for_write()
-        if self._bare is not False:
-            table = self._bare_accessions(table)
-        if self._write_thread is None:
-            self._write_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qpx-writer")
-        self._write_in_flight = self._write_thread.submit(self._write_rows, table, group or row_group_rows(table))
+        self._staged.wait()
+        if self._bare.stored is not False:
+            table = self._bare.rewrite(table)
+        self._staged.submit(self._write_rows, table, group or row_group_rows(table))
 
     def _write_rows(self, table: pa.Table, row_group_size: int) -> None:
         """Write *table* in groups of *row_group_size* rows, opening the file encoded as it measures smallest."""
-        self._ensure_writer(table)
-        self._writer.write_table(table, row_group_size=row_group_size)
-
-    def _bare_accessions(self, table: pa.Table) -> pa.Table:
-        """*table* as the normalization post-pass rewrites it, once the first row groups have an accession to change.
-
-        The post-pass reads each row group back as one batch, fills the null pg_names of
-        every batch and writes each group as one chunk, encoded as its first group measures
-        smallest. A file whose first groups have nothing to change, or whose rows are so large
-        that the post-pass might cut its groups otherwise, is left to the post-pass.
-        """
-        from qpx.transforms.accession_normalizer import _normalize_table, table_changes
-        from qpx.transforms.protein_properties import _REWRITE_PROBE_ROWS
-
-        changes, changed = table_changes(table)
-        if self._bare is None:
-            row_bytes = ROW_GROUP_BYTES // ROW_GROUP_ROWS // 2
-            probe = table.slice(0, _REWRITE_PROBE_ROWS)
-            self._bare = (
-                bool(changes) and table.nbytes <= row_bytes * table.num_rows and probe.nbytes <= row_bytes * probe.num_rows
-            )
-            if not self._bare:
-                return table
-        self._bare_changed += changed
-        return _normalize_table(table.combine_chunks(), changes)
-
-    def _stamp_bare_footer(self, writer: ParallelParquetWriter) -> None:
-        """Give a file written with bare accessions the footer the normalization post-pass gives its rewrite."""
-        from qpx.transforms.accession_normalizer import _normalization_footer, wrote_bare
-        from qpx.transforms.protein_properties import rewritten_schema
-
-        written = pq.ParquetFile(pa.BufferReader(writer.footer_file()))
-        writer.replace_footer(rewritten_schema(written, _normalization_footer(written))[0])
-        wrote_bare(self._path)
-        logger.info("Stored bare accessions in %s as written (%d accession changes)", self._path.name, self._bare_changed)
-
-    def _wait_for_write(self) -> None:
-        """Block until the write in flight is done, raising its error."""
-        if self._write_in_flight is not None:
-            self._write_in_flight.result()
-            self._write_in_flight = None
-
-    def _settle_write(self) -> None:
-        """Let the write in flight end before its file is discarded; its error is the one already being handled."""
-        in_flight, self._write_in_flight = self._write_in_flight, None
-        if in_flight is not None:
-            in_flight.exception()
-
-    def _ensure_writer(self, sample: pa.Table):
-        """Open the staging file at the first write, encoded as *sample*, the first rows, measures smallest."""
-        if self._writer is None:
-            self._staging_path.parent.mkdir(parents=True, exist_ok=True)
-            self._writer = parquet_writer(
-                str(self._staging_path),
-                self._parquet_schema,
-                **self._parquet_write_options(sample),
-            )
-
-    def _parquet_write_options(self, sample: pa.Table) -> dict:
-        """Build ParquetWriter kwargs: codec level and, per leaf, the encoding smallest on *sample*.
-
-        Encoding-only and lossless: the schema and values are untouched, so
-        readers read the output unchanged.
-        """
-        return parquet_write_options(self._parquet_schema, self._compression, sample=sample)
+        if self._staged.writer is None:
+            self._staged.open(self._parquet_schema, table)
+        self._staged.writer.write_table(table, row_group_size=row_group_size)
 
     @property
     def footer_metadata(self) -> dict[bytes, bytes]:
@@ -734,4 +683,4 @@ class BaseWriter(IdentityMixin):
     def __exit__(self, exc_type, _exc_value, _traceback):
         # Preserve an exception raised inside the context instead of masking it
         # with validation of a partial output file.
-        self._close(validate=exc_type is None and not self._write_failed)
+        self._close(validate=exc_type is None and not self._staged.failed)

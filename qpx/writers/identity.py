@@ -148,11 +148,13 @@ class IdentityMixin:
 
     def _should_override_provided_id(self, _index: int, _composite_values: dict[str, list]) -> bool:
         """Return whether a producer id should be replaced for one row."""
-        return self._override_provided_ids
+        return self._identity.override_provided_ids
 
     def _keeps_every_id(self, table: pa.Table, id_field: str) -> bool:
         """Whether every row keeps its provided id, so the composite need not be read."""
-        return not self._override_provided_ids and id_field in table.column_names and table.column(id_field).null_count == 0
+        return (
+            not self._identity.override_provided_ids and id_field in table.column_names and table.column(id_field).null_count == 0
+        )
 
     def _derive_columns(self, table: pa.Table) -> pa.Table:
         """Fill the columns this view derives from the others; none by default."""
@@ -196,7 +198,7 @@ class IdentityMixin:
         # Python float (record path) or an already-cast float32 column (table path).
         composite_values = self._persisted_composite_values(table, composite)
         existing = table.column(id_field).to_pylist() if id_field in names else [None] * table.num_rows
-        override = self._override_provided_ids
+        override = self._identity.override_provided_ids
         any_provided = any(provided is not None for provided in existing)
         if override and "cv_params" not in names and any_provided:
             raise ValueError(f"override_provided_ids requires a 'cv_params' column to preserve provided {id_field} values")

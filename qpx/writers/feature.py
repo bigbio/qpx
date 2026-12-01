@@ -59,7 +59,7 @@ class FeatureWriter(BaseWriter):
 
     def _should_override_provided_id(self, index: int, composite_values: dict[str, list]) -> bool:
         """Use the natural composite only for identified Features."""
-        return self._override_provided_ids and bool(composite_values["peptidoform"][index])
+        return self._identity.override_provided_ids and bool(composite_values["peptidoform"][index])
 
     def _identity_values(
         self,
@@ -76,7 +76,7 @@ class FeatureWriter(BaseWriter):
             not peptidoform and existing[index] is None for index, peptidoform in enumerate(peptidoforms)
         )
         ids = super()._identity_values(existing, composite_values, composite, cv_lists, id_field)
-        if not self._override_provided_ids:
+        if not self._identity.override_provided_ids:
             return ids
 
         for index, peptidoform in enumerate(peptidoforms):

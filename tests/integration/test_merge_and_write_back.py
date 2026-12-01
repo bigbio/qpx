@@ -425,7 +425,7 @@ class TestSaveStructure:
     def test_a_typo_key_raises(self, tmp_path):
         with PgWriter(tmp_path / "x.pg.parquet") as writer:
             with pytest.raises(ValueError, match=r"keys outside the schema: \['anchr_protein'\]"):
-                writer.write_batch([{"anchr_protein": "P1"}] * writer._batch_size)
+                writer.write_batch([{"anchr_protein": "P1"}] * writer._buffered.batch_size)
 
     def test_an_unwritable_value_names_column_and_row(self, tmp_path):
         record = make_feature_record(sequence="PEPTIDEK", anchor_protein="P12345", run_file_name="run_a")

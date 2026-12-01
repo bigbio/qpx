@@ -139,15 +139,16 @@ class PgWriter(BaseWriter):
 
     def _buffer_rows(self, table: pa.Table) -> None:
         """Buffer exploded rows; full batches of ``batch_size`` rows are written as for any other view."""
-        self._buffer.append(table)
-        rows = sum(table.num_rows for table in self._buffer)
-        if rows < self._batch_size:
+        buffered = self._buffered
+        buffered.records.append(table)
+        rows = sum(table.num_rows for table in buffered.records)
+        if rows < buffered.batch_size:
             return
-        table = pa.concat_tables(self._buffer)
-        full = rows - rows % self._batch_size
-        for start in range(0, full, self._batch_size):
-            self._write_arrow_batch([table.slice(start, self._batch_size)])
-        self._buffer = [table.slice(full)] if full < rows else []
+        table = pa.concat_tables(buffered.records)
+        full = rows - rows % buffered.batch_size
+        for start in range(0, full, buffered.batch_size):
+            self._write_arrow_batch([table.slice(start, buffered.batch_size)])
+        buffered.records = [table.slice(full)] if full < rows else []
 
     def _write_arrow_batch(self, records: list[pa.Table]):
         """Write buffered exploded tables."""
