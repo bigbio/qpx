@@ -28,9 +28,9 @@ filled the way the specification defines them:
   types it may sit on) and no position. It is kept in ``modifications`` (the
   composition) and named in ``cv_params``; it is not placed in ``peptidoform``
   or ``mass_shifts``, because neither can state an unknown internal position.
-* **No proteoform-level q-value or quantification.** A PrSM's q-value, when the
-  producer reports one, is in ``additional_scores``; ``proteoform_qvalue`` and
-  ``intensity`` stay null.
+* **No proteoform-level q-value or quantification.** A match-level q-value the
+  producer reports fills ``qvalue``; ``proteoform_qvalue`` and ``intensity``
+  stay null.
 """
 
 from __future__ import annotations
@@ -49,6 +49,7 @@ from qpx.converters.mzml_spectra import MzmlPeaks
 from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
 from qpx.converters.ptm import AA_MASS, PROTON_MASS, build_proforma, canonical_mod_tag, unimod_mass
 from qpx.converters.utils import canonical_accession
+from qpx.core.cv_terms import CV_PSM_QVALUE_ACCESSIONS
 from qpx.core.data import TdProteoformSchema
 from qpx.core.data.identity import derive_composite_id, derive_id
 from qpx.core.files import run_file_stem
@@ -409,6 +410,22 @@ def _parse_result(result, ns: str) -> dict:
     }
 
 
+def _match_qvalue(cv_params: list[dict]) -> float | None:
+    """The match (PrSM/PSM)-level q-value of an SII, from its recognized CV terms.
+
+    Peptide-, protein-, proteoform- and isoform-level q-values are different
+    claims and are not used; a PEP is not a q-value.
+    """
+    for cv in cv_params:
+        if cv["accession"] not in CV_PSM_QVALUE_ACCESSIONS:
+            continue
+        try:
+            return float(cv["value"])
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def _representative(peptide_evidence: list[_Evidence]) -> _Evidence:
     """The evidence the scalar protein and termini come from.
 
@@ -489,7 +506,7 @@ def _prsm_record(
         "mass_shifts": annotation.mass_shifts or None,
         "variable_ptm_num": len(annotation.modifications),
         "unexpected_ptm_num": None,
-        "qvalue": None,
+        "qvalue": _match_qvalue(sii["cv_params"]),
         "proteoform_qvalue": None,
         "protein_qvalue": None,
         "e_value": None,

@@ -529,3 +529,29 @@ def test_a_namespaced_merge_of_one_proteoform_in_two_datasets(tmp_path):
     assert pq.ParquetFile(merged).metadata.metadata[b"scan_format"] == b"scan"
     assert pq.read_table(next((tmp_path / "merged").glob("*.td_proteoform.parquet"))).num_rows == 2
     assert _validation_issues(tmp_path / "merged") == set()
+
+
+def test_match_level_qvalue_fills_the_typed_column(tmp_path):
+    """A PSM-level q-value fills `qvalue`, which `Prsm.confident()` filters on; PEP and proteoform-level terms do not."""
+    cv_params = (
+        '<cvParam cvRef="MS" accession="MS:1002354" name="PSM-level q-value" value="0.001"/>'
+        '<cvParam cvRef="MS" accession="MS:1001493" name="percolator:PEP" value="0.5"/>'
+        '<cvParam cvRef="MS" accession="MS:1003129" name="proteoform-level Q-value" value="0.9"/>'
+    )
+    text = MZID.replace(
+        '<PeptideEvidenceRef peptideEvidence_ref="PE1"/>',
+        '<PeptideEvidenceRef peptideEvidence_ref="PE1"/>' + cv_params,
+        1,
+    )
+    out = _convert(tmp_path, text)
+    rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
+    matching = next(row for row in rows if row["scan"] == [42])
+    assert matching["qvalue"] == pytest.approx(0.001)
+
+    import qpx
+
+    ds = qpx.open_dataset(str(out))
+    try:
+        assert ds.prsm.confident(0.01).count() == 1  # only the scan with the q-value
+    finally:
+        ds.close()

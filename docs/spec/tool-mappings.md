@@ -139,7 +139,7 @@ The top-down views ([PrSM](prsm.md), [Top-Down Proteoform](td-proteoform.md)) re
 | `protein_accessions` / `protein_accession` | `fasta_seq/seq_name` | `PeptideEvidence@dBSequence_ref` → `DBSequence@accession` | Bare UniProt accession; a decoy marker stays. mzIdentML lists every evidence; `protein_accession`, the termini and the flanks come from the smallest target accession |
 | `protein_start` / `protein_end` | `start_pos` / `end_pos` | `PeptideEvidence@start/end` | TopPIC is 0-based; QPX is 1-based and inclusive |
 | `prev_amino_acid` / `next_amino_acid` | the residues before the first and after the last dot of `proteo_match_seq` | `PeptideEvidence@pre/post` | Null at a protein terminus |
-| `qvalue` | `fdr` | — | PrSM-level |
+| `qvalue` | `fdr` | match-level q-value CV terms (PSM-level q-value, percolator Q value, MS-GF/MSPathFinder/OpenMS/ProSight match q-values) | PrSM-level; peptide-, protein-, proteoform- and isoform-level q-values and PEPs do not fill it |
 | `proteoform_qvalue` | `proteoform_fdr` | — | Proteoform-level |
 | `protein_qvalue` | `protein_fdr` | — | Newer TopPIC versions |
 | `e_value` / `p_value` | `extreme_value/e_value` / `extreme_value/p_value` | — | --- |
