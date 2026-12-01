@@ -72,6 +72,30 @@ class TestParseNativeId:
         assert _parse_native_id(native_id) == (scan, "nativeId")
 
 
+class TestPrefixedNamespace:
+    """A writer may bind the mzIdentML namespace to a prefix (mzid:MzIdentML) instead of the default."""
+
+    def test_prefixed_file_converts_like_the_default_one(self, tmp_path):
+        import gzip
+        import re
+
+        name = "Xlink_EDC_mzIdentML_1_3_0_draft.mzid.gz"
+        with gzip.open(XL_EXAMPLES / name, "rt", encoding="utf-8") as source:
+            text = source.read()
+        text = re.sub(r'xmlns="([^"]+)"', r'xmlns:mzid="\1"', text, count=1)
+        text = re.sub(r"<(/?)(?![?!])([A-Za-z][\w.-]*)", r"<\1mzid:\2", text)
+        prefixed = tmp_path / "prefixed"
+        prefixed.mkdir()
+        with gzip.open(prefixed / name, "wt", encoding="utf-8") as target:
+            target.write(text)
+        (tmp_path / "default").mkdir()
+        (tmp_path / "with_prefix").mkdir()
+
+        expected = _convert(name, tmp_path / "default")
+        table = _convert(name, tmp_path / "with_prefix", examples_dir=prefixed)
+        assert expected.num_rows > 0
+        assert table.equals(expected)
+
 
 class TestGroupSiis:
     def _make_sii(self, sii_id, cv_params=None):

@@ -42,7 +42,8 @@ class MzidDocument:
     def attach(self, root) -> None:
         """Take the tree as parsed so far: everything up to the first result."""
         self.root = root
-        self.ns = root.nsmap.get(None, "")
+        # The namespace of the root element, whether it is the default one or has a prefix (mzid:MzIdentML).
+        self.ns = root.nsmap.get(root.prefix, "")
         accessions = {d.get("id"): d.get("accession", d.get("id")) for d in root.iter(f"{{{self.ns}}}DBSequence")}
         self.decoy_sequences = {
             evidence.get("dBSequence_ref")
