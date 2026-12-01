@@ -106,7 +106,6 @@ def prsm_record(prsm: ToppicPrsm, *, label: str | None = None) -> dict:
         "protein_qvalue": prsm.protein_qvalue,
         "e_value": prsm.e_value,
         "p_value": prsm.p_value,
-        "pass_threshold": None,
         "is_decoy": annotation.is_decoy,
         "rt": prsm.rt,
         "sample_feature_id": prsm.sample_feature_id,
@@ -132,6 +131,7 @@ class _ProteoformSummary:
     proteoform_qvalue: float | None = None
 
     def add(self, prsm: ToppicPrsm) -> None:
+        """Add one PrSM: its run, its distinct feature and its q-values."""
         self.psm_count += 1
         self.runs.add(prsm.run_file_name)
         if prsm.sample_feature_id is not None and prsm.sample_feature_id not in self.features:
@@ -150,6 +150,11 @@ def _best(current: float | None, candidate: float | None) -> float | None:
 
 class ToppicConverter(BaseConverter, BaseOrchestrator):
     """Convert TopPIC PrSM (and optionally proteoform) XML to QPX views."""
+
+    def __init__(self, *args, **kwargs):
+        """Initialize the converter; ``_tool_version`` is filled from the first PrSM."""
+        super().__init__(*args, **kwargs)
+        self._tool_version: str | None = None
 
     def convert(
         self,
@@ -182,7 +187,6 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
         output_folder.mkdir(parents=True, exist_ok=True)
         summaries: dict[int, _ProteoformSummary] = {}
         peaks = MzmlPeaks(mzml_dir) if mzml_dir is not None else None
-        self._tool_version: str | None = None
 
         # The proteoform file is the producer's cutoff result: it decides which
         # proteoforms the dataset reports, and the PrSMs of the others are left out

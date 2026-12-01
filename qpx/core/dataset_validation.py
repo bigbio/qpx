@@ -40,8 +40,36 @@ from qpx.core.label_validation import (
     run_sample_issues,
 )
 from qpx.core.ontology_fields import ontology_field_issues
+from qpx.core.sql import sql_build
 
 _log = logging.getLogger("qpx.dataset")
+
+# Shape checks of the top-down views, as constant SQL templates. `$view` is
+# substituted by sql_build, which quotes and validates the identifier.
+_TOP_DOWN_SHAPE_SQL = {
+    "invalid_protein_span": (
+        "protein_end",
+        "SELECT count(*) FROM $view WHERE protein_start < 1 OR protein_end < protein_start "
+        "OR protein_end - protein_start + 1 <> length(sequence)",
+        "have a protein_start/protein_end that does not span their sequence",
+        ("protein_start", "protein_end", "sequence"),
+    ),
+    "modification_position_present": (
+        "modifications",
+        "SELECT count(*) FROM $view WHERE len(list_filter(coalesce(modifications, []), "
+        "lambda x: x.positions IS NOT NULL AND len(x.positions) > 0)) > 0",
+        "carry modification positions; the localisation belongs in mass_shifts",
+        ("modifications",),
+    ),
+    "invalid_mass_shift_range": (
+        "mass_shifts",
+        "SELECT count(*) FROM (SELECT v.sequence, UNNEST(v.mass_shifts) AS s FROM $view v "
+        "WHERE v.mass_shifts IS NOT NULL) t WHERE s.left_bp_pos < 1 OR s.right_bp_pos < s.left_bp_pos "
+        "OR s.right_bp_pos > length(sequence)",
+        "have a mass shift outside the proteoform or with a reversed range",
+        ("mass_shifts", "sequence"),
+    ),
+}
 
 
 def _verify_one_file(
@@ -378,40 +406,10 @@ class _DatasetValidationMixin:
         """
         severity = "error" if strict else "warning"
         columns = _view_columns(self._engine, view)
-        checks = [
-            (
-                "invalid_protein_span",
-                "protein_end",
-                "protein_start < 1 OR protein_end < protein_start OR protein_end - protein_start + 1 <> length(sequence)",
-                "have a protein_start/protein_end that does not span their sequence",
-                ("protein_start", "protein_end", "sequence"),
-            ),
-            (
-                "modification_position_present",
-                "modifications",
-                "len(list_filter(coalesce(modifications, []), lambda x: x.positions IS NOT NULL AND len(x.positions) > 0)) > 0",
-                "carry modification positions; the localisation belongs in mass_shifts",
-                ("modifications",),
-            ),
-            (
-                "invalid_mass_shift_range",
-                "mass_shifts",
-                "s.left_bp_pos < 1 OR s.right_bp_pos < s.left_bp_pos OR s.right_bp_pos > length(sequence)",
-                "have a mass shift outside the proteoform or with a reversed range",
-                ("mass_shifts", "sequence"),
-            ),
-        ]
-        for check, column, predicate, what, needed in checks:
+        for check, (column, template, what, needed) in _TOP_DOWN_SHAPE_SQL.items():
             if not set(needed) <= columns:
                 continue
-            sql = (
-                f'SELECT count(*) FROM "{view}" WHERE {predicate}'
-                if column != "mass_shifts"
-                else (
-                    f'SELECT count(*) FROM (SELECT v.sequence, UNNEST(v.mass_shifts) AS s FROM "{view}" v '
-                    f"WHERE v.mass_shifts IS NOT NULL) t WHERE {predicate}"
-                )
-            )
+            sql = sql_build(template, view=view)
             try:
                 count = self._engine.execute(sql).fetchall()[0][0]
             except duckdb.Error as exc:

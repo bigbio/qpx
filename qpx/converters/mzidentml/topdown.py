@@ -105,20 +105,28 @@ class _Annotation:
 
 
 @dataclass
-class _Summary:
-    """What the PrSMs of one proteoform establish, for its ``td_proteoform`` row."""
+class _EvidenceContext:
+    """The protein and termini of a proteoform, from its representative evidence."""
 
-    annotation: _Annotation
     protein_accession: str
     protein_start: int
     protein_end: int
     prev_amino_acid: str | None
     next_amino_acid: str | None
     is_decoy: bool
+
+
+@dataclass
+class _Summary:
+    """What the PrSMs of one proteoform establish, for its ``td_proteoform`` row."""
+
+    annotation: _Annotation
+    context: _EvidenceContext
     psm_count: int = 0
     runs: set[str] = field(default_factory=set)
 
     def add(self, record: dict) -> None:
+        """Add one PrSM and the run it was measured in."""
         self.psm_count += 1
         self.runs.add(record["run_file_name"])
 
@@ -193,6 +201,39 @@ def _parse_spectra_data(root, ns: str) -> dict[str, tuple[str, str]]:
     }
 
 
+def _n_terminal_form(acetylated: bool, start: int | None, pre: str | None) -> str | None:
+    """The chemistry of the proteoform N-terminus, as the form annotation."""
+    if acetylated:
+        if start in (None, 1):
+            return "M_ACETYLATION"
+        return "NME_ACETYLATION" if start == 2 else "N_ACETYLATION"
+    if start == 2 or (start is None and pre == "M"):
+        return "NME"
+    return None
+
+
+def _single_residue_shift(modification: _Modification, sequence: str) -> dict:
+    """The ``mass_shift`` entry of a modification the producer localised to one residue."""
+    position = modification.location
+    return {
+        "left_bp_pos": position,
+        "right_bp_pos": position,
+        "shift": modification.mass or 0.0,
+        "alterations": [
+            {
+                "left_bp_pos": position,
+                "right_bp_pos": position,
+                "alteration_type": "modification",
+                "mass": modification.mass or 0.0,
+                "original_amino_acid": None,
+                "modified_amino_acid": sequence[position - 1],
+                "modification_name": modification.name,
+                "modification_accession": modification.accession,
+            }
+        ],
+    }
+
+
 def _annotation(sequence: str, modifications: list[_Modification], start: int | None, pre: str | None) -> _Annotation:
     """Build the ProForma, composition, mass shifts and N-terminal form of one proteoform.
 
@@ -207,16 +248,7 @@ def _annotation(sequence: str, modifications: list[_Modification], start: int | 
     """
     length = len(sequence)
     acetylated = any(modification.tag == _ACETYL_TAG and modification.location == 0 for modification in modifications)
-    if acetylated and start in (None, 1):
-        n_terminal_form = "M_ACETYLATION"
-    elif acetylated and start == 2:
-        n_terminal_form = "NME_ACETYLATION"
-    elif acetylated:
-        n_terminal_form = "N_ACETYLATION"
-    elif start == 2 or (start is None and pre == "M"):
-        n_terminal_form = "NME"
-    else:
-        n_terminal_form = None
+    n_terminal_form = _n_terminal_form(acetylated, start, pre)
     form_is_acetylation = n_terminal_form is not None and "ACETYLATION" in n_terminal_form
 
     composition: list[dict] = []
@@ -236,34 +268,13 @@ def _annotation(sequence: str, modifications: list[_Modification], start: int | 
             if modification.residues:
                 cv_params.append({"cv_name": "mzid_unlocated_residues", "cv_value": modification.residues})
             continue
-        if modification.location == 0:
-            proforma_tags.append((0, modification.tag))
-            signature.append(f"N:{modification.tag}")
-        elif modification.location > length:
-            proforma_tags.append((length + 1, modification.tag))
-            signature.append(f"C:{modification.tag}")
-        else:
-            proforma_tags.append((modification.location, modification.tag))
+        position = modification.location
+        proforma_tags.append((position if position <= length else length + 1, modification.tag))
+        if 0 < position <= length:
             signature.append(modification.tag)
-            mass_shifts.append(
-                {
-                    "left_bp_pos": modification.location,
-                    "right_bp_pos": modification.location,
-                    "shift": modification.mass or 0.0,
-                    "alterations": [
-                        {
-                            "left_bp_pos": modification.location,
-                            "right_bp_pos": modification.location,
-                            "alteration_type": "modification",
-                            "mass": modification.mass or 0.0,
-                            "original_amino_acid": None,
-                            "modified_amino_acid": sequence[modification.location - 1],
-                            "modification_name": modification.name,
-                            "modification_accession": modification.accession,
-                        }
-                    ],
-                }
-            )
+            mass_shifts.append(_single_residue_shift(modification, sequence))
+        else:
+            signature.append(("N:" if position == 0 else "C:") + modification.tag)
 
     if form_is_acetylation:
         signature.append(f"N:{_ACETYL_TAG}")
@@ -423,30 +434,31 @@ def _prsm_record(
     }
 
 
-def _td_record(proteoform_id: int, summary: _Summary) -> dict:
+def _td_record(summary: _Summary) -> dict:
     """The ``td_proteoform`` row of one proteoform.
 
     ``proteoform_id`` is left null: the writer derives it from the composite, so
     its footer records a derived identity and ``--check-identity`` can verify it.
     """
     annotation = summary.annotation
+    context = summary.context
     return {
         "proteoform_id": None,
         "sequence": annotation.sequence,
         "peptidoform": annotation.peptidoform,
         "modifications": annotation.modifications or None,
         "modification_signature": annotation.signature,
-        "protein_accession": summary.protein_accession,
-        "protein_start": summary.protein_start,
-        "protein_end": summary.protein_end,
-        "prev_amino_acid": summary.prev_amino_acid,
-        "next_amino_acid": summary.next_amino_acid,
+        "protein_accession": context.protein_accession,
+        "protein_start": context.protein_start,
+        "protein_end": context.protein_end,
+        "prev_amino_acid": context.prev_amino_acid,
+        "next_amino_acid": context.next_amino_acid,
         "n_terminal_form": annotation.n_terminal_form,
         "mass_shifts": annotation.mass_shifts or None,
         "proteoform_mass": None,
         "proteoform_qvalue": None,
         "psm_count": summary.psm_count,
-        "is_decoy": summary.is_decoy,
+        "is_decoy": context.is_decoy,
         "grouped_runs": sorted(summary.runs),
         "label": None,
         "intensity": None,
@@ -516,78 +528,15 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
         """
         output_folder = Path(output_folder)
         output_folder.mkdir(parents=True, exist_ok=True)
-        document = MzidDocument()
-        summaries: dict[int, _Summary] = {}
-        path = output_folder / f"{output_prefix}.prsm.parquet"
-        total = 0
-        sections: dict | None = None
-        peaks: MzmlPeaks | None = None
-        schemes: set[str | None] = set()
-        with PrsmWriter(path, creator="mzidentml") as writer:
-            batch: list[dict] = []
-            for result in stream_results(mzid_path, document):
-                if sections is None:
-                    if not looks_top_down(document):
-                        logger.warning(
-                            "%s does not look top-down (few peptides span the protein); converting it as "
-                            "top-down anyway. Omit --top-down to convert a bottom-up file.",
-                            mzid_path,
-                        )
-                    sections = self._sections(document)
-                    document.release_sequences()
-                    if include_spectra:
-                        peaks = MzmlPeaks(mzml_dir, locations={stem: location for stem, location in sections["runs"].values()})
-                parsed = _parse_result(result, document.ns)
-                schemes.add(parsed["scan_scheme"])
-                for sii in parsed["siis"]:
-                    if rank1_only and sii["rank"] > 1:
-                        continue
-                    record = _prsm_record(sii, parsed, sections["sequences"], sections["evidence"], sections["runs"])
-                    if record is None:
-                        continue
-                    if peaks is not None and record["scan"]:
-                        record["mz_array"], record["intensity_array"] = peaks.arrays(
-                            record["run_file_name"], record["scan"][0], parsed["scan_scheme"]
-                        )
-                    summary = summaries.get(record["proteoform_id"])
-                    if summary is None:
-                        evidence = sections["evidence"][sii["peptide_evidence_refs"][0]]
-                        summary = summaries[record["proteoform_id"]] = _Summary(
-                            annotation=_annotation(
-                                record["sequence"],
-                                sections["sequences"][sii["peptide_ref"]][1],
-                                evidence.start,
-                                evidence.pre,
-                            ),
-                            protein_accession=record["protein_accessions"][0],
-                            protein_start=record["protein_start"],
-                            protein_end=record["protein_end"],
-                            prev_amino_acid=record["prev_amino_acid"],
-                            next_amino_acid=record["next_amino_acid"],
-                            is_decoy=record["is_decoy"],
-                        )
-                    summary.add(record)
-                    batch.append(record)
-                    total += 1
-                    if len(batch) >= _BATCH:
-                        writer.write_batch(batch)
-                        batch = []
-            if batch:
-                writer.write_batch(batch)
-            if len(schemes) == 1 and None not in schemes:
-                writer.set_scan_format(next(iter(schemes)))
-            if peaks is not None:
-                if peaks.attached:
-                    writer.add_footer_metadata({b"spectrum_content": b"all_peaks"})
-                peaks.clear()
-        logger.info("Wrote %d PrSMs of %d proteoform(s) to %s", total, len(summaries), path)
-
-        td_path = output_folder / f"{output_prefix}.td_proteoform.parquet"
-        records = [_td_record(proteoform_id, summary) for proteoform_id, summary in summaries.items()]
-        with TdProteoformWriter(td_path, creator="mzidentml") as writer:
-            for start in range(0, len(records), _BATCH):
-                writer.write_batch(records[start : start + _BATCH])
-        logger.info("Wrote %d proteoforms to %s", len(records), td_path)
+        summaries, sections = self._write_prsms(
+            mzid_path,
+            output_folder,
+            output_prefix,
+            rank1_only=rank1_only,
+            include_spectra=include_spectra,
+            mzml_dir=mzml_dir,
+        )
+        self._write_proteoforms(summaries, output_folder, output_prefix)
         self._write_runs(output_folder, output_prefix, sections)
 
         software_name, software_version = (sections or {}).get("software", (None, None))
@@ -612,6 +561,114 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
             provenance_records=provenance,
         )
         return output_folder
+
+    def _write_prsms(
+        self,
+        mzid_path: str | Path,
+        output_folder: Path,
+        output_prefix: str,
+        *,
+        rank1_only: bool,
+        include_spectra: bool,
+        mzml_dir: str | Path | None,
+    ) -> tuple[dict[int, _Summary], dict | None]:
+        """Write ``prsm.parquet``; return the proteoform summaries and the file's sections."""
+        document = MzidDocument()
+        summaries: dict[int, _Summary] = {}
+        path = output_folder / f"{output_prefix}.prsm.parquet"
+        total = 0
+        sections: dict | None = None
+        peaks: MzmlPeaks | None = None
+        schemes: set[str | None] = set()
+        with PrsmWriter(path, creator="mzidentml") as writer:
+            batch: list[dict] = []
+            for result in stream_results(mzid_path, document):
+                if sections is None:
+                    self._warn_if_not_top_down(mzid_path, document)
+                    sections = self._sections(document)
+                    document.release_sequences()
+                    if include_spectra:
+                        peaks = MzmlPeaks(mzml_dir, locations=dict(sections["runs"].values()))
+                parsed = _parse_result(result, document.ns)
+                schemes.add(parsed["scan_scheme"])
+                for sii in parsed["siis"]:
+                    record = self._record(sii, parsed, sections, rank1_only, peaks)
+                    if record is None:
+                        continue
+                    self._add_summary(summaries, record, sii, sections)
+                    batch.append(record)
+                    total += 1
+                    if len(batch) >= _BATCH:
+                        writer.write_batch(batch)
+                        batch = []
+            if batch:
+                writer.write_batch(batch)
+            if len(schemes) == 1 and None not in schemes:
+                writer.set_scan_format(next(iter(schemes)))
+            if peaks is not None:
+                if peaks.attached:
+                    writer.add_footer_metadata({b"spectrum_content": b"all_peaks"})
+                peaks.clear()
+        logger.info("Wrote %d PrSMs of %d proteoform(s) to %s", total, len(summaries), path)
+        return summaries, sections
+
+    @staticmethod
+    def _warn_if_not_top_down(mzid_path: str | Path, document: MzidDocument) -> None:
+        """Warn when a file passed as top-down does not look like one."""
+        if not looks_top_down(document):
+            logger.warning(
+                "%s does not look top-down (few peptides span the protein); converting it as "
+                "top-down anyway. Omit --top-down to convert a bottom-up file.",
+                mzid_path,
+            )
+
+    @staticmethod
+    def _record(sii: dict, parsed: dict, sections: dict, rank1_only: bool, peaks: MzmlPeaks | None) -> dict | None:
+        """The prsm record of one SII, with its peaks when they are attached."""
+        if rank1_only and sii["rank"] > 1:
+            return None
+        record = _prsm_record(sii, parsed, sections["sequences"], sections["evidence"], sections["runs"])
+        if record is None:
+            return None
+        if peaks is not None and record["scan"]:
+            record["mz_array"], record["intensity_array"] = peaks.arrays(
+                record["run_file_name"], record["scan"][0], parsed["scan_scheme"]
+            )
+        return record
+
+    @staticmethod
+    def _add_summary(summaries: dict[int, _Summary], record: dict, sii: dict, sections: dict) -> None:
+        """Add the record to its proteoform's summary, creating the summary once."""
+        summary = summaries.get(record["proteoform_id"])
+        if summary is None:
+            evidence = sections["evidence"][sii["peptide_evidence_refs"][0]]
+            summary = summaries[record["proteoform_id"]] = _Summary(
+                annotation=_annotation(
+                    record["sequence"],
+                    sections["sequences"][sii["peptide_ref"]][1],
+                    evidence.start,
+                    evidence.pre,
+                ),
+                context=_EvidenceContext(
+                    protein_accession=record["protein_accessions"][0],
+                    protein_start=record["protein_start"],
+                    protein_end=record["protein_end"],
+                    prev_amino_acid=record["prev_amino_acid"],
+                    next_amino_acid=record["next_amino_acid"],
+                    is_decoy=record["is_decoy"],
+                ),
+            )
+        summary.add(record)
+
+    @staticmethod
+    def _write_proteoforms(summaries: dict[int, _Summary], output_folder: Path, output_prefix: str) -> None:
+        """Write ``td_proteoform.parquet`` from the PrSM summaries."""
+        path = output_folder / f"{output_prefix}.td_proteoform.parquet"
+        records = [_td_record(summary) for summary in summaries.values()]
+        with TdProteoformWriter(path, creator="mzidentml") as writer:
+            for start in range(0, len(records), _BATCH):
+                writer.write_batch(records[start : start + _BATCH])
+        logger.info("Wrote %d proteoforms to %s", len(records), path)
 
     @staticmethod
     def _write_runs(output_folder: Path, output_prefix: str, sections: dict | None) -> None:

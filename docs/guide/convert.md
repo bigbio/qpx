@@ -749,7 +749,7 @@ See [PrSM](../spec/prsm.md) and [Top-Down Proteoforms](../spec/td-proteoform.md)
 ### Parameters {#toppic-parameters}
 
 | Parameter | Description | Default |
-|-----------|-------------|---------|
+| --- | --- | --- |
 | `--prsm-path` | TopPIC PrSM XML (required) | --- |
 | `--proteoform-path` | TopPIC proteoform XML; the cutoff result | Aggregate from the PrSMs |
 | `--output-folder` | Output directory | Current directory |

@@ -98,7 +98,7 @@ def strip_annotations(text: str) -> str:
 
 
 @dataclass
-class ProteoformAnnotation:
+class ProteoformAnnotation:  # pylint: disable=too-many-instance-attributes
     """A TopPIC proteoform: protein, termini, sequence, modifications and mass shifts."""
 
     protein_accession: str
@@ -126,6 +126,7 @@ class ProteoformAnnotation:
 
     @property
     def is_decoy(self) -> bool:
+        """Whether the protein accession carries a decoy marker."""
         return bool(_DECOY_PREFIX.match(self.protein_accession))
 
     @property
@@ -359,7 +360,7 @@ def parse_proteoform(element) -> ProteoformAnnotation:
 
 
 @dataclass
-class ToppicPrsm:
+class ToppicPrsm:  # pylint: disable=too-many-instance-attributes
     """One ``prsm`` element: a spectrum matched to a proteoform."""
 
     prsm_id: int
