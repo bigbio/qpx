@@ -18,12 +18,11 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-import pandas as pd
-
 from qpx.converters.base import resolve_columns
 from qpx.converters.cdap.base_adapter import CdapBaseAdapter
 from qpx.converters.cdap.constants import CANONICAL_LABELS
 from qpx.converters.mappings import get_field_mappings
+from qpx.core.lazy_pandas import pd
 from qpx.writers.feature import FeatureWriter
 
 _FEATURE_MAP = get_field_mappings("cdap", "feature")
@@ -104,7 +103,8 @@ class CdapFeatureAdapter(CdapBaseAdapter):
         The query relies on Python-side per-row helpers for protein parsing,
         modification re-parsing, and intensity ``intensity/ppm`` extraction,
         so it returns row arrays for the aggregated PSMs rather than a single
-        canonical value where multiple PSMs disagree.
+        canonical value where multiple PSMs disagree. A hash aggregate returns
+        its groups in no fixed order: they come out in the order of their keys.
         """
         typed_cols = self._typed_select_columns(actual_cols, channel_cols)
         has_precursor_area = "PrecursorArea" in actual_cols
@@ -125,10 +125,17 @@ class CdapFeatureAdapter(CdapBaseAdapter):
             f'    WHERE "PeptideSequence" IS NOT NULL '
             f'AND "QueryCharge" IS NOT NULL\n'
             f"    {ambiguous_filter}"
+            f"),\n"
+            f"ranked AS (\n"
+            f"    SELECT *, row_number() OVER (\n"
+            f"        PARTITION BY peptide_raw, charge, file_name ORDER BY {self._best_order(has_precursor_area)}\n"
+            f"    ) AS best_rank\n"
+            f"    FROM typed\n"
             f")\n"
             f"SELECT\n            {agg_block}\n"
-            f"FROM typed\n"
-            f"GROUP BY peptide_raw, charge, file_name"
+            f"FROM ranked\n"
+            f"GROUP BY peptide_raw, charge, file_name\n"
+            f"ORDER BY peptide_raw, charge, file_name"
         )
 
     @staticmethod
@@ -329,16 +336,10 @@ class CdapFeatureAdapter(CdapBaseAdapter):
             )
         return typed_cols
 
-    def _aggregation_columns(self, has_precursor_area: bool, channel_cols: list[str]) -> list[str]:
-        """Build representative and summed feature columns."""
-        # Representative fields must all come from the SAME best PSM row --
-        # independent ``arg_min`` per column produced a "Frankenstein" record
-        # (scan/observed_mz/rt from different PSMs) on tied or NULL Evalue.
-        # Applying one total ORDER BY to every ``first()`` guarantees a single
-        # source row. Include every representative payload field so even PSMs
-        # tied on e-value/scan/mz/RT select the same row independently of input
-        # order.
-        best_order_fields = [
+    @staticmethod
+    def _best_order(has_precursor_area: bool) -> str:
+        """The order of the PSMs of a feature, best first: a total order over every representative field."""
+        fields = [
             "evalue ASC NULLS LAST",
             "scan_num ASC NULLS LAST",
             "observed_mz ASC NULLS LAST",
@@ -352,31 +353,42 @@ class CdapFeatureAdapter(CdapBaseAdapter):
             "protein_cell ASC NULLS LAST",
         ]
         if has_precursor_area:
-            best_order_fields.append("precursor_area ASC NULLS LAST")
-        best_order = ", ".join(best_order_fields)
+            fields.append("precursor_area ASC NULLS LAST")
+        return ", ".join(fields)
+
+    def _aggregation_columns(self, has_precursor_area: bool, channel_cols: list[str]) -> list[str]:
+        """Build representative and summed feature columns."""
+        # Representative fields must all come from the SAME best PSM row --
+        # independent ``arg_min`` per column produced a "Frankenstein" record
+        # (scan/observed_mz/rt from different PSMs) on tied or NULL Evalue.
+        # They are all taken from the PSM ranked first by one total order
+        # (``best_rank``), which includes every representative payload field so
+        # even PSMs tied on e-value/scan/mz/RT give the same values independently
+        # of input order.
+        best = "FILTER (WHERE best_rank = 1)"
         agg_cols: list[str] = [
             "peptide_raw",
             "charge",
             "file_name",
-            f"first(scan_num ORDER BY {best_order}) AS best_scan",
-            f"first(observed_mz ORDER BY {best_order}) AS best_observed_mz",
-            f"first(original_mz ORDER BY {best_order}) AS best_original_mz",
-            f"first(ppm ORDER BY {best_order}) AS best_ppm",
-            f"first(rt ORDER BY {best_order}) AS best_rt",
-            f"first(evalue ORDER BY {best_order}) AS best_evalue",
-            f"first(msgf ORDER BY {best_order}) AS best_msgf",
-            f"first(denovo ORDER BY {best_order}) AS best_denovo",
-            f"first(qvalue ORDER BY {best_order}) AS best_qvalue",
-            f"first(pep_qvalue ORDER BY {best_order}) AS best_pep_qvalue",
-            f"list(protein_cell ORDER BY {best_order}) AS protein_cells",
+            f"first(scan_num) {best} AS best_scan",
+            f"first(observed_mz) {best} AS best_observed_mz",
+            f"first(original_mz) {best} AS best_original_mz",
+            f"first(ppm) {best} AS best_ppm",
+            f"first(rt) {best} AS best_rt",
+            f"first(evalue) {best} AS best_evalue",
+            f"first(msgf) {best} AS best_msgf",
+            f"first(denovo) {best} AS best_denovo",
+            f"first(qvalue) {best} AS best_qvalue",
+            f"first(pep_qvalue) {best} AS best_pep_qvalue",
+            "list(protein_cell ORDER BY best_rank) AS protein_cells",
             "count(*) AS psm_count",
         ]
         if has_precursor_area:
-            agg_cols.append(f"first(precursor_area ORDER BY {best_order}) AS best_precursor_area")
-        # SUM pre-extracted intensities directly in SQL.
+            agg_cols.append(f"first(precursor_area) {best} AS best_precursor_area")
+        # Summed in value order: a parallel SUM adds in no fixed order, which can change the last bit of a sum.
         for col in channel_cols:
             alias = self._safe_channel_alias(col)
-            agg_cols.append(f"SUM({alias}) AS {alias}")
+            agg_cols.append(f"list_sum(list_sort(list({alias}))) AS {alias}")
         return agg_cols
 
     def _feature_cv_params(self, row: dict, experiment_type: str) -> list[dict]:

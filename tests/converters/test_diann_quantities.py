@@ -3,6 +3,7 @@
 import logging
 
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -236,7 +237,10 @@ def test_pg_zero_maxlfq_is_null_and_warns(tmp_path, caplog):
 
 
 def test_pg_carries_the_spec_mapped_quantities_and_scores(tmp_path):
-    """pg.md maps PG.Normalised, PG.TopN, Genes.MaxLFQ(.Unique) and the QuantUMS qualities."""
+    """pg.md maps PG.Normalised, PG.TopN, Genes.MaxLFQ(.Unique) and the QuantUMS qualities.
+
+    DIA-NN 1.8 reports Genes.Quantity and Genes.Normalised too.
+    """
     row = _row(
         **{
             "PG.Quantity": 1000.0,
@@ -244,6 +248,8 @@ def test_pg_carries_the_spec_mapped_quantities_and_scores(tmp_path):
             "PG.TopN": 0.0,
             "Genes.MaxLFQ": 880.0,
             "Genes.MaxLFQ.Unique": 870.0,
+            "Genes.Quantity": 860.0,
+            "Genes.Normalised": 850.0,
             "PG.MaxLFQ.Quality": 0.8,
             "Genes.MaxLFQ.Quality": 0.7,
             "Lib.PG.Q.Value": 0.005,
@@ -256,7 +262,14 @@ def test_pg_carries_the_spec_mapped_quantities_and_scores(tmp_path):
     additional = {entry["intensity_name"]: entry["intensity_value"] for entry in pg["additional_intensities"][0]["intensities"]}
     scores = {score["score_name"]: (score["score_value"], score["higher_better"]) for score in pg["additional_scores"]}
     assert pg["intensity"] == 1000.0
-    assert additional == {"maxlfq": 900.0, "normalize_intensity": 950.0, "genes_maxlfq": 880.0, "genes_maxlfq_unique": 870.0}
+    assert additional == {
+        "maxlfq": 900.0,
+        "normalize_intensity": 950.0,
+        "genes_maxlfq": 880.0,
+        "genes_maxlfq_unique": 870.0,
+        "genes_quantity": 860.0,
+        "genes_normalize_intensity": 850.0,
+    }
     assert scores["pg_maxlfq_quality"] == (pytest.approx(0.8), True)
     assert scores["genes_maxlfq_quality"] == (pytest.approx(0.7), True)
     assert scores["lib_pg_qvalue"] == (pytest.approx(0.005), False)
@@ -264,6 +277,41 @@ def test_pg_carries_the_spec_mapped_quantities_and_scores(tmp_path):
     # PG.Q.Value is the pg_qvalue column only (#377).
     assert pg["pg_qvalue"] == pytest.approx(0.002)
     assert "pg_qvalue" not in scores
+
+
+def test_pg_annotation_is_the_first_in_report_order(tmp_path):
+    """A group's names and genes come from its first annotated report row, however DuckDB orders a batch.
+
+    Once a report spans row groups and threads, DuckDB returns a batch's rows in no
+    fixed order, and the first non-empty annotation changed from run to run.
+    """
+    groups = [f"P{index}" for index in range(1, 21)]
+    # The first row group ends with the first annotated rows; DuckDB reads the
+    # later row groups, annotated differently, while it is still on the first.
+    blocks = [("", 500), (".first", 1), (".later", 3500)]
+    columns = {name: [value] * (len(groups) * sum(repeats for _, repeats in blocks)) for name, value in _row().items()}
+    columns["Protein.Group"] = columns["Protein.Ids"] = groups * sum(repeats for _, repeats in blocks)
+    columns["Protein.Names"] = [
+        suffix and f"N{group}{suffix}" for suffix, repeats in blocks for _ in range(repeats) for group in groups
+    ]
+    columns["Genes"] = [suffix and f"G{group}{suffix}" for suffix, repeats in blocks for _ in range(repeats) for group in groups]
+    report = tmp_path / "report.parquet"
+    pq.write_table(pa.table(columns), report, row_group_size=len(groups) * 501)
+    output = tmp_path / "out.pg.parquet"
+    with DiannPgAdapter(duckdb_threads=8) as adapter:
+        adapter.convert(diann_report=str(report), pg_matrix_path=None, output_path=str(output))
+
+    out = read_view_table(output).to_pylist()
+    assert sorted((row["anchor_protein"], row["pg_names"], row["gg_accessions"]) for row in out) == [
+        (group, [f"N{group}.first"], [f"G{group}.first"]) for group in sorted(groups)
+    ]
+
+
+def test_pg_genes_of_an_all_numeric_column_stay_text(tmp_path):
+    """DuckDB types a TSV report's all-numeric Genes column as numbers; the gene names stay text."""
+    out = _pg(tmp_path, [_row(Genes=1001), _row(**{"Protein.Group": "P2", "Protein.Ids": "P2", "Genes": 1002})])
+
+    assert sorted((row["gg_accessions"], row["gg_names"]) for row in out) == [(["1001"], ["1001"]), (["1002"], ["1002"])]
 
 
 def test_quantify_reads_numeric_plexdia_labels(tmp_path):

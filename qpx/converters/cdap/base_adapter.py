@@ -45,6 +45,8 @@ class CdapBaseAdapter(BaseConverter):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        # A study's PSMs are loaded, and written, in the order of its files and of their lines.
+        self._conn.execute("SET preserve_insertion_order=true")
         # Per-conversion memos: a study repeats each peptide over many rows and
         # has more distinct peptides than the shared parser caches hold.
         self._identities: dict[str, tuple[str, str, object] | None] = {}

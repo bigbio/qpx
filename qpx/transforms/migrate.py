@@ -116,12 +116,13 @@ def _batches(path: Path):
         source.close()
 
 
-def _keep_schema_fields(writer, records: list[dict]) -> list[dict]:
-    """Drop columns the current schema no longer has, naming them once."""
+def _keep_schema_fields(writer, records: list[dict], named: set[str]) -> list[dict]:
+    """Drop columns the current schema no longer has, naming those not in *named* and adding them to it."""
     names = set(writer.arrow_schema.names)
     dropped = {key for record in records for key in record} - names
-    if dropped:
-        logger.warning("Dropping columns outside the schema: %s", sorted(dropped))
+    if dropped - named:
+        logger.warning("Dropping columns outside the schema: %s", sorted(dropped - named))
+        named |= dropped
     return [{key: value for key, value in record.items() if key in names} for record in records]
 
 
@@ -454,6 +455,7 @@ def _migrate_view(view: str, source: Path, target: Path, ids: dict[str, dict[int
     old_ids = []
     rows = source_rows = 0
     options = {**_writer_options(view, footer), **_extra_column_options(writer_class, source)}
+    dropped: set[str] = set()
     with writer_class(target, **options) as writer:
         # Added before the rows, the keys are in the Arrow schema too.
         if kept := _kept_footer(footer):
@@ -464,7 +466,7 @@ def _migrate_view(view: str, source: Path, target: Path, ids: dict[str, dict[int
             _follow_ids(pairs, references, keep_ids)
             if track:
                 old_ids.extend(record.get(ORDINAL_IDS[view]) for record, _ in pairs)
-            writer.write_batch(_keep_schema_fields(writer, [row for _, row in pairs]))
+            writer.write_batch(_keep_schema_fields(writer, [row for _, row in pairs], dropped))
             rows += len(pairs)
             source_rows += len(records)
     if view == "feature" and source_rows > rows:

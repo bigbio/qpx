@@ -24,7 +24,6 @@ _LABEL_TAGS = frozenset({"silac"})
 # ---------------------------------------------------------------------------
 
 
-@lru_cache(maxsize=8192)
 def to_proforma(modified_sequence: str, mod_masses: tuple[tuple[str, float], ...] = ()) -> str:
     """Convert a DIA-NN Modified.Sequence to canonical ProForma notation.
 
@@ -54,6 +53,15 @@ def to_proforma(modified_sequence: str, mod_masses: tuple[tuple[str, float], ...
         return ""
 
     modified_sequence = modified_sequence.removeprefix("^")
+    if "(" not in modified_sequence and "[" not in modified_sequence:
+        # Nothing to resolve: an unmodified sequence is its own ProForma string.
+        return modified_sequence
+    return _tagged_proforma(modified_sequence, mod_masses)
+
+
+@lru_cache(maxsize=8192)
+def _tagged_proforma(modified_sequence: str, mod_masses: tuple[tuple[str, float], ...]) -> str:
+    """The ProForma string of a Modified.Sequence that carries modification tags."""
     masses = dict(mod_masses)
     mods: list[tuple[int, str]] = []
     plain_chars: list[str] = []

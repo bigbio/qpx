@@ -1,5 +1,8 @@
 """DuckDB resource options of the CLI commands."""
 
+import sys
+from types import SimpleNamespace
+
 import click
 import pytest
 from click.testing import CliRunner
@@ -7,6 +10,7 @@ from click.testing import CliRunner
 from qpx.cli.main import qpx_main
 from qpx.cli.resources import convert_resource_options
 from qpx.core.engine import create_connection
+from qpx.core.memory import active_limit
 
 _SETTINGS = "SELECT current_setting('threads') AS threads, current_setting('temp_directory') AS temp"
 
@@ -20,6 +24,41 @@ def _probe(**_options):
     con = create_connection()
     click.echo(con.execute(_SETTINGS).fetchall()[0])
     con.close()
+
+
+def _memory_probe(estimates: bool, need: int | None):
+    """A command that runs nothing inside the resource block but the check of *need* bytes, if any."""
+
+    @click.command()
+    @click.option("--max-memory")
+    @convert_resource_options(estimates=estimates)
+    def probe(**_options):
+        if need is not None:
+            active_limit().require(need)
+
+    return probe
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="glibc malloc arenas")
+@pytest.mark.parametrize(
+    "args, estimates, need, options",
+    [
+        ([], False, None, []),
+        (["--max-memory", "64GB"], False, None, [(-8, 2)]),
+        (["--max-memory", "64GB"], True, 1 << 30, [(-7, 2**31 - 1)]),
+        (["--max-memory", "64GB"], True, 40 << 30, [(-7, 2**31 - 1), (-8, 2)]),
+    ],
+)
+def test_a_memory_limit_keeps_malloc_to_two_arenas_when_tight(tmp_path, monkeypatch, args, estimates, need, options):
+    """Under --max-memory a command sets glibc's M_ARENA_MAX to two, from the start or, when it estimates its peak, once the limit is tight for it."""
+    from qpx.core import memory
+
+    calls = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(memory.ctypes, "CDLL", lambda _name: SimpleNamespace(mallopt=lambda *option: calls.append(option)))
+    result = CliRunner().invoke(_memory_probe(estimates, need), args)
+    assert result.exit_code == 0, result.output
+    assert calls == options
 
 
 @pytest.mark.parametrize(

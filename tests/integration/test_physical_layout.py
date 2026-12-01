@@ -293,8 +293,8 @@ def test_relayout_rewrites_the_feature_ids_of_the_traces(tmp_path):
     assert {row["peptidoform"]: [score["feature_id"] for score in row["feature_scores"]] for row in traces} == expected
 
 
-def test_relayout_states_fragment_ids_as_provided_once_their_features_are_renumbered(tmp_path):
-    """fragment ids are hashed from feature_id, so after relayout they no longer derive from the composite."""
+def test_relayout_points_fragments_at_their_renumbered_features(tmp_path):
+    """fragment rows, keyed by feature_id and having no id of their own, follow the renumbered features."""
     source = _linked_dataset(tmp_path / "ds")
     old_ids = {row["peptidoform"]: row["feature_id"] for row in pq.read_table(source / "ds.feature.parquet").to_pylist()}
     with FragmentWriter(source / "ds.fragment.parquet") as writer:
@@ -313,18 +313,14 @@ def test_relayout_states_fragment_ids_as_provided_once_their_features_are_renumb
                 for peptide in ("CCCK", "AAAK")
             ]
         )
-    before = pq.read_table(source / "ds.fragment.parquet")
-    assert pq.read_metadata(source / "ds.fragment.parquet").metadata[b"identity_source"] == b"derived"
-
     _relayout(source, tmp_path / "sorted")
 
     fragment = pq.read_table(tmp_path / "sorted" / "ds.fragment.parquet")
     assert fragment.column("feature_id").to_pylist() == [3, 1]
-    assert fragment.column("fragment_id").equals(before.column("fragment_id"))
-    assert pq.read_metadata(tmp_path / "sorted" / "ds.fragment.parquet").metadata[b"identity_source"] == b"provided"
+    assert b"identity_source" not in pq.read_metadata(tmp_path / "sorted" / "ds.fragment.parquet").metadata
     with Dataset(str(tmp_path / "sorted")) as dataset:
-        result = dataset.validate(["fragment"], strict=True, check_identity=True)["fragment"]
-    assert not [issue for issue in result.issues if issue.check == "stale_identity"]
+        result = dataset.validate(["feature", "fragment"], strict=True, check_identity=True)["fragment"]
+    assert result.is_valid, result.issues
 
 
 def test_relayout_sorts_the_traces_and_rounds_their_measurements(tmp_path):

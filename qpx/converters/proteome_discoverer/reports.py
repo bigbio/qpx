@@ -6,12 +6,11 @@ import re
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
-import pandas as pd
-
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.ptm import build_proforma, from_proforma, modification_tag, position_site
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build, validate_identifier
 
 PSM_MAP = get_field_mappings("proteome_discoverer", "psm")
@@ -46,6 +45,8 @@ def runs_by_file_id(input_files_path: str | Path) -> dict[str, str]:
     """File ID (``F16.1``) -> run from an ``InputFiles`` export, whose names are Windows paths."""
     files = pd.read_csv(input_files_path, sep="\t", dtype=str)
     id_column = "Study File ID" if "Study File ID" in files.columns else "File ID"
+    if id_column not in files.columns or "File Name" not in files.columns:
+        raise ValueError(f"{input_files_path} has no 'File ID' and 'File Name' columns of an InputFiles export")
     return {file_id: run_file_stem(PureWindowsPath(name).name) for file_id, name in zip(files[id_column], files["File Name"])}
 
 

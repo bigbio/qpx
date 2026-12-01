@@ -29,8 +29,10 @@ from qpx.dataset import Dataset  # noqa: E402
 from qpx.mudata import (  # noqa: E402
     _LABEL_QUERIES,
     _attach_uns_metadata,
+    _codes,
     _detect_intensity_label,
-    _pivot_arrow_to_sparse,
+    _dictionary_positions,
+    _pivot_positions,
     build_mudata,
 )
 from qpx.version import QPX_SPEC_VERSION  # noqa: E402
@@ -638,6 +640,16 @@ def test_build_mudata_feature_mapping_survives_third_modality(tmp_path):
     assert csr.nnz == 2
 
 
+def _arrow_pivot(
+    table: pa.Table, row_col: str, col_col: str, value_col: str, row_index: pd.Index, col_index: pd.Index
+) -> sparse.csr_matrix:
+    """The pivot the modality builders make of *table*'s columns, summing the rows of one cell."""
+    values = table.column(value_col).to_numpy(zero_copy_only=False).astype(np.float32)
+    row_pos = _dictionary_positions(table.column(row_col), row_index)
+    col_pos = _dictionary_positions(table.column(col_col), col_index)
+    return _pivot_positions(row_pos, col_pos, values, (len(row_index), len(col_index)), "sum")[0]
+
+
 class TestArrowPivotEquivalence:
     """The Arrow pivot path must produce exactly what the pandas path produced.
 
@@ -661,14 +673,12 @@ class TestArrowPivotEquivalence:
         """The Arrow pivot produces the same sparse matrix as pandas."""
         import pyarrow as pa
 
-        from qpx.mudata import _pivot_arrow_to_sparse
-
         df = self._frame()
         rows = pd.Index(sorted(df["observation_id"].unique()), name="observation_id")
         cols = pd.Index(sorted(df["precursor_id"].unique()), name="precursor_id")
 
         expected = _pivot_to_sparse(df, "observation_id", "precursor_id", "intensity", rows, cols)
-        actual = _pivot_arrow_to_sparse(pa.Table.from_pandas(df), "observation_id", "precursor_id", "intensity", rows, cols)
+        actual = _arrow_pivot(pa.Table.from_pandas(df), "observation_id", "precursor_id", "intensity", rows, cols)
 
         assert actual.shape == expected.shape
         assert (actual != expected).nnz == 0
@@ -677,14 +687,12 @@ class TestArrowPivotEquivalence:
         """A value absent from the index must be dropped, exactly as get_indexer does."""
         import pyarrow as pa
 
-        from qpx.mudata import _pivot_arrow_to_sparse
-
         df = self._frame()
         rows = pd.Index(["r1|L", "r2|L"], name="observation_id")  # r3|L deliberately absent
         cols = pd.Index(sorted(df["precursor_id"].unique()), name="precursor_id")
 
         expected = _pivot_to_sparse(df, "observation_id", "precursor_id", "intensity", rows, cols)
-        actual = _pivot_arrow_to_sparse(pa.Table.from_pandas(df), "observation_id", "precursor_id", "intensity", rows, cols)
+        actual = _arrow_pivot(pa.Table.from_pandas(df), "observation_id", "precursor_id", "intensity", rows, cols)
 
         assert (actual != expected).nnz == 0
         assert actual.sum() == pytest.approx(110.0)  # 40.0 from the dropped r3 row is gone
@@ -692,8 +700,6 @@ class TestArrowPivotEquivalence:
     def test_null_keys_are_dropped_before_dictionary_lookup(self):
         """A null Arrow dictionary code is unmatched, not a NumPy index."""
         import pyarrow as pa
-
-        from qpx.mudata import _pivot_arrow_to_sparse
 
         df = pd.DataFrame(
             {
@@ -706,21 +712,23 @@ class TestArrowPivotEquivalence:
         cols = pd.Index(["PEP|2"], name="precursor_id")
 
         expected = _pivot_to_sparse(df, "observation_id", "precursor_id", "intensity", rows, cols)
-        actual = _pivot_arrow_to_sparse(pa.Table.from_pandas(df), "observation_id", "precursor_id", "intensity", rows, cols)
+        actual = _arrow_pivot(pa.Table.from_pandas(df), "observation_id", "precursor_id", "intensity", rows, cols)
 
         assert (actual != expected).nnz == 0
         assert actual.sum() == pytest.approx(10.0)
 
-    def test_sorted_unique_matches_pandas(self):
-        """Arrow unique values match pandas sorting and ordering."""
+    def test_axis_matches_pandas(self):
+        """Arrow distinct values match pandas sorting, and each row finds its own value."""
         import pyarrow as pa
 
-        from qpx.mudata import _sorted_unique
+        from qpx.mudata import _axis
 
         df = self._frame()
-        table = pa.Table.from_pandas(df)
-        expected = pd.Index(sorted(df["precursor_id"].unique()), name="precursor_id")
-        assert list(_sorted_unique(table, "precursor_id")) == list(expected)
+        index, positions = _axis(pa.Table.from_pandas(df).column("precursor_id"), "precursor_id")
+
+        assert list(index) == sorted(df["precursor_id"].unique())
+        assert index.name == "precursor_id"
+        assert list(index[positions]) == list(df["precursor_id"])
 
     def test_prepare_observations_arrow(self):
         """Every run/label pair becomes one sorted observation with its lookup keys."""
@@ -736,10 +744,10 @@ class TestArrowPivotEquivalence:
                 "intensity": [1.0, 2.0, 3.0],
             }
         )
-        _, arrow_col, arrow_index, arrow_keys = _prepare_observations_arrow(pa.Table.from_pandas(df), None)
+        arrow_index, arrow_keys, positions = _prepare_observations_arrow(pa.Table.from_pandas(df), None)
 
-        assert arrow_col == "observation_id"
         assert list(arrow_index) == ["r1|L", "r1|M", "r2|L"]
+        assert positions.tolist() == [2, 0, 1]
         assert list(arrow_keys["run_file_name"]) == ["r1", "r1", "r2"]
         assert list(arrow_keys["intensity_label"]) == ["L", "M", "L"]
 
@@ -785,66 +793,49 @@ def test_protein_var_gene_names_serialise_when_every_gene_is_null(tmp_path):
     assert (tmp_path / "g.h5mu").exists()
 
 
-class TestCombineChunksOffsetOverflow:
-    """A string ChunkedArray over 2 GiB cannot be combined with int32 offsets.
+class TestCodesAcrossChunks:
+    """A column is encoded chunk by chunk onto one dictionary, never combined.
 
+    A string ChunkedArray over 2 GiB cannot be combined with int32 offsets.
     MSV000085836 (TMT, 552 runs x 10 channels) hit this: the multiplexed
-    observation path combines run_file_name, which repeats a long filename once
+    observation path combined run_file_name, which repeats a long filename once
     per channel per precursor. build_mudata caught the error and returned a
     MuData with no `precursors` modality, so the pipeline wrote a silently
     incomplete h5mu and exited 0 (bigbio/qpx#316).
     """
 
-    def test_widens_string_to_large_string(self):
-        import pyarrow as pa
+    def test_codes_index_one_dictionary_across_chunks(self):
+        from qpx.mudata import _codes
 
-        from qpx.mudata import _combine_chunks
+        codes, values = _codes(pa.chunked_array([pa.array(["b", None]), pa.array(["a", "b"])]))
 
-        col = pa.chunked_array([pa.array(["a", "b"]), pa.array(["c"])])
-        combined = _combine_chunks(col)
+        assert values == ["b", "a"]
+        assert codes.tolist() == [0, -1, 1, 0]
 
-        assert combined.type == pa.large_string()
-        assert combined.to_pylist() == ["a", "b", "c"]
+    def test_a_dictionary_per_chunk_is_read_through(self):
+        """dictionary_encode returns a dictionary column as it is, with a dictionary per chunk."""
+        from qpx.mudata import _codes
 
-    def test_widens_binary_to_large_binary(self):
-        import pyarrow as pa
+        column = pa.chunked_array([pa.array(["b", "a"]).dictionary_encode(), pa.array(["c", "a"]).dictionary_encode()])
+        codes, values = _codes(column)
 
-        from qpx.mudata import _combine_chunks
+        assert [values[code] for code in codes] == ["b", "a", "c", "a"]
 
-        col = pa.chunked_array([pa.array([b"a"]), pa.array([b"b"])])
+    def test_an_empty_column_has_no_codes(self):
+        from qpx.mudata import _codes
 
-        assert _combine_chunks(col).type == pa.large_binary()
+        codes, values = _codes(pa.chunked_array([pa.array([], pa.string())]))
 
-    def test_leaves_non_string_columns_alone(self):
-        import pyarrow as pa
-
-        from qpx.mudata import _combine_chunks
-
-        col = pa.chunked_array([pa.array([1, 2]), pa.array([3])])
-        combined = _combine_chunks(col)
-
-        assert combined.type == pa.int64()
-        assert combined.to_pylist() == [1, 2, 3]
-
-    def test_preserves_nulls(self):
-        import pyarrow as pa
-
-        from qpx.mudata import _combine_chunks
-
-        col = pa.chunked_array([pa.array(["a", None], type=pa.string()), pa.array([None], type=pa.string())])
-        combined = _combine_chunks(col)
-
-        assert combined.to_pylist() == ["a", None, None]
+        assert codes.tolist() == []
+        assert values == []
 
     @pytest.mark.large_data
-    def test_combines_a_column_past_the_int32_offset_limit(self):
+    def test_encodes_a_column_past_the_int32_offset_limit(self):
         """The real failure. Allocates ~2.4 GB, so it is opt-in.
 
         Run with: pytest -m large_data tests/unit/test_mudata.py
         """
-        import pyarrow as pa
-
-        from qpx.mudata import _combine_chunks
+        from qpx.mudata import _codes
 
         value = "x" * (1 << 20)  # 1 MiB per value
         chunk = pa.array([value] * 800)  # ~800 MiB per chunk
@@ -853,10 +844,10 @@ class TestCombineChunksOffsetOverflow:
         with pytest.raises(pa.ArrowInvalid, match="offset overflow"):
             col.combine_chunks()
 
-        combined = _combine_chunks(col)
+        codes, values = _codes(col)
 
-        assert combined.type == pa.large_string()
-        assert len(combined) == 2400
+        assert values == [value]
+        assert codes.tolist() == [0] * 2400
 
 
 class TestFailedModalitiesAreReported:
@@ -958,6 +949,50 @@ def test_pivot_stores_no_cell_for_a_null_quantity():
         }
     )
 
-    matrix = _pivot_arrow_to_sparse(table, "row", "col", "value", pd.Index(["a", "b", "c"]), pd.Index(["s1"])).tocoo()
+    matrix = _arrow_pivot(table, "row", "col", "value", pd.Index(["a", "b", "c"]), pd.Index(["s1"])).tocoo()
 
     assert sorted(zip(matrix.row.tolist(), matrix.data.tolist())) == [(0, 1.5), (2, 0.0)]
+
+
+def test_threaded_deflate_writes_the_file_hdf5_writes(tmp_path, monkeypatch):
+    """Chunks deflated on threads make the h5mu that HDF5's own deflate makes, byte for byte."""
+    import zlib
+
+    import h5py
+
+    from qpx import mudata as qpx_mudata
+
+    rng = np.random.default_rng(0)
+    matrix = sparse.random(49, 20_011, density=0.1, format="csr", dtype=np.float32, random_state=rng)
+    mdata = mudata.MuData({"precursors": anndata.AnnData(matrix)})
+    plain, threaded = tmp_path / "plain.h5mu", tmp_path / "threaded.h5mu"
+    mdata.write(str(plain), compression="gzip", compression_opts=4)
+
+    deflated = []
+    compress = zlib.compress
+    monkeypatch.setattr(zlib, "compress", lambda data, level: deflated.append(level) or compress(data, level))
+    monkeypatch.setattr(qpx_mudata, "_THREADED_DEFLATE_MIN_BYTES", 0)
+    create_dataset = h5py.Group.create_dataset
+    with qpx_mudata._deflate_on_threads(4):
+        mdata.write(str(threaded), compression="gzip", compression_opts=4)
+
+    assert h5py.Group.create_dataset is create_dataset
+    with h5py.File(threaded) as written:
+        values = written["mod/precursors/X/data"]
+        # Several chunks, the last of them padded.
+        assert values.shape[0] > values.chunks[0]
+        assert values.shape[0] % values.chunks[0]
+    assert len(deflated) > 3
+    assert set(deflated) == {4}
+    assert threaded.read_bytes() == plain.read_bytes()
+
+
+def test_codes_of_chunks_encoded_apart_are_those_of_the_whole_column():
+    """The chunks, encoded each on a thread, give the codes and the first-row order of values one encoding gives."""
+    import pyarrow.compute as pc
+
+    column = pa.chunked_array([["b", None, "a"], [], ["c", "a", None, "d"], ["d", "b", "e"]], pa.string())
+    codes, values = _codes(column)
+    whole = pc.dictionary_encode(pa.concat_arrays(column.chunks))
+    assert values == whole.dictionary.to_pylist() == ["b", "a", "c", "d", "e"]
+    assert codes.tolist() == pc.fill_null(whole.indices, -1).to_pylist()

@@ -9,7 +9,7 @@ This page lists which QPX data views each converter produces and explains the so
 | **MaxQuant** | Yes | Yes | Yes | If `Proteins` | If SDRF | If SDRF | Yes | If terms | Yes | No |
 | **FragPipe** | Yes | Yes | Yes | Yes | If SDRF | If SDRF | Yes | If terms | Yes | No |
 | **Proteome Discoverer** | Yes | If abundances | If Proteins.txt | If abundances | If SDRF | If SDRF | Yes | If terms | Yes | No |
-| **DIA-NN** | No | Yes | Yes | Yes | Yes | Yes | Yes | If terms | Yes | If MS2 info |
+| **DIA-NN** | No | Yes | Yes | Yes | If SDRF | If SDRF | Yes | If terms | Yes | If MS2 info |
 | **Spectronaut** | No | Yes | Yes | No | If SDRF | If SDRF | Yes | Yes | Yes | No |
 | **OpenMS consensusXML** | Yes | Yes | Yes | No | If SDRF | If SDRF | Yes | If terms | Yes | No |
 | **CDAP** | Yes | Yes | Yes | No | No (direct CLI) | No (direct CLI) | Yes | Yes | Yes | No |
@@ -45,7 +45,7 @@ does not imply that the quantity could never be derived.
 
 | Field | DIA-NN | OpenMS consensusXML |
 | ------- | -------- | --------------------- |
-| `missed_cleavages` | Calculated from the peptide sequence and the SDRF enzyme. Null when the enzyme is unavailable or unsupported. | Calculated from the peptide sequence and the SDRF enzyme, falling back to `SearchParameters.enzyme`. Null when the enzyme is unavailable or unsupported. |
+| `missed_cleavages` | Calculated from the peptide sequence and the SDRF enzyme. Null without `--sdrf-file`, or when the enzyme is unavailable or unsupported. | Calculated from the peptide sequence and the SDRF enzyme, falling back to `SearchParameters.enzyme`. Null when the enzyme is unavailable or unsupported. |
 | `cv_params` | Tool-specific metrics such as `proteotypic`, `predicted_irt`, `iim` and `diann_precursor_lib_index` (`Precursor.Lib.Index`), when reported; `Quantity.Quality` is only the score `diann_quantity_quality` and `iRT` only the `irt` column. `iim`, `predicted_im` and `predicted_iim` are each left out where DIA-NN reports 0. For data without ion mobility, `Predicted.IM` and `Predicted.iIM` are 0; DIA-NN 1.8 also writes `iIM` = 0, while DIA-NN 2.x reports a library `iIM`, which is kept. | The `MS1Label:*` label state of an MS1-labelled multiplet. Otherwise null: the converter has no corresponding source metrics to put in this field. These are separate from `pg.cv_params`. |
 | `pg_global_qvalue` | Read from `Global.PG.Q.Value`, when present. | The resolved protein group's global q-value, using the same derivation as `pg.global_qvalue`. Null when the group is ambiguous or has no declared q-value. |
 | `gg_accessions` / `gg_names` | Gene symbols from `Genes`, when present. | Gene symbols parsed from `GN=` in protein-hit descriptions, through the resolved protein group. Null when that annotation is absent or the group cannot be resolved. The converter does not read a FASTA to add missing genes. |
@@ -57,7 +57,7 @@ does not imply that the quantity could never be derived.
 | `id_run_file_name` | The normalized report run name. | The resolved run of a direct identification of the exported peptide with a spectrum reference. Null for transferred features without their own identification, unresolved origins or conflicting peptide assignments. |
 | `pg_positions` | Not populated from the report, which has no peptide-to-protein coordinates. Filled from a FASTA with `--fasta` or `qpxc transform protein-properties`: every one-based occurrence in each group member. | Known peptide-evidence `start` / `end` coordinates, converted from zero-based inclusive to one-based inclusive. For a resolved protein group, positions on its members; for a peptide shared across inferred groups (null `pg_accessions`), positions on every evidence protein, since each entry names its own protein. Null when no usable positions remain. A FASTA is not needed for coordinates already recorded in consensusXML. |
 | `peptide_qvalue` | Null: DIA-NN `Q.Value` is precursor-level and is written to the `precursor_qvalue` column. | Read from an identification score explicitly declared to be a q-value/FDR. Null without a suitable identification in that run; raw search scores are not substituted. |
-| `intensities` / `additional_intensities` | `Precursor.Quantity`; `PG.MaxLFQ`, `Precursor.Normalised` and `Ms1.Area` as `pg_maxlfq`, `normalize_intensity` and `ms1_area`. DIA-NN writes 0 for a quantity it did not measure: an unquantified precursor or channel keeps its label with a null `intensity`, and a 0 additional intensity is left out. | The consensus feature's per-map sub-feature intensities; a map element with intensity ≤ 0 has no entry. `additional_intensities` holds the ratios of an MS1-labelled multiplet; otherwise it is not populated. |
+| `intensities` / `additional_intensities` | `Precursor.Quantity`; `PG.MaxLFQ`, `Precursor.Normalised` and `Ms1.Area` as `pg_maxlfq`, `normalize_intensity` and `ms1_area`, and the `Precursor.Translated` and `Ms1.Translated` of DIA-NN 1.8 as `precursor_translated` and `ms1_translated`. DIA-NN writes 0 for a quantity it did not measure: an unquantified precursor or channel keeps its label with a null `intensity`, and a 0 additional intensity is left out. | The consensus feature's per-map sub-feature intensities; a map element with intensity ≤ 0 has no entry. `additional_intensities` holds the ratios of an MS1-labelled multiplet; otherwise it is not populated. |
 
 Protein-group ambiguity includes shared peptides spanning multiple inferred
 groups and conflicting assignments within a run. These features retain their
@@ -91,7 +91,7 @@ Further DIA-NN feature fields:
   `is_decoy` and `is_library_decoy` are both part of the feature identity. A generated decoy shares
   `diann_precursor_lib_index` with its target; a library decoy has its own.
 - **plexDIA.** A report with a `Channel` column gives one row per multiplet, with
-  one `intensities` entry per channel. With an SDRF, a channel matches the
+  one `intensities` entry per channel, and needs `--sdrf-file`. A channel matches the
   `comment[label]` of the same name or the plexDIA label DIA-NN calls by that
   channel name (`MTRAQ4` for `4`, `SILAC heavy` for `H`), from the sdrf-pipelines
   plexDIA registry. The peptidoform is the lightest partner's: mTRAQ and dimethyl
@@ -112,7 +112,7 @@ Further DIA-NN feature fields:
 | `pg_qvalue` | Read from run-level `PG.Q.Value`, when present. | Null: no separate run-level protein-group q-value is reported by this path. The experiment-level value belongs in `global_qvalue`. |
 | `gg_qvalue` | Read from `GG.Q.Value`, when present. | Null: this path has no gene-group q-value. Protein-level confidence is not a gene-level q-value. |
 | `label` / `intensity` | The first positive value of `PG.Quantity`, `PG.MaxLFQ` and, for label-free data, the PG matrix; `quantification_method` in `cv_params` names the source. DIA-NN writes 0 for a quantity it did not compute, as QuantUMS does in `PG.MaxLFQ`: a group (or, in channel mode, a channel) without a positive quantity keeps its `label` with `intensity` = null. | OpenMS' protein abundance when the input reports it, else the interim unique-peptide sum; `quantification_method` in `cv_params` names the source. Null for a group with a PSM in the unit but no quantity. |
-| `additional_intensities` | `PG.MaxLFQ` as `maxlfq` beside `PG.Quantity`, and `PG.Normalised`, `PG.TopN`, `Genes.MaxLFQ`, `Genes.MaxLFQ.Unique` and `Genes.TopN` as `normalize_intensity`, `topn`, `genes_maxlfq`, `genes_maxlfq_unique` and `genes_topn`, when reported; a 0 is left out. | With OpenMS' protein abundances: the unique-peptide sum under its `quantification_method` name and the ratios OpenMS reports. Otherwise not populated. |
+| `additional_intensities` | `PG.MaxLFQ` as `maxlfq` beside `PG.Quantity`, and `PG.Normalised`, `PG.TopN`, `Genes.MaxLFQ`, `Genes.MaxLFQ.Unique`, `Genes.TopN`, and the `Genes.Quantity` and `Genes.Normalised` of DIA-NN 1.8 as `normalize_intensity`, `topn`, `genes_maxlfq`, `genes_maxlfq_unique`, `genes_topn`, `genes_quantity` and `genes_normalize_intensity`, when reported; a 0 is left out. | With OpenMS' protein abundances: the unique-peptide sum under its `quantification_method` name and the ratios OpenMS reports. Otherwise not populated. |
 | `additional_scores` | Includes `PG.PEP` as `pg_pep`, `Lib.PG.Q.Value` as `lib_pg_qvalue`, `Protein.Q.Value` as `protein_qvalue` and the QuantUMS `PG.MaxLFQ.Quality` / `Genes.MaxLFQ.Quality` as `pg_maxlfq_quality` / `genes_maxlfq_quality`, when available; in a plexDIA report each channel's row carries that channel's values. | The existing `anchor_protein`'s `Posterior Probability_score`, stored as `posterior_probability` with `higher_better: true`. Null if absent, invalid or conflicting for that anchor. |
 | `sequence_coverage` | Not populated from the report. Filled from a FASTA with `--fasta` or `qpxc transform protein-properties`: percent of the anchor covered by the dataset's target peptides whose evidence names it. | The existing anchor's recorded `ProteinHit.coverage` in percent. Unknown values, missing annotations and conflicting coverage values for that anchor remain null. Other group members are not substitutes. |
 | `molecular_weight` | Not populated from the report. Filled from a FASTA with `--fasta` or `qpxc transform protein-properties`: anchor average mass in kDa. | The theoretical average molecular weight of the existing anchor's complete, unmodified `ProteinHit.sequence`, in kDa. Null for missing, ambiguous, modified or conflicting sequences; other group members are not substitutes. |
@@ -220,7 +220,9 @@ writes no feature. Convert each plex with its own `--output-prefix`.
 A FragPipe feature is one experiment's quantity. Its `run_file_name` is the
 first raw run of the experiment (from `experiment_annotation.tsv`, else the SDRF
 `source name` of the same name), which is a member of the experiment's pg
-`grouped_runs`; an experiment neither resolves stops the conversion. Its
+`grouped_runs`; an experiment that a given annotation or SDRF leaves out stops the
+conversion. Without either, each experiment is written, with a warning, as one run
+of its own name, which no run view describes. Its
 `pg_accessions` are the members of the group led by `Protein`: the lead and its
 `Indistinguishable Proteins` in `combined_protein.tsv` (only the lead without
 `--pg-file`). `unique` is true when `Protein` and `Mapped Proteins` name one
@@ -363,8 +365,8 @@ Reporter labels come from the column (`127N` is `TMT127N`), and must match the S
 | MaxQuant | msms.txt, evidence.txt, proteinGroups.txt |
 | Proteome Discoverer | PSMs.txt; optional Proteins.txt, InputFiles.txt (when PSMs.txt has no Spectrum File) and SDRF |
 | FragPipe | psm.tsv, combined_ion, combined_protein; for one TMT/iTRAQ plex, psm.tsv, ion.tsv, protein.tsv, annotation.txt and optionally a TMT-Integrator abundance_protein report |
-| DIA-NN | report (TSV or Parquet), pg_matrix (optional); required SDRF; optional mzML statistics folder (`--mzml-info-folder`) for feature scans and the `mz` view |
-| Spectronaut | report.tsv; optional SDRF |
+| DIA-NN | report (TSV, gzipped TSV or Parquet), pg_matrix (optional); SDRF, optional for a label-free report and required for a plexDIA one; optional mzML statistics folder (`--mzml-info-folder`) for feature scans and the `mz` view |
+| Spectronaut | report (TSV, gzipped TSV or Parquet; UTF-8 or Windows-1252 text); optional SDRF |
 | OpenMS consensusXML | consensusXML; optional SDRF |
 | CDAP | CPTAC CDAP `.psm` files in one study directory |
 | mzIdentML | .mzid / .mzid.gz; optional MGF file (`--mgf-path`); `--include-spectra` embeds peaks in PSM rows |

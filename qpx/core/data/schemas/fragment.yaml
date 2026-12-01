@@ -1,15 +1,9 @@
 name: fragment
 file_type: fragment_file
-primary_key: [fragment_id]
-identity_composite: [feature_id, label, ion_type, fragment_charge, neutral_loss, fragment_index]
+primary_key: [feature_id, label, ion_type, fragment_charge, neutral_loss, fragment_index]
 doc: "Fragment-level quantities of DIA features, one row per fragment of a feature, channel and run, in specification 1.3"
 
 fields:
-  fragment_id:
-    type: int64
-    required: true
-    nullable: false
-    doc: "Opaque identity of the row, derived from the identity_composite"
   feature_id:
     type: int64
     required: true

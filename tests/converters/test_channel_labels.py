@@ -342,3 +342,22 @@ def test_unresolvable_sdrf_labels_fall_back_to_count():
 def test_sdrf_reporter_spellings_resolve_to_the_canonical_label(raw, canonical):
     """iTRAQ reporters stop at 121 and TMT starts at 126, so a bare mass names one family."""
     assert normalize_label(raw) == canonical
+
+
+def test_channel_map_matches_sdrf_pipelines():
+    """The channel map read from channel_map.yaml is the one sdrf-pipelines builds: labels, synonyms and plex inference."""
+    from sdrf_pipelines.converters import channel_map
+    from sdrf_pipelines.converters.openms.utils import infer_itraqplex, infer_tmtplex
+
+    from qpx.converters.channel_labels import _channel_map, _infer_plex
+
+    labels = _channel_map().labels
+    assert labels == channel_map.CHANNEL_LABELS
+    for canonical, alternates in channel_map.SYNONYMS.items():
+        for spelling in (canonical, *alternates, f" {alternates[0].upper()} "):
+            assert normalize_label(spelling) == channel_map.normalize_label(spelling)
+    for plex, channels in labels.items():
+        for family, infer in (("tmt", infer_tmtplex), ("itraq", infer_itraqplex)):
+            if plex.startswith(family):
+                for subset in (set(channels.values()), set(list(channels.values())[: len(channels) // 2])):
+                    assert _infer_plex(family, subset) == infer(subset)

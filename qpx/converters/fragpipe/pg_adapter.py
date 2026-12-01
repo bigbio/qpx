@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import logging
 
-import pandas as pd
-
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.channel_labels import experiment_runs_from_sdrf, experiment_type_from_labels, read_sdrf_labels
 from qpx.converters.fragpipe.constants import is_decoy_accession, protein_accessions
@@ -22,6 +20,7 @@ from qpx.converters.fragpipe.isobaric import TMT_REPORT_INTENSITY, channel_inten
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.utils import is_contaminant_accession, safe_float
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build
 from qpx.writers.pg import PgWriter
 
@@ -149,11 +148,19 @@ def resolve_experiment_runs(
 
     The results mapping (``experiment_annotation.tsv`` or an explicit
     ``experiment_to_runs``) comes first, then the SDRF ``source name`` of the same
-    name. An experiment in neither cannot be tied to run.parquet, so conversion
-    fails with the full list rather than writing the experiment as a run.
+    name. Without either, each experiment stands for one run of its own name, with
+    a warning. An experiment that a given mapping leaves out cannot be tied to
+    run.parquet, so conversion fails with the full list.
     """
     if experiment_to_runs is not None and experiment_annotation_path is not None:
         raise ValueError("Provide either experiment_to_runs or experiment_annotation_path, not both")
+    if experiment_annotation_path is None and not experiment_to_runs and not sdrf_path:
+        logger.warning(
+            "No experiment_annotation.tsv or SDRF maps the FragPipe experiments to raw runs: "
+            "each is written as a run of its own name (%s)",
+            ", ".join(experiments),
+        )
+        return {experiment: [normalize_run_name(experiment)] for experiment in experiments}
     if experiment_annotation_path is not None:
         mapping = load_experiment_annotation(experiment_annotation_path)
     else:
@@ -276,6 +283,8 @@ class FragPipePgAdapter(BaseConverter):
 
     def _load_protein_file(self, path: str) -> None:
         """Load combined_protein.tsv into DuckDB."""
+        # Protein groups are loaded, and written, in the order of the file's lines.
+        self._conn.execute("SET preserve_insertion_order=true")
         self._conn.execute(
             sql_build(
                 """CREATE TABLE fragpipe_proteins AS

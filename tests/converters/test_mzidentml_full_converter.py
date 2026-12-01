@@ -5,6 +5,8 @@ directory from an mzIdentML file (PSM, pepmap, provenance, ontology,
 dataset metadata).
 """
 
+import re
+
 import pytest
 
 lxml = pytest.importorskip("lxml", reason="lxml required for mzIdentML tests")
@@ -449,3 +451,27 @@ def test_link_species_with_one_alpha_peptide_are_separate_identities(tmp_path):
         result = dataset.validate()["psm"]
 
     assert not result.errors
+
+
+@pytest.mark.usefixtures("process_memory")
+def test_mzidentml_convert_under_a_limit_too_low_says_what_it_needs(tmp_path):
+    """Under a --max-memory below the estimate of its peak, the conversion stops before it writes a view, saying what it needs."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+    args = [
+        "mzidentml",
+        "--mzid-path",
+        str(PXD054720_DIR / "F001234.mzid.gz"),
+        "--output-folder",
+        str(out),
+        "--max-memory",
+        "400MB",
+    ]
+
+    result = CliRunner().invoke(convert, args)
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 400MB is too low: this input needs about \d+MB$", result.output.strip())
+    assert not list(out.iterdir())

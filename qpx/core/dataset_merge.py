@@ -39,7 +39,7 @@ _RUN_VIEWS = {
     "proteoform": "unnest(grouped_runs)",
 }
 # Namespacing: every id and every name that links rows of one source to each other.
-_NAMESPACED_IDS = ("feature_id", "psm_id", "pg_id", "site_id", "proteoform_id", "best_psm_id", "fragment_id")
+_NAMESPACED_IDS = ("feature_id", "psm_id", "pg_id", "site_id", "proteoform_id", "best_psm_id")
 _NAMESPACED_ID_LISTS = ("psm_ids", "pg_ids", "feature_ids")
 _NAMESPACED_NAMES = (
     "run_file_name",
@@ -114,6 +114,11 @@ class _Merge:
         """The view's primary key columns, as SQL."""
         view = self._writer_class(name).view_schema()
         return ", ".join(_quoted(column) for column in view.primary_key)
+
+    def _key_match(self, name: str, left: str, right: str) -> str:
+        """The join condition of equal primary keys of *left* and *right*; a null key column, as a fragment ion_type, matches."""
+        columns = [_quoted(column) for column in self._writer_class(name).view_schema().primary_key]
+        return " AND ".join(f"{left}.{column} IS NOT DISTINCT FROM {right}.{column}" for column in columns)
 
     def _shared(self, values_sql: dict[int, str]) -> tuple[int, list[str]]:
         """The values seen in more than one source, as (count, examples)."""
@@ -213,10 +218,11 @@ class _Merge:
         different = self._conn.execute(
             sql_build(
                 "SELECT COUNT(*) FROM (SELECT $key, hash(t) AS row_hash FROM $source t) a "
-                "JOIN $seen b USING ($key) WHERE a.row_hash <> b.row_hash",
+                "JOIN $seen b ON $match WHERE a.row_hash <> b.row_hash",
                 key=key,
                 source=source,
                 seen=seen,
+                match=self._key_match(name, "a", "b"),
             )
         ).fetchall()[0][0]
         if different:
@@ -225,10 +231,10 @@ class _Merge:
                 "they are not identical, so on_collision='dedupe-identical' cannot merge them. Use on_collision='namespace'."
             )
         rows = sql_build(
-            "SELECT r.* FROM ($source) r ANTI JOIN $seen USING ($key)",
+            "SELECT r.* FROM ($source) r ANTI JOIN $seen s ON $match",
             source=self._rows_sql(name, index),
             seen=seen,
-            key=key,
+            match=self._key_match(name, "r", "s"),
         )
         run = _RUN_VIEWS.get(name)
         if run:
@@ -254,10 +260,11 @@ class _Merge:
         self._conn.execute(
             sql_build(
                 "INSERT INTO $seen SELECT a.* FROM (SELECT $key, hash(t) AS row_hash FROM $source t) a "
-                "ANTI JOIN $seen USING ($key)",
+                "ANTI JOIN $seen s ON $match",
                 seen=_quoted(f"merge_seen_{name}"),
                 key=key,
                 source=_quoted(f"{name}_{index}"),
+                match=self._key_match(name, "a", "s"),
             )
         )
 

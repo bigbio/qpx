@@ -37,6 +37,20 @@ def test_pg_fails_before_writing_when_experiment_has_no_run_mapping(tmp_path):
     assert not output.exists()
 
 
+def test_experiment_runs_come_in_name_order(tmp_path):
+    """Experiments and their raw files come in name order, not in the order DuckDB's DISTINCT returns them."""
+    from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
+
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_text("Raw file\tExperiment\nr4\tB\nr3\tA\nr2\tC\nr1\tA\nr5\tB\n")
+
+    # On one thread DISTINCT returns the experiments in file order, B first.
+    with MaxQuantPgAdapter(duckdb_threads=1) as adapter:
+        runs = adapter._build_experiment_to_runs(str(evidence))
+
+    assert list(runs.items()) == [("A", ["r1", "r3"]), ("B", ["r4", "r5"]), ("C", ["r2"])]
+
+
 def test_pg_rejects_unassignable_total_intensity(tmp_path):
     """A total-only intensity must not create grouped_runs=['unknown']."""
     from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter

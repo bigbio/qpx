@@ -17,7 +17,9 @@ classifiers = [
 dependencies = [
     "click>=8.1",
     "pandas>=2.1",
-    "pyarrow>=14.0",
+    # Floor at 21.0: struct columns are cast by field name, which older pyarrow refuses
+    # when the fields come in another order than the schema's.
+    "pyarrow>=21.0",
     "pyopenms>=3.3.0,<4.0.0",
     "numpy>=1.24",
     "duckdb>=1.5.0",

@@ -175,11 +175,10 @@ def test_diann_xic_cli_joins_the_dataset_of_convert_diann(tmp_path):
     assert counts["diann.xic.parquet"] == 4
 
 
-def test_diann_xic_cli_applies_resource_limits(tmp_path, monkeypatch):
-    """--max-cpus and --max-memory reach the DuckDB connection that reads the XIC exports."""
-    import duckdb
-
+def test_diann_xic_cli_applies_resource_limits(tmp_path, monkeypatch, process_memory):
+    """--max-cpus and --max-memory reach the DuckDB connection that reads the XIC exports, which gets a share of the limit."""
     from qpx.converters.diann import xic_adapter
+    from qpx.core.engine import _MEMORY_UNITS
 
     settings = []
     connect = xic_adapter.create_converter_connection
@@ -200,6 +199,7 @@ def test_diann_xic_cli_applies_resource_limits(tmp_path, monkeypatch):
     )
 
     assert result.exit_code == 0, result.output
-    reference = duckdb.connect()
-    reference.execute("SET memory_limit='1GB'")
-    assert settings == [(1, reference.execute("SELECT current_setting('memory_limit')").fetchone()[0])]
+    [(threads, memory_limit)] = settings
+    value, unit = memory_limit.split()
+    assert threads == 1
+    assert float(value) * _MEMORY_UNITS[unit] < 10**9 / 2

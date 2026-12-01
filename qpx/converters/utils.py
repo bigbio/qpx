@@ -13,7 +13,8 @@ def safe_float(val) -> Optional[float]:
     Handles None, empty strings, the literal ``"null"``, NaN, and
     anything that cannot be cast to float.
     """
-    if val is None or val == "" or val == "null":
+    # Compare strings only: comparing a numpy scalar with a string costs a caught numpy exception.
+    if val is None or (isinstance(val, str) and val in ("", "null")):
         return None
     try:
         f = float(val)
