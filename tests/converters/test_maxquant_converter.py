@@ -73,7 +73,9 @@ _EVIDENCE_HEADER = (
 )
 
 
-def test_feature_dedup_collapses_identity_equal_rows(tmp_path):
+# Without a memory cap the dedup joins the kept rows back by rowid; with one it windows every evidence column.
+@pytest.mark.parametrize("duckdb_memory", [None, "1GB"])
+def test_feature_dedup_collapses_identity_equal_rows(tmp_path, duckdb_memory):
     """Bug #248 (H): rows sharing the feature identity composite must collapse.
 
     The two ``run1`` rows share (peptidoform, charge, run, rt_start, rt_stop, scan)
@@ -95,11 +97,14 @@ def test_feature_dedup_collapses_identity_equal_rows(tmp_path):
     )
     output = tmp_path / "feature.parquet"
 
-    with MaxQuantFeatureAdapter() as adapter:
-        adapter.convert(str(evidence), str(output), chunksize=1)
+    with MaxQuantFeatureAdapter(duckdb_memory=duckdb_memory) as adapter:
+        adapter.convert(str(evidence), str(output), chunksize=1, link_evidence=True)
 
     rows = pq.read_table(output).to_pylist()
     assert len(rows) == 2, f"identity-equal rows must collapse, got {len(rows)}"
+    # The collapsed evidence ids link to the kept row's feature.
+    feature_ids = {row["charge"]: row["feature_id"] for row in rows}
+    assert adapter.evidence_feature_ids == {1: feature_ids[2], 2: feature_ids[2], 3: feature_ids[3]}
     # feature_id must be unique (no duplicate PK).
     assert len({row["feature_id"] for row in rows}) == 2
     kept = next(r for r in rows if r["charge"] == 2)
@@ -109,7 +114,8 @@ def test_feature_dedup_collapses_identity_equal_rows(tmp_path):
     assert kept["id_run_file_name"] == "run1"
 
 
-def test_feature_dedup_does_not_degrade_without_type_column(tmp_path):
+@pytest.mark.parametrize("duckdb_memory", [None, "1GB"])
+def test_feature_dedup_does_not_degrade_without_type_column(tmp_path, duckdb_memory):
     """Bug #248 (H-b): a missing column must not degrade dedup to ``SELECT *``.
 
     With no ``Type`` column, the old guard fell back to ``SELECT * FROM evidence``,
@@ -131,7 +137,7 @@ def test_feature_dedup_does_not_degrade_without_type_column(tmp_path):
     )
     output = tmp_path / "feature.parquet"
 
-    with MaxQuantFeatureAdapter() as adapter:
+    with MaxQuantFeatureAdapter(duckdb_memory=duckdb_memory) as adapter:
         adapter.convert(str(evidence), str(output), chunksize=100)
 
     rows = pq.read_table(output).to_pylist()

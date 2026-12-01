@@ -479,3 +479,12 @@ def create_converter_connection(
     conn.execute("SET enable_progress_bar=true")
     conn.execute("SET preserve_insertion_order=false")
     return conn
+
+
+def release_freed_memory() -> None:
+    """Return the memory DuckDB has freed, but still caches for reuse, to the operating system.
+
+    DuckDB's allocator flushes its caches, those of every connection in the process, when a
+    database closes; an empty one is opened and closed to do so.
+    """
+    duckdb.connect(config={"threads": 1}).close()
