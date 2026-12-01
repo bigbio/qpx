@@ -60,7 +60,7 @@ This version defines all core serialized views (PSM, Feature, PG, MZ), the top-d
   reports one proteoform-spectrum match; a `td_proteoform` row reports one
   intact proteoform per quantification unit, with a proteoform-level q-value.
   `prsm.proteoform_id` names the `td_proteoform` row, derived from the
-  proteoform's composition (protein, termini, N-terminal form and modifications),
+  proteoform's composition (protein, termini and modifications),
   so localisation ranges — in `mass_shifts` — do not split a proteoform.
   `prsm` also carries the precursor m/z (`observed_mz`, `calculated_mz`) and
   `pass_threshold`, so a top-down mzIdentML file maps onto it without losing the

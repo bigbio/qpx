@@ -45,7 +45,13 @@ _BATCH_ROWS = 50_000
 # Derived again from the rewritten rows, and computed links that are not stored any more.
 _DROPPED_ID_COLUMNS = ("feature_id", "psm_id", "pg_id", "psm_ids", "pg_ids")
 # The columns that hold another view's ids and follow them; the feature's own links are dropped.
-_ID_REFERENCES = {view: columns for view, columns in ID_REFERENCES.items() if view != "feature"}
+# Only the ids of _DROPPED_ID_COLUMNS are derived again: a reference to another view's id
+# (prsm.proteoform_id, the td_proteoform id) keeps its value, as that id does.
+_ID_REFERENCES = {
+    view: {column: referenced for column, referenced in columns.items() if referenced in ORDINAL_IDS}
+    for view, columns in ID_REFERENCES.items()
+    if view != "feature"
+}
 # The feature composite each producer declares (docs/spec/identity.md), by footer `creator`.
 _PRODUCER_FEATURE_COMPOSITES = {
     "diann": ("peptidoform", "charge", "run_file_name", "is_decoy", "is_library_decoy"),

@@ -12,6 +12,8 @@ import gzip
 from pathlib import Path
 from typing import Any, Iterator
 
+from qpx.core.cv_terms import CV_SCAN_START_TIME
+
 try:
     from lxml import etree
 except ImportError:
@@ -19,11 +21,27 @@ except ImportError:
 
 # Decoy prefixes for files that mark no PeptideEvidence as a decoy (Kojak writes DECOY1_).
 DECOY_PREFIXES = ("DECOY", "decoy_", "rev_")
+# Unit Ontology "minute": a writer may name the unit of a time by its accession only.
+_UO_MINUTE = "UO:0000031"
 
 
 def is_true(value: str) -> bool:
     """Read an xsd:boolean attribute, which a writer may spell true or 1 (OpenPepXL)."""
     return value.lower() in ("true", "1")
+
+
+def scan_start_seconds(element, ns: str) -> float | None:
+    """The scan start time an element's cvParams give, in seconds; a time in minutes is converted."""
+    for cv in element.findall(f"{{{ns}}}cvParam"):
+        if cv.get("accession") != CV_SCAN_START_TIME:
+            continue
+        try:
+            value = float(cv.get("value", ""))
+        except ValueError:
+            return None
+        minutes = cv.get("unitAccession") == _UO_MINUTE or "minute" in cv.get("unitName", "").lower()
+        return value * 60.0 if minutes else value
+    return None
 
 
 class MzidDocument:

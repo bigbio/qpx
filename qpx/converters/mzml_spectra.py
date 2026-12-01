@@ -23,6 +23,11 @@ logger = logging.getLogger(__name__)
 _WINDOWS_DRIVE = re.compile(r"^/[A-Za-z]:")
 
 
+def _names_mzml(location: str) -> bool:
+    """Whether a SpectraData location names an mzML file, by its extension."""
+    return urlparse(location).path.lower().endswith((".mzml", ".mzml.gz"))
+
+
 def _local_path(location: str) -> Path | None:
     """The filesystem path of a SpectraData location, or None for a non-file URI or a missing file."""
     if not location:
@@ -40,10 +45,11 @@ def _local_path(location: str) -> Path | None:
 class MzmlPeaks:
     """The mzML peaks of identified scans, loaded and cached per run.
 
-    A run is resolved from its name: an explicit ``locations`` entry wins, then
-    ``{directory}/{name}{ext}`` with the common mzML extensions (and the name
-    with and without TopPIC's ``_ms2`` suffix), then the only mzML of the
-    directory when it holds one.
+    A run is resolved from its name: an explicit ``locations`` entry that names a
+    readable mzML wins, then ``{directory}/{name}{ext}`` with the common mzML
+    extensions, then ``{directory}/{name}`` (each with the name with and without
+    TopPIC's ``_ms2`` suffix). A location that names another format, such as an
+    MGF, is not read as mzML.
     """
 
     def __init__(self, directory: str | Path | None = None, locations: dict[str, str] | None = None):
@@ -58,7 +64,7 @@ class MzmlPeaks:
         if run_file_name in self._resolved:
             return self._resolved[run_file_name]
         location = self._locations.get(run_file_name)
-        local = _local_path(location) if location else None
+        local = _local_path(location) if location and _names_mzml(location) else None
         path = str(local) if local is not None else None
         if path is None and self._directory is not None:
             stem = Path(run_file_name).stem
@@ -79,8 +85,13 @@ class MzmlPeaks:
         a 0-based position in the file, not an acquisition scan number, so they are
         looked up by position (``scan_format=index``), as the bottom-up converter does.
         A tuple *scan* holds every component of a multi-part native ID (``scan_format=nativeId``)
-        and matches only the spectrum with that complete native ID.
+        and matches only the spectrum with that complete native ID. An ``index`` of a run
+        whose location names another format (an MGF) is a position in that file, so it is
+        not looked up in the mzML.
         """
+        location = self._locations.get(run_file_name)
+        if scheme == "index" and location and not _names_mzml(location):
+            return None, None
         path = self._path(run_file_name)
         if path is None:
             return None, None

@@ -290,14 +290,20 @@ class _Merge:
         return groups
 
     def _keep_shared_footer(self, writer, name: str, members: list[int]) -> None:
-        """Keep rounding and xic trace-selection keys that every source of *members* states with one value."""
-        keys = (MANTISSA_BITS_FOOTER_KEY, *XIC_FOOTER_KEYS) if name == "xic" else (MANTISSA_BITS_FOOTER_KEY,)
+        """Keep the rounding, scan format, spectrum content and xic trace-selection keys that every source of *members* states with one value."""
+        keys = (MANTISSA_BITS_FOOTER_KEY, b"scan_format", b"spectrum_content")
+        if name == "xic":
+            keys = (*keys, *XIC_FOOTER_KEYS)
         footers = [self._footer(name, index) for index in members]
         shared = {
             key: footers[0][key]
             for key in keys
             if key in footers[0] and all(footer.get(key) == footers[0][key] for footer in footers)
         }
+        # The scan format is also in the Arrow schema, which only the writer's own setter keeps in step.
+        scan_format = shared.pop(b"scan_format", None)
+        if scan_format:
+            writer.set_scan_format(scan_format.decode())
         if shared:
             writer.add_footer_metadata(shared)
 

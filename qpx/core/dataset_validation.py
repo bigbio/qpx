@@ -44,32 +44,62 @@ from qpx.core.sql import sql_build
 
 _log = logging.getLogger("qpx.dataset")
 
-# Shape checks of the top-down views, as constant SQL templates. `$view` is
-# substituted by sql_build, which quotes and validates the identifier.
+# Shape checks of the top-down views, as constant SQL templates over the view's
+# query, `$query`.
 _TOP_DOWN_SHAPE_SQL = {
     "invalid_protein_span": (
         "protein_end",
-        "SELECT count(*) FROM $view WHERE protein_start < 1 OR protein_end < protein_start "
+        "SELECT count(*) FROM ($query) WHERE protein_start < 1 OR protein_end < protein_start "
         "OR protein_end - protein_start + 1 <> length(sequence)",
         "have a protein_start/protein_end that does not span their sequence",
         ("protein_start", "protein_end", "sequence"),
     ),
     "modification_position_present": (
         "modifications",
-        "SELECT count(*) FROM $view WHERE len(list_filter(coalesce(modifications, []), "
+        "SELECT count(*) FROM ($query) WHERE len(list_filter(coalesce(modifications, []), "
         "lambda x: x.positions IS NOT NULL AND len(x.positions) > 0)) > 0",
         "carry modification positions; the localisation belongs in mass_shifts",
         ("modifications",),
     ),
     "invalid_mass_shift_range": (
         "mass_shifts",
-        "SELECT count(*) FROM (SELECT v.sequence, UNNEST(v.mass_shifts) AS s FROM $view v "
+        "SELECT count(*) FROM (SELECT v.sequence, UNNEST(v.mass_shifts) AS s FROM ($query) v "
         "WHERE v.mass_shifts IS NOT NULL) t WHERE s.left_bp_pos < 1 OR s.right_bp_pos < s.left_bp_pos "
         "OR s.right_bp_pos > length(sequence)",
         "have a mass shift outside the proteoform or with a reversed range",
         ("mass_shifts", "sequence"),
     ),
 }
+
+
+def top_down_shape_issues(engine, query: str, view: str, columns: set[str], severity: str) -> list[ValidationIssue]:
+    """Issues for top-down rows of *query* whose termini, sequence or mass shifts do not agree.
+
+    The proteoform spans ``protein_start..protein_end`` inclusive, so the
+    sequence has ``protein_end - protein_start + 1`` residues; the composition
+    carries no positions (they are in ``mass_shifts``); and each mass shift is
+    1-based, ordered and inside the proteoform.
+    """
+    issues = []
+    for check, (column, template, what, needed) in _TOP_DOWN_SHAPE_SQL.items():
+        if not set(needed) <= columns:
+            continue
+        try:
+            count = engine.execute(sql_build(template, query=query)).fetchall()[0][0]
+        except duckdb.Error as exc:
+            reason = _skipped_check_reason(exc)
+            _log.warning("%s %s check could not run (%s): %s", view, check, reason, exc)
+            message = f"{view} {check} check could not run ({reason}): {exc}"
+            issues.append(
+                ValidationIssue(
+                    structure=view, check="referential_check_skipped", severity=severity, column=column, message=message
+                )
+            )
+            continue
+        if count:
+            message = f"{count} {view} row(s) {what}"
+            issues.append(ValidationIssue(structure=view, check=check, severity=severity, column=column, message=message))
+    return issues
 
 
 def _verify_one_file(
@@ -288,9 +318,6 @@ class _DatasetValidationMixin:
             self._cross_view_issues(
                 results["prsm"], "proteoform link", partial(prsm_proteoform_link_issues, self._engine, severity), strict
             )
-        for view in ("prsm", "td_proteoform"):
-            if view in present:
-                self._check_top_down_shape(view, results[view], strict=strict)
 
     def _check_run_file_names(self, view: str, result: ValidationResult, *, strict: bool) -> None:
         """Flag ``run_file_name`` values of *view* that are not in run.run_file_name.
@@ -393,46 +420,6 @@ class _DatasetValidationMixin:
                 result.issues.append(
                     ValidationIssue(
                         structure=view, check=check, severity=severity, column=column, message=f"{count} {view} row(s) {what}"
-                    )
-                )
-
-    def _check_top_down_shape(self, view: str, result: ValidationResult, *, strict: bool) -> None:
-        """Flag top-down rows whose termini, sequence or mass shifts do not agree.
-
-        The proteoform spans ``protein_start..protein_end`` inclusive, so the
-        sequence has ``protein_end - protein_start + 1`` residues; the composition
-        carries no positions (they are in ``mass_shifts``); and each mass shift is
-        1-based, ordered and inside the proteoform.
-        """
-        severity = "error" if strict else "warning"
-        columns = _view_columns(self._engine, view)
-        for check, (column, template, what, needed) in _TOP_DOWN_SHAPE_SQL.items():
-            if not set(needed) <= columns:
-                continue
-            sql = sql_build(template, view=view)
-            try:
-                count = self._engine.execute(sql).fetchall()[0][0]
-            except duckdb.Error as exc:
-                reason = _skipped_check_reason(exc)
-                _log.warning("%s %s check could not run (%s): %s", view, check, reason, exc)
-                result.issues.append(
-                    ValidationIssue(
-                        structure=view,
-                        check="referential_check_skipped",
-                        severity=severity,
-                        column=column,
-                        message=f"{view} {check} check could not run ({reason}): {exc}",
-                    )
-                )
-                continue
-            if count:
-                result.issues.append(
-                    ValidationIssue(
-                        structure=view,
-                        check=check,
-                        severity=severity,
-                        column=column,
-                        message=f"{count} {view} row(s) {what}",
                     )
                 )
 

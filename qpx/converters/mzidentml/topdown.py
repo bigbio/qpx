@@ -18,7 +18,11 @@ filled the way the specification defines them:
 * **No neutral mass.** mzIdentML has m/z and charge, so ``precursor_mass`` and
   ``proteoform_mass`` are derived as ``(m/z - proton) * charge``. The producer's
   own adjusted mass (after a label or the N-terminal form) has no field and stays
-  null.
+  null, and so does ``mass_error_ppm``, which the specification defines from it.
+* **Substitutions.** ``PeptideSequence`` holds the unsubstituted sequence; a
+  ``SubstitutionModification`` at a location is applied to it, so ``sequence`` is
+  the residues the proteoform has, and the change is named in ``cv_params``. One
+  without a location cannot be applied and is part of the composition instead.
 * **No range localisation.** ``Modification@location`` is one residue; a
   modification without ``location`` is reported with ``residues`` (the residue
   types it may sit on) and no position. It is kept in ``modifications`` (the
@@ -37,15 +41,14 @@ from pathlib import Path
 
 from qpx._version import __version__
 from qpx.converters.base import BaseConverter
-from qpx.converters.mzidentml.document import MzidDocument, is_true, stream_results
+from qpx.converters.mzidentml.document import MzidDocument, is_true, scan_start_seconds, stream_results
 from qpx.converters.mzidentml.psm_adapter import modification_identity_param
 from qpx.converters.mzidentml.psm_records import _parse_native_id
 from qpx.converters.mzidentml.scores import _extract_scores
 from qpx.converters.mzml_spectra import MzmlPeaks
 from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
-from qpx.converters.ptm import PROTON_MASS, build_proforma, canonical_mod_tag
+from qpx.converters.ptm import PROTON_MASS, build_proforma, canonical_mod_tag, unimod_mass
 from qpx.converters.utils import canonical_accession
-from qpx.core.cv_terms import CV_SCAN_START_TIME
 from qpx.core.data import TdProteoformSchema
 from qpx.core.data.identity import derive_composite_id, derive_id
 from qpx.core.files import run_file_stem
@@ -55,13 +58,7 @@ logger = logging.getLogger(__name__)
 
 # The proteoform's identity, as the td_proteoform schema declares it: composition
 # only, so the spectra of one proteoform share the id whatever each localises.
-PROTEOFORM_COMPOSITE = TdProteoformSchema.identity_composite or (
-    "protein_accession",
-    "sequence",
-    "protein_start",
-    "protein_end",
-    "modification_signature",
-)
+PROTEOFORM_COMPOSITE = TdProteoformSchema.identity_composite
 # N-terminal acetylation is the N-terminal form, not a modification of a residue.
 _ACETYL_TAG = "UNIMOD:1"
 _BATCH = 10_000
@@ -77,6 +74,15 @@ class _Modification:
     accession: str | None
     mass: float | None
     residues: str | None = None
+
+
+@dataclass
+class _Substitution:
+    """One ``SubstitutionModification``: a residue change, at a 1-based location when the producer gives one."""
+
+    location: int | None
+    original: str
+    replacement: str
 
 
 @dataclass
@@ -140,9 +146,8 @@ def _flank(value: str | None) -> str | None:
 def _parse_evidence(root, ns: str, decoys: set[str], accessions: dict[str, str]) -> dict[str, _Evidence]:
     """Map PeptideEvidence id → the protein, span and flanking residues it names.
 
-    *accessions* is the document's DBSequence map, which already keeps a decoy
-    marker (``DECOY_``, ``XXX_``) on a decoy, so a decoy never shares a target's
-    accession.
+    *accessions* is the document's DBSequence map, which keeps or adds a decoy
+    prefix on a decoy, so a decoy never shares a target's accession.
     """
     evidence: dict[str, _Evidence] = {}
     for element in root.iter(f"{{{ns}}}PeptideEvidence"):
@@ -159,12 +164,37 @@ def _parse_evidence(root, ns: str, decoys: set[str], accessions: dict[str, str])
     return evidence
 
 
-def _parse_peptides(root, ns: str) -> dict[str, tuple[str, list[_Modification]]]:
-    """Map Peptide id → (sequence, modifications), keeping the localisation when there is one."""
-    peptides: dict[str, tuple[str, list[_Modification]]] = {}
+def _substituted(sequence: str, substitutions: list[_Substitution]) -> str:
+    """*sequence* with the residue of each located substitution replaced."""
+    residues = list(sequence)
+    for substitution in substitutions:
+        if substitution.location is not None:
+            residues[substitution.location - 1] = substitution.replacement
+    return "".join(residues)
+
+
+def _parse_substitutions(peptide, ns: str) -> list[_Substitution]:
+    """The ``SubstitutionModification`` entries of a peptide."""
+    return [
+        _Substitution(
+            location=int(element.get("location")) if element.get("location") is not None else None,
+            original=element.get("originalResidue", ""),
+            replacement=element.get("replacementResidue", ""),
+        )
+        for element in peptide.findall(f"{{{ns}}}SubstitutionModification")
+    ]
+
+
+def _parse_peptides(root, ns: str) -> dict[str, tuple[str, list[_Modification], list[_Substitution]]]:
+    """Map Peptide id → (sequence, modifications, substitutions), keeping the localisation when there is one.
+
+    The sequence has the located substitutions applied, so a modification sits on the residue the proteoform has.
+    """
+    peptides: dict[str, tuple[str, list[_Modification], list[_Substitution]]] = {}
     for peptide in root.iter(f"{{{ns}}}Peptide"):
         element = peptide.find(f"{{{ns}}}PeptideSequence")
-        sequence = (element.text or "") if element is not None else ""
+        substitutions = _parse_substitutions(peptide, ns)
+        sequence = _substituted((element.text or "") if element is not None else "", substitutions)
         modifications = []
         for modification in peptide.findall(f"{{{ns}}}Modification"):
             identity = modification_identity_param(modification, ns)
@@ -178,18 +208,20 @@ def _parse_peptides(root, ns: str) -> dict[str, tuple[str, list[_Modification]]]
             terminus = "N" if located == 0 else "C" if located is not None and located > len(sequence) else None
             # canonical_mod_tag needs the residue mass context only to choose an
             # accession; a top-down modification is written by its Unimod id.
-            tag = canonical_mod_tag(accession, name, mass, residue, terminus)
+            tag = canonical_mod_tag(accession, name, mass, residue, terminus).split("|", 1)[0]
+            if mass is None and tag.startswith("UNIMOD:"):
+                mass = unimod_mass(int(tag.removeprefix("UNIMOD:")))
             modifications.append(
                 _Modification(
                     location=located,
-                    tag=tag.split("|", 1)[0],
+                    tag=tag,
                     name=name,
                     accession=accession,
                     mass=mass,
                     residues=modification.get("residues") or None,
                 )
             )
-        peptides[peptide.get("id", "")] = (sequence, modifications)
+        peptides[peptide.get("id", "")] = (sequence, modifications, substitutions)
     return peptides
 
 
@@ -218,13 +250,13 @@ def _single_residue_shift(modification: _Modification, sequence: str) -> dict:
     return {
         "left_bp_pos": position,
         "right_bp_pos": position,
-        "shift": modification.mass or 0.0,
+        "shift": modification.mass,
         "alterations": [
             {
                 "left_bp_pos": position,
                 "right_bp_pos": position,
                 "alteration_type": "modification",
-                "mass": modification.mass or 0.0,
+                "mass": modification.mass,
                 "original_amino_acid": None,
                 "modified_amino_acid": sequence[position - 1],
                 "modification_name": modification.name,
@@ -234,7 +266,33 @@ def _single_residue_shift(modification: _Modification, sequence: str) -> dict:
     }
 
 
-def _annotation(sequence: str, modifications: list[_Modification], start: int | None, pre: str | None) -> _Annotation:
+def _substitution_notes(substitutions: list[_Substitution]) -> tuple[list[str], list[dict]]:
+    """The signature entries and cv_params of a proteoform's substitutions.
+
+    A located substitution is already in the sequence, so it is only named. One
+    without a location is not in the sequence: it enters the composition by its
+    residue change.
+    """
+    signature: list[str] = []
+    cv_params: list[dict] = []
+    for substitution in substitutions:
+        change = f"{substitution.original}->{substitution.replacement}"
+        if substitution.location is None:
+            signature.append(change)
+            cv_params.append({"cv_name": "mzid_unlocated_substitution", "cv_value": change})
+        else:
+            located = f"{substitution.original}{substitution.location}{substitution.replacement}"
+            cv_params.append({"cv_name": "mzid_substitution", "cv_value": located})
+    return signature, cv_params
+
+
+def _annotation(
+    sequence: str,
+    modifications: list[_Modification],
+    substitutions: list[_Substitution],
+    start: int | None,
+    pre: str | None,
+) -> _Annotation:
     """Build the ProForma, composition, mass shifts and N-terminal form of one proteoform.
 
     The N-terminal form is derived from the chemistry the evidence states: the
@@ -255,8 +313,7 @@ def _annotation(sequence: str, modifications: list[_Modification], start: int | 
     mass_shifts: list[dict] = []
     proforma_tags: list[tuple[int, str]] = []
     unlocated_tags: list[str] = []
-    signature: list[str] = []
-    cv_params: list[dict] = []
+    signature, cv_params = _substitution_notes(substitutions)
     for modification in modifications:
         if form_is_acetylation and modification.tag == _ACETYL_TAG and modification.location == 0:
             continue  # the N-terminal form writes it, once, as the ProForma prefix
@@ -272,7 +329,9 @@ def _annotation(sequence: str, modifications: list[_Modification], start: int | 
         proforma_tags.append((position if position <= length else length + 1, modification.tag))
         if 0 < position <= length:
             signature.append(modification.tag)
-            mass_shifts.append(_single_residue_shift(modification, sequence))
+            # A modification whose mass neither the file nor Unimod gives states no shift.
+            if modification.mass is not None:
+                mass_shifts.append(_single_residue_shift(modification, sequence))
         else:
             signature.append(("N:" if position == 0 else "C:") + modification.tag)
 
@@ -338,21 +397,29 @@ def _parse_result(result, ns: str) -> dict:
             }
             for sii in result.findall(f"{{{ns}}}SpectrumIdentificationItem")
         ],
-        "rt": _spectrum_rt(result, ns),
+        "rt": scan_start_seconds(result, ns),
     }
 
 
-def _spectrum_rt(result, ns: str) -> float | None:
-    """Scan start time in seconds from the result cvParams (minutes are converted)."""
-    for cv in result.findall(f"{{{ns}}}cvParam"):
-        if cv.get("accession") != CV_SCAN_START_TIME:
-            continue
-        try:
-            value = float(cv.get("value", ""))
-        except (TypeError, ValueError):
-            return None
-        return value * 60.0 if "minute" in cv.get("unitName", "").lower() else value
-    return None
+def _representative(peptide_evidence: list[_Evidence]) -> _Evidence:
+    """The evidence the scalar protein and termini come from.
+
+    The lexicographically smallest target accession, so evidence order cannot
+    change the proteoform's identity; a decoy only when every protein is one, as
+    target and decoy together make a target.
+    """
+    targets = [entry for entry in peptide_evidence if not entry.is_decoy] or peptide_evidence
+    return min(targets, key=lambda entry: (entry.accession, entry.start or 0))
+
+
+def _span(evidence: _Evidence, length: int) -> tuple[int | None, int | None]:
+    """The 1-based span the evidence states, a missing end taken from the other one and the sequence length."""
+    start, end = evidence.start, evidence.end
+    if start is None and end is not None:
+        start = end - length + 1
+    if end is None and start is not None:
+        end = start + length - 1
+    return start, end
 
 
 def _prsm_record(
@@ -361,19 +428,21 @@ def _prsm_record(
     """A ``prsm`` row for one SII, or None when it names no peptide.
 
     All ``PeptideEvidence`` entries are kept: ``protein_accessions`` lists every
-    protein, and the scalar protein/termini fields come from the lexicographically
-    smallest accession, so evidence order cannot change the proteoform's identity.
+    protein, and the scalar protein/termini fields come from the representative
+    evidence (see :func:`_representative`). The record carries its annotation and
+    protein for the proteoform summary, as transient keys the writer does not write.
     """
-    sequence, modifications = sequences.get(sii["peptide_ref"], ("", []))
+    sequence, modifications, substitutions = sequences.get(sii["peptide_ref"], ("", [], []))
     if not sequence:
         return None
     peptide_evidence = [evidence[ref] for ref in sii["peptide_evidence_refs"] if ref in evidence]
     if not peptide_evidence:
         return None
-    representative = min(peptide_evidence, key=lambda entry: (entry.accession, entry.start or 0))
-    annotation = _annotation(sequence, modifications, representative.start, representative.pre)
-    start = representative.start if representative.start is not None else 1
-    end = representative.end if representative.end is not None else len(sequence)
+    representative = _representative(peptide_evidence)
+    start, end = _span(representative, len(sequence))
+    annotation = _annotation(sequence, modifications, substitutions, start, representative.pre)
+    start = start if start is not None else 1
+    end = end if end is not None else len(sequence)
     proteoform_id = _proteoform_id(annotation, representative.accession, start, end)
     charge = sii["charge"] or None
     observed = sii["exp_mz"] or None
@@ -381,7 +450,6 @@ def _prsm_record(
     run_file_name = runs.get(result["spectra_data_ref"], ("unknown", ""))[0]
     precursor_mass = (observed - PROTON_MASS) * charge if observed and charge else None
     proteoform_mass = (calculated - PROTON_MASS) * charge if calculated and charge else None
-    mass_error_ppm = 1e6 * (observed - calculated) / calculated if observed and calculated else None
     additional_scores = _extract_scores(sii["cv_params"])
     additional_scores.append({"score_name": "rank", "score_value": float(sii["rank"]), "higher_better": False})
     return {
@@ -403,7 +471,7 @@ def _prsm_record(
         "precursor_mass": precursor_mass,
         "adjusted_precursor_mass": None,
         "proteoform_mass": proteoform_mass,
-        "mass_error_ppm": mass_error_ppm,
+        "mass_error_ppm": None,
         "protein_accessions": sorted({entry.accession for entry in peptide_evidence}),
         "protein_start": start,
         "protein_end": end,
@@ -419,7 +487,7 @@ def _prsm_record(
         "e_value": None,
         "p_value": None,
         "pass_threshold": sii["pass_threshold"],
-        "is_decoy": any(entry.is_decoy for entry in peptide_evidence),
+        "is_decoy": all(entry.is_decoy for entry in peptide_evidence),
         "rt": result["rt"],
         "sample_feature_id": None,
         "intensity": None,
@@ -431,6 +499,8 @@ def _prsm_record(
             {"cv_name": "mzidentml_spectrum_identification_item_id", "cv_value": sii["id"]},
             *annotation.unlocated,
         ],
+        "_annotation": annotation,
+        "_protein_accession": representative.accession,
     }
 
 
@@ -595,7 +665,7 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
                     record = self._record(sii, parsed, sections, rank1_only, peaks)
                     if record is None:
                         continue
-                    self._add_summary(summaries, record, sii, sections)
+                    self._add_summary(summaries, record)
                     batch.append(record)
                     total += 1
                     if len(batch) >= _BATCH:
@@ -638,20 +708,14 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
         return record
 
     @staticmethod
-    def _add_summary(summaries: dict[int, _Summary], record: dict, sii: dict, sections: dict) -> None:
-        """Add the record to its proteoform's summary, creating the summary once."""
+    def _add_summary(summaries: dict[int, _Summary], record: dict) -> None:
+        """Add the record to its proteoform's summary, creating the summary once from the record's own annotation."""
         summary = summaries.get(record["proteoform_id"])
         if summary is None:
-            evidence = sections["evidence"][sii["peptide_evidence_refs"][0]]
             summary = summaries[record["proteoform_id"]] = _Summary(
-                annotation=_annotation(
-                    record["sequence"],
-                    sections["sequences"][sii["peptide_ref"]][1],
-                    evidence.start,
-                    evidence.pre,
-                ),
+                annotation=record["_annotation"],
                 context=_EvidenceContext(
-                    protein_accession=record["protein_accessions"][0],
+                    protein_accession=record["_protein_accession"],
                     protein_start=record["protein_start"],
                     protein_end=record["protein_end"],
                     prev_amino_acid=record["prev_amino_acid"],

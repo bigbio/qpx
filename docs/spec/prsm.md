@@ -38,7 +38,7 @@ Two spectra of one proteoform therefore share `proteoform_id` even when they loc
 | `precursor_mass` | Deconvoluted precursor mass (Da), as the producer reported it |
 | `adjusted_precursor_mass` | Precursor mass after the producer adjusted it to the proteoform |
 | `proteoform_mass` | Theoretical monoisotopic mass of the annotated proteoform |
-| `mass_error_ppm` | `1e6 * (adjusted_precursor_mass - proteoform_mass) / proteoform_mass` |
+| `mass_error_ppm` | `1e6 * (adjusted_precursor_mass - proteoform_mass) / proteoform_mass`; null without an adjusted precursor mass |
 | `qvalue` | PrSM-level q-value: error over spectra |
 | `proteoform_qvalue` | Proteoform-level q-value: error over proteoforms |
 | `protein_qvalue` | Protein-level q-value, when the producer reports one |

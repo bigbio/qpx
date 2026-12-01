@@ -220,6 +220,20 @@ def test_invalid_top_down_shape_fails_strict_validation(tmp_path):
         ds.close()
     checks = {issue.check for issue in issues}
     assert {"invalid_protein_span", "modification_position_present", "invalid_mass_shift_range"} <= checks
+    assert [issue.check for issue in issues].count("invalid_protein_span") == 1
+
+
+def test_a_single_file_gets_the_top_down_shape_checks(tmp_path):
+    """qpxc validate --file runs the same shape checks as a dataset validation."""
+    from qpx.core.data import TdProteoform
+
+    path = tmp_path / "exp.td_proteoform.parquet"
+    with TdProteoformWriter(path) as writer:
+        writer.write_batch([make_td_record(proteoform_id=None, protein_end=99)])
+    issues = TdProteoform.from_file(path).validate(strict=True).issues
+    assert [(issue.check, issue.severity) for issue in issues if issue.check == "invalid_protein_span"] == [
+        ("invalid_protein_span", "error")
+    ]
 
 
 def test_dangling_proteoform_link_is_reported(tmp_path):

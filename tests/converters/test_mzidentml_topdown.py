@@ -39,14 +39,14 @@ MZID = f"""<?xml version="1.0" encoding="UTF-8"?>
       <SpectrumIdentificationList id="SIL1">
         <SpectrumIdentificationResult id="SIR1" spectrumID="scan=42" spectraData_ref="SD1">
           <cvParam cvRef="MS" accession="MS:1000016" name="scan start time" value="5.0" unitName="minute"/>
-          <SpectrumIdentificationItem id="SII1" chargeState="5" experimentalMassToCharge="1201.0"
-              calculatedMassToCharge="1200.99" rank="1" passThreshold="true" peptide_ref="PEP1">
+          <SpectrumIdentificationItem id="SII1" chargeState="5" experimentalMassToCharge="152.1005"
+              calculatedMassToCharge="152.1003" rank="1" passThreshold="true" peptide_ref="PEP1">
             <PeptideEvidenceRef peptideEvidence_ref="PE1"/>
           </SpectrumIdentificationItem>
         </SpectrumIdentificationResult>
         <SpectrumIdentificationResult id="SIR2" spectrumID="scan=43" spectraData_ref="SD1">
-          <SpectrumIdentificationItem id="SII2" chargeState="5" experimentalMassToCharge="1201.0"
-              calculatedMassToCharge="1200.99" rank="1" passThreshold="true" peptide_ref="PEP1">
+          <SpectrumIdentificationItem id="SII2" chargeState="5" experimentalMassToCharge="152.1005"
+              calculatedMassToCharge="152.1003" rank="1" passThreshold="true" peptide_ref="PEP1">
             <PeptideEvidenceRef peptideEvidence_ref="PE1"/>
           </SpectrumIdentificationItem>
         </SpectrumIdentificationResult>
@@ -130,6 +130,7 @@ MZID_LONG = f"""<?xml version="1.0" encoding="UTF-8"?>
 
 
 def _write(tmp_path, name, text):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / name
     path.write_text(text, encoding="utf-8")
     return path
@@ -177,11 +178,12 @@ def test_prsm_and_proteoform_views(tmp_path):
 
     # m/z, charge and the masses derived from them.
     assert row["charge"] == 5
-    assert row["observed_mz"] == pytest.approx(1201.0)
-    assert row["calculated_mz"] == pytest.approx(1200.99)
-    assert row["precursor_mass"] == pytest.approx((1201.0 - 1.007276) * 5)
-    assert row["proteoform_mass"] == pytest.approx((1200.99 - 1.007276) * 5)
-    assert row["mass_error_ppm"] == pytest.approx(1e6 * (1201.0 - 1200.99) / 1200.99)
+    assert row["observed_mz"] == pytest.approx(152.1005)
+    assert row["calculated_mz"] == pytest.approx(152.1003)
+    assert row["precursor_mass"] == pytest.approx((152.1005 - 1.007276) * 5)
+    assert row["proteoform_mass"] == pytest.approx((152.1003 - 1.007276) * 5)
+    # The specification defines the error from the adjusted precursor mass, which mzIdentML does not state.
+    assert row["mass_error_ppm"] is None
     assert row["pass_threshold"] is True
 
     # Protein, termini, run and spectrum.
@@ -298,11 +300,26 @@ def test_include_spectra_matches_the_complete_native_id(tmp_path):
     assert pq.ParquetFile(out / "run.prsm.parquet").metadata.metadata[b"scan_format"] == b"nativeId"
 
 
+def _validation_issues(out, **options):
+    """The issues of a strict validation of the dataset in *out*, as (view, check) pairs."""
+    import qpx
+
+    with qpx.open_dataset(str(out)) as ds:
+        results = ds.validate(strict=True, **options)
+    return {(view, issue.check) for view, result in results.items() for issue in result.issues if issue.severity != "info"}
+
+
+def test_the_conversion_passes_conformance(tmp_path):
+    """The converted views pass every check of ``qpxc validate --conformance``, the m/z checks included."""
+    out = _convert(tmp_path, MZID)
+    assert _validation_issues(out, semantic=True, check_identity=True) == set()
+
+
 def test_two_sii_of_one_spectrum_get_distinct_prsm_ids(tmp_path):
     """Two charge hypotheses of one peptide in one spectrum are two PrSMs, not a duplicate key."""
     second = (
-        '<SpectrumIdentificationItem id="SII1b" chargeState="6" experimentalMassToCharge="1000.8" '
-        'calculatedMassToCharge="1000.79" rank="1" passThreshold="true" peptide_ref="PEP1">'
+        '<SpectrumIdentificationItem id="SII1b" chargeState="6" experimentalMassToCharge="126.9183" '
+        'calculatedMassToCharge="126.9182" rank="1" passThreshold="true" peptide_ref="PEP1">'
         '<PeptideEvidenceRef peptideEvidence_ref="PE1"/>'
         "</SpectrumIdentificationItem>"
     )
@@ -311,6 +328,8 @@ def test_two_sii_of_one_spectrum_get_distinct_prsm_ids(tmp_path):
     rows = [row for row in pq.read_table(out / "run.prsm.parquet").to_pylist() if row["scan"] == [42]]
     assert len(rows) == 2
     assert len({row["prsm_id"] for row in rows}) == 2
+    # charge is part of the PrSM composite, so the two rows are two identities.
+    assert _validation_issues(out, semantic=True) == set()
 
 
 def test_terminus_sentinels_become_null(tmp_path):
@@ -348,3 +367,141 @@ def test_every_peptide_evidence_is_kept(tmp_path):
     td = pq.read_table(out / "run.td_proteoform.parquet")
     assert td.num_rows == 1  # both spectra map to the same proteoform
     assert td.column("protein_accession").to_pylist() == ["P02313"]
+
+
+def _with_decoy_evidence(text, refs):
+    """*text* with a decoy protein that also explains PEP1 from residue 1, the SII naming the evidence in *refs* order."""
+    return (
+        text.replace(
+            '<DBSequence id="DB1" accession="sp|P02313|HMGN2_BOVIN" length="90" searchDatabase_ref="SDB1"/>',
+            '<DBSequence id="DB1" accession="sp|P02313|HMGN2_BOVIN" length="90" searchDatabase_ref="SDB1"/>\n'
+            '    <DBSequence id="DB2" accession="DECOY_P02313" length="90" searchDatabase_ref="SDB1"/>',
+        )
+        .replace(
+            '<PeptideEvidence id="PE1" peptide_ref="PEP1" dBSequence_ref="DB1" start="2" end="7" pre="M" post="K" isDecoy="false"/>',
+            '<PeptideEvidence id="PE1" peptide_ref="PEP1" dBSequence_ref="DB1" start="2" end="7" pre="M" post="K" isDecoy="false"/>\n'
+            '    <PeptideEvidence id="PE2" peptide_ref="PEP1" dBSequence_ref="DB2" start="1" end="6" pre="-" post="K" isDecoy="true"/>',
+        )
+        .replace(
+            '<PeptideEvidenceRef peptideEvidence_ref="PE1"/>',
+            "".join(f'<PeptideEvidenceRef peptideEvidence_ref="{ref}"/>' for ref in refs),
+        )
+    )
+
+
+@pytest.mark.parametrize("refs", [("PE1", "PE2"), ("PE2", "PE1")])
+def test_a_target_and_a_decoy_protein_make_a_target_proteoform(tmp_path, refs):
+    """The PrSM and its proteoform take the target protein, its termini and form, whatever the evidence order."""
+    out = _convert(tmp_path, _with_decoy_evidence(MZID, refs))
+    prsm = pq.read_table(out / "run.prsm.parquet").to_pylist()[0]
+    td = pq.read_table(out / "run.td_proteoform.parquet").to_pylist()
+    assert prsm["protein_accessions"] == ["DECOY_P02313", "P02313"]
+    assert (prsm["is_decoy"], prsm["protein_start"], prsm["n_terminal_form"]) == (False, 2, "NME")
+    assert [(row["protein_accession"], row["is_decoy"], row["protein_start"], row["n_terminal_form"]) for row in td] == [
+        ("P02313", False, 2, "NME")
+    ]
+
+
+def test_a_located_substitution_is_applied_to_the_sequence(tmp_path):
+    """mzIdentML gives the unsubstituted sequence; the PrSM has the residue the proteoform has."""
+    substitution = (
+        '<SubstitutionModification originalResidue="A" replacementResidue="V" location="5" monoisotopicMassDelta="28.0313"/>'
+    )
+    out = _convert(tmp_path, MZID.replace("</Modification>", "</Modification>" + substitution, 1))
+    row = pq.read_table(out / "run.prsm.parquet").to_pylist()[0]
+    assert row["sequence"] == "PKRKVE"
+    assert row["peptidoform"] == "PKRK[UNIMOD:36]VE"
+    assert {"cv_name": "mzid_substitution", "cv_value": "A5V"} in row["cv_params"]
+    assert pq.read_table(out / "run.td_proteoform.parquet").column("sequence").to_pylist() == ["PKRKVE"]
+
+
+def test_an_unlocated_substitution_is_part_of_the_composition(tmp_path):
+    """A substitution without a location cannot be applied, but it still tells the proteoform apart."""
+    plain = pq.read_table(_convert(tmp_path / "plain", MZID) / "run.prsm.parquet").to_pylist()[0]
+    substitution = '<SubstitutionModification originalResidue="A" replacementResidue="V"/>'
+    out = _convert(tmp_path / "substituted", MZID.replace("</Modification>", "</Modification>" + substitution, 1))
+    row = pq.read_table(out / "run.prsm.parquet").to_pylist()[0]
+    assert row["sequence"] == "PKRKAE"
+    assert row["modification_signature"] == "A->V;UNIMOD:36"
+    assert {"cv_name": "mzid_unlocated_substitution", "cv_value": "A->V"} in row["cv_params"]
+    assert row["proteoform_id"] != plain["proteoform_id"]
+
+
+@pytest.mark.parametrize("given", ['start="2"', 'end="7"'])
+def test_one_end_of_the_span_gives_the_other(tmp_path, given):
+    """A PeptideEvidence with only start or only end spans the proteoform's length from it."""
+    out = _convert(tmp_path, MZID.replace('start="2" end="7"', given))
+    row = pq.read_table(out / "run.prsm.parquet").to_pylist()[0]
+    assert (row["protein_start"], row["protein_end"], row["n_terminal_form"]) == (2, 7, "NME")
+
+
+def test_a_time_unit_given_by_accession_is_converted(tmp_path):
+    """A scan start time in minutes named by unitAccession alone is converted to seconds."""
+    out = _convert(tmp_path, MZID.replace('unitName="minute"', 'unitCvRef="UO" unitAccession="UO:0000031"'))
+    assert pq.read_table(out / "run.prsm.parquet").column("rt")[0].as_py() == pytest.approx(300.0)
+
+
+def test_a_modification_without_a_mass_takes_its_unimod_mass(tmp_path):
+    """A Modification without monoisotopicMassDelta shifts by the mass of its Unimod entry, not by 0."""
+    out = _convert(
+        tmp_path, MZID.replace('<Modification location="4" monoisotopicMassDelta="28.0313">', '<Modification location="4">')
+    )
+    row = pq.read_table(out / "run.prsm.parquet").to_pylist()[0]
+    assert row["mass_shifts"][0]["shift"] == pytest.approx(28.0313, abs=1e-3)
+    assert row["mass_shifts"][0]["alterations"][0]["mass"] == pytest.approx(28.0313, abs=1e-3)
+
+
+def test_an_mgf_index_is_not_looked_up_in_the_mzml(tmp_path):
+    """An index= of a run whose SpectraData is an MGF is a position in the MGF, so no mzML peaks are attached."""
+    mzml = tmp_path / "mzml"
+    mzml.mkdir()
+    _write_mzml(mzml / "run01.mzML")
+    text = (
+        MZID.replace("file:///data/run01.mzML", "file:///data/run01.mgf")
+        .replace('accession="MS:1000584" name="mzML format"', 'accession="MS:1001062" name="Mascot MGF format"')
+        .replace('spectrumID="scan=42"', 'spectrumID="index=0"')
+        .replace('spectrumID="scan=43"', 'spectrumID="index=1"')
+    )
+    out = _convert(tmp_path, text, include_spectra=True, mzml_dir=mzml)
+    assert pq.read_table(out / "run.prsm.parquet").column("mz_array").to_pylist() == [None, None]
+
+
+def test_an_mgf_location_is_not_read_as_mzml(tmp_path):
+    """A SpectraData MGF that exists is not opened as mzML; the run's mzML in --mzml-dir gives the peaks."""
+    mzml = tmp_path / "mzml"
+    mzml.mkdir()
+    _write_mzml(mzml / "run01.mzML")
+    mgf = tmp_path / "run01.mgf"
+    mgf.write_text("BEGIN IONS\nTITLE=scan=42\nPEPMASS=152.1\n100.5 10.0\nEND IONS\n", encoding="utf-8")
+    out = _convert(tmp_path, MZID.replace("file:///data/run01.mzML", mgf.as_uri()), include_spectra=True, mzml_dir=mzml)
+    rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
+    assert rows[0]["mz_array"] == pytest.approx([100.5, 200.25])
+
+
+def test_a_migrated_dataset_keeps_its_proteoform_links(tmp_path):
+    """qpxc migrate keeps prsm.proteoform_id, which names a td_proteoform row it does not renumber."""
+    from qpx.transforms.migrate import migrate_dataset
+
+    out = _convert(tmp_path, MZID)
+    before = pq.read_table(out / "run.prsm.parquet").column("proteoform_id").to_pylist()
+    migrate_dataset(out, tmp_path / "migrated")
+    assert pq.read_table(tmp_path / "migrated" / "run.prsm.parquet").column("proteoform_id").to_pylist() == before
+    assert _validation_issues(tmp_path / "migrated") == set()
+
+
+def test_a_namespaced_merge_of_one_proteoform_in_two_datasets(tmp_path):
+    """Two datasets that each identify one proteoform merge into a valid dataset that keeps the spectrum footers."""
+    import qpx
+
+    sources = [
+        qpx.open_dataset(str(_convert(tmp_path / name, text)))
+        for name, text in (("a", MZID), ("b", MZID.replace("run01", "run02")))
+    ]
+    with qpx.DatasetCollection(sources) as collection:
+        collection.merge(tmp_path / "merged", on_collision="namespace")
+    for source in sources:
+        source.close()
+    merged = next((tmp_path / "merged").glob("*.prsm.parquet"))
+    assert pq.ParquetFile(merged).metadata.metadata[b"scan_format"] == b"scan"
+    assert pq.read_table(next((tmp_path / "merged").glob("*.td_proteoform.parquet"))).num_rows == 2
+    assert _validation_issues(tmp_path / "merged") == set()

@@ -1,7 +1,7 @@
 name: prsm
 file_type: prsm_file
 primary_key: [prsm_id]
-identity_composite: [run_file_name, scan, proteoform_id]
+identity_composite: [run_file_name, scan, proteoform_id, charge]
 doc: "Proteoform-spectrum matches (PrSMs) of top-down proteomics: one row per spectrum matched to an intact proteoform (its sequence, termini and modifications), with the precursor mass, the identification scores, the PrSM- and proteoform-level q-values and the intensity of the LC-MS feature the spectrum belongs to"
 
 fields:
