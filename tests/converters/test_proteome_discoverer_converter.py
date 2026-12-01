@@ -434,6 +434,34 @@ def test_convert_under_a_limit_too_low_says_what_it_needs(tmp_path, process_memo
     assert not list(out.iterdir())
 
 
+def test_a_gzipped_export_needs_the_buffers_duckdb_reads_it_through(tmp_path, process_memory):
+    """DuckDB reads a gzipped export through buffers of a size of their own, which the estimate holds."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    needs = []
+    for psms in (tmp_path / "PSMs.txt", tmp_path / "PSMs.txt.gz"):
+        pd.DataFrame([_psm_row()]).to_csv(psms, sep="\t", index=False)
+        result = CliRunner().invoke(
+            convert,
+            [
+                "proteome-discoverer",
+                "--psm-file",
+                str(psms),
+                "--input-files",
+                str(_input_files(tmp_path)),
+                "--output-folder",
+                str(tmp_path / psms.name.replace(".", "_")),
+                "--max-memory",
+                "300MB",
+            ],
+        )
+        assert result.exit_code == 1
+        needs.append(int(re.search(r"this input needs about (\d+)MB$", result.output.strip()).group(1)))
+    assert needs[1] - needs[0] >= 400
+
+
 def test_input_files_without_its_columns_is_rejected(tmp_path):
     """An InputFiles file without the 'File ID' and 'File Name' columns stops the conversion, naming the file."""
     psms = tmp_path / "PSMs.txt"

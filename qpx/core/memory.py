@@ -274,7 +274,7 @@ class MemoryLimit:
 
     def _exceeded(self) -> MemoryLimitExceeded:
         return MemoryLimitExceeded(
-            f"--max-memory {self.text} is too low: the process held {megabytes(self.peak)}, and this input needs at least that"
+            f"--max-memory {self.text} is too low: the process held {megabytes(self.peak)}, and this input needs more than the limit"
         )
 
 

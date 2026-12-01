@@ -83,6 +83,11 @@ _MUDATA_BYTES = 175_000_000
 _MUDATA_BYTES_PER_ROW = 190
 _MUDATA_BYTES_PER_PRECURSOR = 1_300
 
+# The pg view loads the --pg-matrix-path whole, beside the fixed part of the conversion: pandas holds
+# about three bytes per byte of it. Matrices of 75 and 224 MB, of 380 runs with a fifth of the values
+# missing, added 225 and 711 MB to the peak of a small report's conversion, 3.0 and 3.2 bytes per byte.
+_PG_MATRIX_BYTES_PER_BYTE = 3.5
+
 # Copying a Parquet report by row group holds about twice its largest group, uncompressed, and
 # keeps about a quarter of that: groups of 1.07, 1.07, 1.07, 0.54 and 0.20 GB (PXD002952, PXD071205,
 # PXD046444, PXD022589, PXD040205) took 1.89, 1.92, 1.87, 1.13 and 0.48 GB, and PXD002952 kept 0.48 GB.
@@ -253,7 +258,7 @@ def _largest_batch(runs: collections.Counter, batch_rows: int) -> int:
     and the run that fills it.
     """
     small = sum(count for count in runs.values() if count < batch_rows)
-    return max(runs.values()) + min(batch_rows - 1, small)
+    return max(runs.values(), default=0) + min(batch_rows - 1, small)
 
 
 def _group_copy_bytes(report: str) -> int:
@@ -265,7 +270,7 @@ def _group_copy_bytes(report: str) -> int:
     return _GROUP_COPY_BYTES + _GROUP_COPY_BYTES_PER_BYTE * max(group.total_byte_size for group in groups)
 
 
-def fit_to_limit(report: str, limit: MemoryLimit, threads: int) -> tuple[str, int, bool]:
+def fit_to_limit(report: str, limit: MemoryLimit, threads: int, matrix_bytes: int = 0) -> tuple[str, int, bool]:
     """DuckDB's memory limit and threads for converting the Parquet *report* (or copy) under *limit*, and whether to copy it by column.
 
     Raises MemoryLimitExceeded, with the limit the report needs, when the estimate of the
@@ -273,17 +278,22 @@ def fit_to_limit(report: str, limit: MemoryLimit, threads: int) -> tuple[str, in
     more rows with more memory for DuckDB (see :func:`report_batch_rows`), so DuckDB gets the
     most that the estimate, its batches and the MuData view included, leaves. The connections
     the command opens after this get the same. A report copied by row group, faster than by
-    column, leaves DuckDB less, for the memory the copy keeps.
+    column, leaves DuckDB less, for the memory the copy keeps. A pg matrix of *matrix_bytes*
+    is held while the pg view converts, after the features.
     """
     runs: collections.Counter = collections.Counter()
     precursors = 0
+    matrix = int(_PG_MATRIX_BYTES_PER_BYTE * matrix_bytes)
 
     def conversion(share: int) -> int:
         batch = _largest_batch(runs, report_batch_rows(f"{share}B"))
         return _CONVERSION_BYTES + _CONVERSION_BYTES_PER_BATCH_ROW * batch + _CONVERSION_BYTES_PER_PRECURSOR * precursors
 
+    def converting(share: int) -> int:
+        return max(conversion(share), _CONVERSION_BYTES + matrix)
+
     def peak(share: int) -> int:
-        return share + max(conversion(share), mudata)
+        return share + max(converting(share), mudata)
 
     # Reading the report's columns takes less than converting it, but may pass a limit too low for both.
     with limit.deferred():
@@ -294,7 +304,7 @@ def fit_to_limit(report: str, limit: MemoryLimit, threads: int) -> tuple[str, in
         mudata = (
             _MUDATA_BYTES + _MUDATA_BYTES_PER_ROW * runs.total() + _MUDATA_BYTES_PER_PRECURSOR * precursors if limit.mudata else 0
         )
-        limit.require(peak(DUCKDB_FLOOR), without=DUCKDB_FLOOR + conversion(DUCKDB_FLOOR))
+        limit.require(peak(DUCKDB_FLOOR), without=DUCKDB_FLOOR + converting(DUCKDB_FLOOR))
     held = limit.held()
     copy = _group_copy_bytes(report)
     by_column = copy > 0 and max(copy, peak(DUCKDB_FLOOR) + copy // 4) > held

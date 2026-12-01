@@ -55,7 +55,7 @@ def test_a_command_past_the_limit_is_stopped(resident):
     limit = MemoryLimit(10**6, "1MB")
     started = time.monotonic()
     with pytest.raises(
-        MemoryLimitExceeded, match="--max-memory 1MB is too low: the process held 3MB, and this input needs at least that"
+        MemoryLimitExceeded, match="--max-memory 1MB is too low: the process held 3MB, and this input needs more than the limit"
     ):
         with limit.applied():
             resident["peak"] = 3 * 10**6

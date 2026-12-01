@@ -17,6 +17,7 @@ from qpx.converters.orchestrator import BaseOrchestrator
 from qpx.converters.sdrf import convert_sdrf_views
 from qpx.core.constants import FEATURE, MZ, ONTOLOGY, PEPMAP, PG, RUN, SAMPLE
 from qpx.core.engine import create_connection
+from qpx.core.files import decompressed_sizes
 from qpx.core.memory import active_limit, hold_less_freed_memory
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 
@@ -137,7 +138,7 @@ class DiaNNConverter(BaseOrchestrator):
         See :func:`copy_report`. The pg view follows the features rather than converting beside
         them, where its own DuckDB connection would hold its memory on top of theirs.
         """
-        with self._shared_report_copy():
+        with self._shared_report_copy(pg_matrix_path):
             self.convert_features(
                 mzml_info_folder=mzml_info_folder,
                 qvalue_threshold=qvalue_threshold,
@@ -153,19 +154,20 @@ class DiaNNConverter(BaseOrchestrator):
             )
 
     @contextlib.contextmanager
-    def _shared_report_copy(self):
+    def _shared_report_copy(self, pg_matrix_path):
         """Have the feature and pg adapters read one copy of the report when it needs one, removed at the end.
 
         Under a command's --max-memory, the adapters get DuckDB resources that fit the report (see
         fit_to_limit), checked before the copy of a Parquet report and after that of a TSV report,
         whose copy is not stopped for passing the limit, so that a limit too low for the report
-        stops the command before it writes a view, with the limit it needs.
+        and *pg_matrix_path* stops the command before it writes a view, with the limit they need.
         """
         limit = active_limit()
         parquet = self.report_path.endswith(".parquet")
         by_column = False
+        matrix_bytes = decompressed_sizes(pg_matrix_path)[1] if limit is not None and pg_matrix_path else 0
         if limit is not None and parquet:
-            by_column = self._fit_to_limit(self.report_path, limit)
+            by_column = self._fit_to_limit(self.report_path, limit, matrix_bytes)
         elif limit is not None:
             # The estimate comes after the copy, whose threads would keep arenas of their own.
             hold_less_freed_memory()
@@ -178,7 +180,7 @@ class DiaNNConverter(BaseOrchestrator):
                 finally:
                     conn.close()
                 if limit is not None and not parquet:
-                    self._fit_to_limit(copy.path, limit)
+                    self._fit_to_limit(copy.path, limit, matrix_bytes)
             self._report_copy = copy.path if copy else None
             yield
         finally:
@@ -186,8 +188,8 @@ class DiaNNConverter(BaseOrchestrator):
             if copy:
                 copy.remove()
 
-    def _fit_to_limit(self, report: str, limit) -> bool:
-        self._memory, self._threads, by_column = fit_to_limit(report, limit, self._threads)
+    def _fit_to_limit(self, report: str, limit, matrix_bytes: int) -> bool:
+        self._memory, self._threads, by_column = fit_to_limit(report, limit, self._threads, matrix_bytes)
         return by_column
 
     def convert_mz(

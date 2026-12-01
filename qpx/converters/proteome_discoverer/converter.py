@@ -14,6 +14,7 @@ from qpx.converters.proteome_discoverer.psm_adapter import ProteomeDiscovererPsm
 from qpx.converters.proteome_discoverer.reports import runs_by_file_id
 from qpx.core.constants import FEATURE, ONTOLOGY, PEPMAP, PG, PSM, RUN, SAMPLE
 from qpx.core.engine import set_command_resources
+from qpx.core.files import decompressed_sizes, is_gzip
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 
@@ -34,6 +35,11 @@ _SMALL_BYTES_PER_PSM_BYTE = 14.5
 # PXD081613's (578 MB) converted on 675 MB and not on 637 MB, a smaller one converted on the floor.
 _MIN_SHARE_PER_PSM_BYTE = 1.25
 
+# The smallest share a gzipped export converts on, whatever its size: DuckDB reads it through two
+# buffers of 16 times the max_line_size it is read with (see reports.load_psms), 640 MB. Gzipped, the
+# PSMs.txt of PXD081613 and PXD073725 (144 and 31 MB) converted on 644 and 665 MB and not on 625 and 628 MB.
+_GZIP_MIN_SHARE = 700_000_000
+
 
 class ProteomeDiscovererConverter(BaseOrchestrator):
     """Orchestrate the conversion of Proteome Discoverer ``PSMs.txt`` and ``Proteins.txt``."""
@@ -49,7 +55,7 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
         out.mkdir(parents=True, exist_ok=True)
         limit = active_limit()
         if limit is not None:
-            self._fit_to_limit(limit, Path(psm_file).stat().st_size)
+            self._fit_to_limit(limit, psm_file)
         prefix = output_prefix or _TOOL
         runs = runs_by_file_id(input_files) if input_files else None
         ontology_entries: list[dict] = []
@@ -86,18 +92,20 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
             ontology_entries.extend(self.convert_sdrf(sdrf_file, prefix))
         self._write_metadata(out, prefix, produced, ontology_entries, options.get("project_accession"))
 
-    def _fit_to_limit(self, limit: MemoryLimit, psm_bytes: int) -> None:
-        """Give the adapters the DuckDB memory and threads that the *psm_bytes* of the PSM export leave under *limit*.
+    def _fit_to_limit(self, limit: MemoryLimit, psm_file) -> None:
+        """Give the adapters the DuckDB memory and threads that the PSM export *psm_file*, plain or gzipped, leaves under *limit*.
 
         Raises MemoryLimitExceeded, with the limit the export needs, when the estimate of the
         command's peak with DuckDB at the most it needs to the smallest share it converts on
         passes the limit less its reserve, before a view is written. DuckDB gets the most that
         the estimate leaves.
         """
+        psm_bytes = decompressed_sizes(psm_file)[1]
+        min_share = max(_MIN_SHARE_PER_PSM_BYTE * psm_bytes, _GZIP_MIN_SHARE if is_gzip(psm_file) else 0)
 
         def peak(share: int) -> int:
             held = min(_SMALL_BYTES_PER_PSM_BYTE * psm_bytes, _CONVERSION_BYTES + _CONVERSION_BYTES_PER_PSM_BYTE * psm_bytes)
-            return int(max(share, _MIN_SHARE_PER_PSM_BYTE * psm_bytes) + held)
+            return int(max(share, min_share) + held)
 
         limit.require(peak(DUCKDB_FLOOR))
         share = limit.share(peak)

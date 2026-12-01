@@ -15,7 +15,7 @@ from qpx.converters.mappings import get_tool_meta
 from qpx.converters.orchestrator import BaseOrchestrator
 from qpx.core.constants import FEATURE, ONTOLOGY, PG, PSM
 from qpx.core.engine import create_converter_connection, set_command_resources
-from qpx.core.files import data_rows
+from qpx.core.files import text_sizes
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 
@@ -134,7 +134,7 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
         is of the three together. The estimate reads the files once, to count their rows.
         """
         psm_bytes = sum(path.stat().st_size for path in psm_files)
-        rows = sum(data_rows(path) for path in psm_files)
+        rows = sum(text_sizes(path)[1] for path in psm_files)
 
         def peak(share: int) -> int:
             held = min(_SMALL_BYTES_PER_PSM_BYTE * psm_bytes, _CONVERSION_BYTES + _CONVERSION_BYTES_PER_PSM_BYTE * psm_bytes)

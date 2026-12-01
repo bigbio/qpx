@@ -15,7 +15,7 @@ from qpx.converters.quantms_msstats.feature_adapter import (
 from qpx.converters.sdrf import SdrfConverter
 from qpx.core.constants import FEATURE, ONTOLOGY, RUN, SAMPLE
 from qpx.core.engine import set_command_resources
-from qpx.core.files import data_rows, sha256_file
+from qpx.core.files import open_decompressed, sha256_file, text_sizes
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
 from qpx.core.scores import field_ontology_entries
 
@@ -120,10 +120,9 @@ class QuantmsMsstatsConverter(BaseOrchestrator):
         passes the limit less its reserve, before a view is written. DuckDB gets the most that
         the estimate leaves. The estimate reads the table once, to count its rows.
         """
-        csv_bytes = msstats_file.stat().st_size
-        with open(msstats_file, "rb") as handle:
+        csv_bytes, rows = text_sizes(msstats_file)
+        with open_decompressed(msstats_file) as handle:
             header = handle.readline()
-        rows = data_rows(msstats_file)
         if b"Channel" in header:
             min_share_per_row = _MIN_SHARE_PER_ROW_CHANNEL
         elif b"Reference" in header:

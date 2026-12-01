@@ -1298,6 +1298,11 @@ class TestDiannReportLoading:
         assert needs(100, mudata=True) == [conversion]
         fit(conversion - 10, mudata=False)
         needs(conversion - 20, mudata=False)
+        # A pg matrix, held as the pg view converts after the features, needs more than the report alone.
+        with pytest.raises(MemoryLimitExceeded):
+            base_adapter.fit_to_limit(
+                str(report), MemoryLimit(conversion * 10**6, f"{conversion}MB", mudata=False), 24, matrix_bytes=10**8
+            )
         monkeypatch.setattr(base_adapter, "_MUDATA_BYTES_PER_PRECURSOR", 100_000)
         mudata, without = needs(100, mudata=True)
         assert without == conversion < mudata
@@ -1969,6 +1974,30 @@ def test_diann_convert_under_a_limit_reads_a_report_without_precursor_ids(tmp_pa
         assert pq.read_table(tmp_path / "limited" / f"diann.{view}.parquet").equals(
             pq.read_table(tmp_path / "free" / f"diann.{view}.parquet")
         )
+
+
+@pytest.mark.parametrize("suffix", [".tsv", ".parquet"])
+def test_diann_convert_under_a_limit_reads_an_empty_report(tmp_path, process_memory, suffix):
+    """A report without rows converts under --max-memory to the files it converts to without one."""
+    from click.testing import CliRunner
+    from pyarrow import csv
+
+    from qpx.cli.convert import convert
+
+    path = tmp_path / f"report{suffix}"
+    if suffix == ".tsv":
+        pd.read_csv(_REPORT, sep="\t", nrows=0).to_csv(path, sep="\t", index=False)
+    else:
+        pq.write_table(csv.read_csv(_REPORT, parse_options=csv.ParseOptions(delimiter="\t")).slice(0, 0), path)
+    written = []
+    for name, limit in (("free", []), ("limited", ["--max-memory", "2GB"])):
+        result = CliRunner().invoke(
+            convert,
+            ["diann", "--report-path", str(path), "--sdrf-file", str(_SDRF), "--output-folder", str(tmp_path / name), *limit],
+        )
+        assert result.exit_code == 0, result.output
+        written.append(sorted(file.name for file in (tmp_path / name).iterdir()))
+    assert written[0] == written[1]
 
 
 def test_diann_convert_without_an_sdrf(tmp_path):

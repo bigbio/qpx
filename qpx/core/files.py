@@ -73,10 +73,19 @@ def decompressed_sizes(path: str | Path, mark: bytes = b"") -> tuple[int, int]:
     return size if header is None else header, size
 
 
-def data_rows(path: str | Path) -> int:
-    """The lines of the text file at *path* below its header line."""
-    with open(path, "rb") as handle:
-        return sum(chunk.count(b"\n") for chunk in iter(partial(handle.read, 1 << 20), b"")) - 1
+def open_decompressed(path: str | Path):
+    """The file at *path* opened to read its bytes, decompressed when gzipped."""
+    return gzip.open(path, "rb") if is_gzip(path) else open(path, "rb")
+
+
+def text_sizes(path: str | Path) -> tuple[int, int]:
+    """The bytes of the text file at *path*, decompressed when gzipped, and its lines below the header line."""
+    size = lines = 0
+    with open_decompressed(path) as handle:
+        for chunk in iter(partial(handle.read, 1 << 20), b""):
+            size += len(chunk)
+            lines += chunk.count(b"\n")
+    return size, lines - 1
 
 
 def iterparse_xml(path: str | Path, events: tuple[str, ...]):
