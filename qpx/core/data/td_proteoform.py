@@ -11,7 +11,7 @@ class TdProteoform(BaseStructure):
     """Intact proteoforms, one row per proteoform per quantification unit.
 
     A proteoform is a protein's termini and the combination of modifications on
-    one molecule. ``prsm.proteoform_id`` names the row, so the specta that
+    one molecule. ``prsm.proteoform_id`` names the row, so the spectra that
     support a proteoform are one query away.
     """
 

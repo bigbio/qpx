@@ -208,10 +208,11 @@ def test_unlocated_modification_is_a_composition_not_a_position(tmp_path):
 
     # N-terminal acetylation on an excised-Met proteoform is the N-terminal form.
     assert row["n_terminal_form"] == "NME_ACETYLATION"
-    assert row["peptidoform"] == "[UNIMOD:1]-PKRKAE"
+    # The phospho has no position: it is an unknown-position prefix, not dropped.
+    assert row["peptidoform"] == "[UNIMOD:21]?[UNIMOD:1]-PKRKAE"
     # The phospho has no position: composition only, and named in cv_params.
     assert row["modifications"] == [{"name": "Phospho", "accession": "UNIMOD:21", "positions": []}]
-    assert row["mass_shifts"] == []
+    assert row["mass_shifts"] is None
     assert {"cv_name": "mzid_unlocated_modification", "cv_value": "UNIMOD:21"} in row["cv_params"]
     # The N-terminal acetyl is the form, not a modification of the composition.
     assert all(entry["accession"] != "UNIMOD:1" for entry in row["modifications"])
@@ -271,3 +272,55 @@ def test_include_spectra_attaches_peaks(tmp_path):
     assert rows[0]["intensity_array"] == pytest.approx([10.0, 20.0])
     metadata = pq.ParquetFile(out / "run.prsm.parquet").metadata.metadata
     assert metadata[b"spectrum_content"] == b"all_peaks"
+
+
+def test_two_sii_of_one_spectrum_get_distinct_prsm_ids(tmp_path):
+    """Two charge hypotheses of one peptide in one spectrum are two PrSMs, not a duplicate key."""
+    second = (
+        '<SpectrumIdentificationItem id="SII1b" chargeState="6" experimentalMassToCharge="1000.8" '
+        'calculatedMassToCharge="1000.79" rank="1" passThreshold="true" peptide_ref="PEP1">'
+        '<PeptideEvidenceRef peptideEvidence_ref="PE1"/>'
+        "</SpectrumIdentificationItem>"
+    )
+    text = MZID.replace("</SpectrumIdentificationItem>", "</SpectrumIdentificationItem>" + chr(10) + "          " + second, 1)
+    out = _convert(tmp_path, text)
+    rows = [row for row in pq.read_table(out / "run.prsm.parquet").to_pylist() if row["scan"] == [42]]
+    assert len(rows) == 2
+    assert len({row["prsm_id"] for row in rows}) == 2
+
+
+def test_terminus_sentinels_become_null(tmp_path):
+    """mzIdentML ``-`` (terminus) and ``?`` (unknown) are not residues."""
+    text = MZID.replace('pre="M" post="K"', 'pre="-" post="?"')
+    out = _convert(tmp_path, text)
+    row = pq.read_table(out / "run.prsm.parquet").to_pylist()[0]
+    assert row["prev_amino_acid"] is None
+    assert row["next_amino_acid"] is None
+
+
+def test_every_peptide_evidence_is_kept(tmp_path):
+    """All PeptideEvidence accessions are listed; the scalar protein is deterministic."""
+    text = (
+        MZID.replace(
+            '<DBSequence id="DB1" accession="sp|P02313|HMGN2_BOVIN" length="90" searchDatabase_ref="SDB1"/>',
+            '<DBSequence id="DB1" accession="sp|P02313|HMGN2_BOVIN" length="90" searchDatabase_ref="SDB1"/>\n'
+            '    <DBSequence id="DB2" accession="P99999" length="90" searchDatabase_ref="SDB1"/>',
+        )
+        .replace(
+            '<PeptideEvidence id="PE1" peptide_ref="PEP1" dBSequence_ref="DB1" start="2" end="7" pre="M" post="K" isDecoy="false"/>',
+            '<PeptideEvidence id="PE1" peptide_ref="PEP1" dBSequence_ref="DB1" start="2" end="7" pre="M" post="K" isDecoy="false"/>\n'
+            '    <PeptideEvidence id="PE2" peptide_ref="PEP1" dBSequence_ref="DB2" start="2" end="7" pre="M" post="K" isDecoy="false"/>',
+        )
+        .replace(
+            '<PeptideEvidenceRef peptideEvidence_ref="PE1"/>',
+            '<PeptideEvidenceRef peptideEvidence_ref="PE1"/><PeptideEvidenceRef peptideEvidence_ref="PE2"/>',
+            1,
+        )
+    )
+    out = _convert(tmp_path, text)
+    rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
+    row = next(entry for entry in rows if entry["scan"] == [42])
+    assert row["protein_accessions"] == ["P02313", "P99999"]
+    td = pq.read_table(out / "run.td_proteoform.parquet")
+    assert td.num_rows == 1  # both spectra map to the same proteoform
+    assert td.column("protein_accession").to_pylist() == ["P02313"]

@@ -155,7 +155,7 @@ def _mass_issues(engine, query: str, columns: list[str], structure: str, severit
 
 def semantic_issues(engine, query: str, columns: list[str], structure: str, severity: str) -> list[ValidationIssue]:
     """Peptidoform syntax, sequence and accessions; modification positions; calculated and observed m/z."""
-    if structure not in ("psm", "feature") or not {"peptidoform", "sequence"} <= set(columns):
+    if structure not in ("psm", "feature", "prsm", "td_proteoform") or not {"peptidoform", "sequence"} <= set(columns):
         return []
     issues, masses = _peptidoform_issues(engine, query, structure, severity)
     if "modifications" in columns:

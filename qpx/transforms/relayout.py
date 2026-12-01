@@ -28,6 +28,8 @@ DEFAULT_SORT_KEYS = {
     "psm": ("peptidoform", "charge", "run_file_name", "scan"),
     "mz": ("run_file_name", "scan"),
     "xic": ("peptidoform", "charge", "transition", "run_file_name", "label"),
+    "prsm": ("proteoform_id", "run_file_name", "scan"),
+    "td_proteoform": ("protein_accession", "sequence", "protein_start"),
 }
 SORT_ORDER_FOOTER_KEY = b"qpx.sort_order"
 
@@ -46,6 +48,7 @@ ID_REFERENCES = {
     "fragment": {"feature_id": "feature"},
     "site": {"pg_id": "pg", "best_psm_id": "psm"},
     "proteoform": {"pg_id": "pg", "best_psm_id": "psm"},
+    "prsm": {"proteoform_id": "td_proteoform"},
     "xic": {"feature_ids": "feature", "feature_scores.feature_id": "feature"},
 }
 

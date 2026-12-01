@@ -15,12 +15,12 @@ The YAML schema definition lives at `qpx/core/data/schemas/td_proteoform.yaml` i
 
 ## Identity: composition, not localisation
 
-`proteoform_id` is derived from the **composition**: `protein_accession`, `sequence`, `protein_start`, `protein_end`, `n_terminal_form`, `modifications` and `label`. The localisation of a modification — the residue or range of residues the spectra support — is evidence and is in `mass_shifts`, so the spectra of one proteoform share its id however each localises a shift.
+`proteoform_id` is derived from the **composition**: `protein_accession`, `sequence`, `protein_start`, `protein_end` and `modification_signature` (the sorted mass-bearing tags, with `N:`/`C:` for terminal modifications). The localisation of a modification — the residue or range of residues the spectra support — is evidence and is in `mass_shifts`, so the spectra of one proteoform share its id however each localises a shift. The N-terminal form and `label` are annotations, not identity: a proteoform that starts at residue 2 has lost its initiator Met whether or not the producer labels it `NME`.
 
-`modifications` is therefore the composition: one entry per modification occurrence, with an empty `positions` list. `peptidoform` is ProForma 2.x of the **representative** localisation (a range is placed on its first residue; see [PrSM](prsm.md#the-proteoform-is-a-composition)).
+`modifications` is the human-readable composition: one entry per modification occurrence, with an empty `positions` list. `peptidoform` is ProForma 2.x of the **representative** localisation (a range is an unknown-position `[tag]?` prefix; see [PrSM](prsm.md#the-proteoform-is-a-composition)).
 
-!!! note "One row per proteoform and label"
-    `grouped_runs` lists the runs the quantity spans. A producer that quantifies one proteoform under one label in disjoint run groups must partition the dataset: QPX keeps one row per (proteoform, label), as `pg` does.
+!!! note "One row per proteoform"
+    `grouped_runs` lists the runs the quantity spans. `label` is not part of the identity and labeled top-down data is not yet supported: a labeled producer would need `label` in the identity and in `prsm.proteoform_id`. A proteoform quantified in disjoint run groups is also not yet representable; `grouped_runs` describes one unit.
 
 ## Schema
 
@@ -30,6 +30,7 @@ The YAML schema definition lives at `qpx/core/data/schemas/td_proteoform.yaml` i
 | `sequence` | Unmodified proteoform sequence | string | yes |
 | `peptidoform` | ProForma 2.x of the representative localisation | string | yes |
 | `modifications` | Modification composition (empty `positions`) | list\<modification\> | no |
+| `modification_signature` | Identity-bearing composition: sorted mass-bearing tags, `N:`/`C:` for termini | string | yes |
 | `protein_accession` | Bare accession of the protein | string | yes |
 | `protein_start` / `protein_end` | 1-based, inclusive termini | int32 | yes |
 | `prev_amino_acid` / `next_amino_acid` | Flanking residues; null at a terminus | string, null | no |
@@ -41,7 +42,7 @@ The YAML schema definition lives at `qpx/core/data/schemas/td_proteoform.yaml` i
 | `is_decoy` | Decoy proteoform | bool | yes |
 | `grouped_runs` | Runs grouped into this quantification unit | list\<string\> | yes |
 | `label` | Channel/label of the quantity; null for label-free | string, null | no |
-| `intensity` | Summed intensity of the proteoform's features | float32, null | no |
+| `intensity` | Sum of the distinct features' intensities; null when none | float32, null | no |
 | `proteo_cluster_id` | Producer's cluster of proteoforms | int64, null | no |
 | `prot_id` | Producer's protein id | int64, null | no |
 | `additional_intensities` | Other quantities for this label | list\<additional_intensity\> | no |
@@ -55,7 +56,7 @@ Under `qpxc validate` (strict):
 - `proteoform_qvalue` is finite and in [0, 1];
 - `protein_start >= 1`, `protein_start <= protein_end`, and `protein_end - protein_start + 1 = len(sequence)`;
 - `modifications[].positions` is empty;
-- `mass_shifts[].left_bp_pos` and `right_bp_pos` are 1-based, within the proteoform, and ordered;
+- `mass_shifts[].left_bp_pos` and `right_bp_pos` are 1-based, not reversed, and `right_bp_pos <= len(sequence)`;
 - every element of `grouped_runs` names a run in [run](run.md);
 - a populated `proteoform_id` is the id [prsm](prsm.md) rows carry.
 
@@ -77,5 +78,5 @@ print(ds.prsm.by_proteoform(proteoform.proteoform_id).to_df())
 ## Relationship to Other Views
 
 - [prsm](prsm.md) rows carry the proteoform's id; a proteoform's spectra are one query away.
-- `grouped_runs` links to [run](run.md), and through `run.samples` to [sample](sample.md).
+- `grouped_runs` links to [run](run.md); the top-down converters write a minimal run view without sample channels, so [sample](sample.md) joins only after an SDRF or PDC metadata adds them.
 - `proteoform` is a different concept (sequence-entry family members from peptides); see the warning above.

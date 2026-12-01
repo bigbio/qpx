@@ -35,6 +35,10 @@ So do not join across datasets on an id or on a natural key (`peptidoform`, `cha
 | `feature` | FragPipe `combined_ion` | `quantification_unit_id, peptidoform, charge, compensation_voltage` |
 | `feature` | `qpxc convert openms-consensus` | `peptidoform, charge, run_file_name, rt, scan, observed_mz, consensus_rt` |
 | `pg` | schema default | `pg_accessions, grouped_runs, label` |
+| `prsm` | schema default | `run_file_name, scan, proteoform_id` |
+| `td_proteoform` | schema default | `protein_accession, sequence, protein_start, protein_end, modification_signature` |
+
+The top-down converters supply `prsm_id` from the producer's spectrum-identification id (TopPIC's `prsm_id`, mzIdentML's SII id), so several charge hypotheses of one spectrum and proteoform stay distinct; the footer then says `provided`. `td_proteoform.proteoform_id` is left to the writer, so it derives from the composite and `--check-identity` re-derives it.
 
 DIA-NN files written before specification 1.3 declare `peptidoform, charge, run_file_name`; in them a library decoy's peptidoform starts with `^`.
 

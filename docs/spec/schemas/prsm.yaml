@@ -32,7 +32,7 @@ fields:
   spectrum_number:
     type: int32
     nullable: true
-    doc: "1-based position of this spectrum among the spectra supporting the PrSM (TopPIC spectrum_number): a proteoform identified from several spectra has one row per spectrum, numbered from 1"
+    doc: "Producer's spectrum ordinal (TopPIC spectrum_number), copied as reported; its meaning is producer-specific (TopPIC 1.7 writes 1 for every spectrum), so it is not a row ordinal"
 
   # Proteoform
   sequence:
@@ -46,6 +46,10 @@ fields:
   modifications:
     type: "list<modification>"
     doc: "The modifications of the matched proteoform, as a composition: one entry per modification occurrence, sorted, with an empty positions list. The localisation the spectrum supports is in mass_shifts (a residue or a range of residues)."
+  modification_signature:
+    type: string
+    required: true
+    doc: "Canonical composition of the modifications, the part of the proteoform's identity that is not the protein, termini or sequence: the sorted, ';'-joined mass-bearing tags (e.g. UNIMOD:36;UNIMOD:36;+15.9949), with N:/C: prefixes for terminal modifications; empty when the proteoform has none. It distinguishes modifications that share a name or have no accession."
   charge:
     type: int16
     nullable: true

@@ -15,12 +15,13 @@ The YAML schema definition lives at `qpx/core/data/schemas/prsm.yaml` in the sou
 
 ## The proteoform is a composition
 
-A proteoform's identity is its **composition**: the protein, the first and last residue, the protein N-terminal form and the modifications. The localisation a spectrum supports — a residue or a range of residues — is evidence, not identity, so it is *not* part of `proteoform_id`.
+A proteoform's identity is its **composition**: the protein, the first and last residue, and the modifications. The localisation a spectrum supports — a residue or a range of residues — is evidence, not identity, so it is *not* part of `proteoform_id`. The N-terminal form and the channel label are annotations too, not identity: a proteoform that starts at residue 2 has lost its initiator Met whether or not the producer labels it `NME`.
 
-- `modifications` is the composition: one entry per modification occurrence, with an empty `positions` list.
-- `mass_shifts` holds the localisation: each shift covers a 1-based range of the proteoform and lists the alterations that explain it (`variable`, `fixed` or `unexpected`). A producer that localises only to a residue writes `left_bp_pos = right_bp_pos`.
-- A producer that cannot localise at all leaves the modification in `modifications` and names it in `cv_params` (`unlocated_modification`): ProForma can state an unknown position only at the N-terminus, and `mass_shifts` needs a range.
-- `peptidoform` is ProForma 2.x of the proteoform, canonical to QPX (`[UNIMOD:<id>]` tags). A modification the spectrum localises to a range is placed on the **first residue of the range**; the range itself is in `mass_shifts`. QPX's canonical ProForma is residue-tagged, and this keeps the string readable by the canonical parser.
+- `modification_signature` is the identity-bearing composition: the sorted, `;`-joined mass-bearing tags (e.g. `UNIMOD:36;UNIMOD:36;+15.9949`), with `N:`/`C:` prefixes for terminal modifications. It keeps apart modifications that share a name or have no accession (an open search reports both `+15.9949` and `+42.0106` as `No PTM`).
+- `modifications` is the human-readable composition: one entry per modification occurrence, with an empty `positions` list.
+- `mass_shifts` holds the localisation: each shift covers a 1-based range of the proteoform and lists the alterations that explain it. A producer that localises only to a residue writes `left_bp_pos = right_bp_pos`.
+- A modification the spectrum localises only to a range keeps the range in `mass_shifts` and is written as an **unknown-position** ProForma tag (`[UNIMOD:36]?SEQ`), not on the range's first residue: placing two range-localised methylations on one lysine would state a molecule that cannot exist. A producer that cannot localise at all leaves it in `modifications` and names it in `cv_params` (`unlocated_modification`).
+- `peptidoform` is ProForma 2.x of the proteoform, canonical to QPX (`[UNIMOD:<id>]` tags, unknown-position prefix).
 
 Two spectra of one proteoform therefore share `proteoform_id` even when they localise a shift differently.
 
@@ -54,10 +55,11 @@ A PrSM-level q-value does not control error over proteoforms: many true spectra 
 | `run_file_name` | Run containing the spectrum | string | yes |
 | `scan` | Scan number | list\<int32\> | yes |
 | `spectrum_id` | Producer's spectrum index | int32, null | no |
-| `spectrum_number` | 1-based position among the PrSM's spectra | int32, null | no |
+| `spectrum_number` | Producer's spectrum ordinal, as reported (producer-specific; TopPIC writes 1) | int32, null | no |
 | `sequence` | Unmodified proteoform sequence | string | yes |
 | `peptidoform` | ProForma 2.x of the proteoform | string | yes |
 | `modifications` | Modification composition (empty `positions`) | list\<modification\> | no |
+| `modification_signature` | Identity-bearing composition: sorted mass-bearing tags, `N:`/`C:` for termini | string | yes |
 | `charge` | Precursor charge; null when the producer reports none | int16, null | no |
 | `observed_mz` / `calculated_mz` | Measured and theoretical precursor m/z | float64, null | no |
 | `precursor_mass` | Deconvoluted precursor mass (Da), or `(observed_mz - proton) * charge` | float64 | yes |
@@ -87,7 +89,7 @@ A PrSM-level q-value does not control error over proteoforms: many true spectra 
 | `cv_params` | CV parameters | list\<cv_param\> | no |
 
 !!! note "Spectrum content"
-    `mz_array` and `intensity_array` are optional and hold **all peaks** of the spectrum, like the `psm` arrays: the converters attach them only when asked (`qpxc convert toppic --mzml-dir`, `qpxc convert mzidentml --top-down --include-spectra`), and the file footer then declares `spectrum_content=all_peaks`. An mzML holds no deconvoluted mass or fragment charge, so `prsm` has no `charge_array` or `ion_type_array`; the deconvoluted fragments are the producer's `.msalign`, not the spectrum file.
+    `mz_array` and `intensity_array` are optional and hold **all peaks** of the spectrum, like the `psm` arrays: the converters attach them only when asked (`qpxc convert toppic --mzml-dir`, `qpxc convert mzidentml --top-down --include-spectra`), and the file footer then declares `spectrum_content=all_peaks`. The spectrum file is the raw mzML, while the identification was made on the deconvoluted `.msalign`; the two are not the same peak list. An mzML holds no deconvoluted mass or fragment charge, so `prsm` has no `charge_array` or `ion_type_array`.
 
 ## Validation
 
@@ -96,8 +98,8 @@ Under `qpxc validate` (strict):
 - `qvalue`, `proteoform_qvalue`, `protein_qvalue` and `p_value` are finite and in [0, 1];
 - `protein_start >= 1`, `protein_start <= protein_end`, and `protein_end - protein_start + 1 = len(sequence)`;
 - `modifications[].positions` is empty (the localisation is in `mass_shifts`);
-- `mass_shifts[].left_bp_pos` and `right_bp_pos` are 1-based and within the proteoform, and `left_bp_pos <= right_bp_pos`;
-- `run_file_name` names a run in [run](run.md);
+- `mass_shifts[].left_bp_pos` and `right_bp_pos` are 1-based, not reversed, and `right_bp_pos <= len(sequence)`;
+- `run_file_name` names a run in [run](run.md) when the dataset has a run view;
 - a populated `proteoform_id` resolves to a [td_proteoform](td-proteoform.md) row when the dataset has that view.
 
 ## Python API
@@ -117,5 +119,5 @@ print(ds.prsm.by_protein("P02313").confident(0.01).to_df())
 ## Relationship to Other Views
 
 - `proteoform_id` names the [td_proteoform](td-proteoform.md) row: the composition, with its proteoform-level q-value and quantity.
-- `run_file_name` links to [run](run.md) and, through it, to [sample](sample.md).
+- `run_file_name` links to [run](run.md); the top-down converters write a minimal run view without sample channels, so [sample](sample.md) joins only after an SDRF or PDC metadata adds them.
 - The bottom-up [psm](psm.md), [feature](feature.md) and [pg](pg.md) views do not describe top-down data; a dataset has one or the other.

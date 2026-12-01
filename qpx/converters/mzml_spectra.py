@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from qpx.core.files import MZML_EXTENSIONS, resolve_mzml_path
+from qpx.core.files import resolve_mzml_path
 from qpx.transforms.spectra_mapping import _MzMLCache
 
 logger = logging.getLogger(__name__)
@@ -51,15 +51,6 @@ class MzmlPeaks:
         self._locations = {run: path for run, path in (locations or {}).items() if path}
         self._cache = _MzMLCache()
         self._resolved: dict[str, str | None] = {}
-        self._single: str | None = None
-        if self._directory is not None and self._directory.is_dir():
-            files = [
-                path
-                for path in sorted(self._directory.iterdir())
-                if path.is_file() and path.name.endswith(tuple(MZML_EXTENSIONS))
-            ]
-            if len(files) == 1:
-                self._single = str(files[0])
         self.attached = 0
 
     def _path(self, run_file_name: str) -> str | None:
@@ -76,17 +67,23 @@ class MzmlPeaks:
                 if found is not None:
                     path = str(found)
                     break
-        if path is None:
-            path = self._single
         self._resolved[run_file_name] = path
         return path
 
-    def arrays(self, run_file_name: str, scan: int) -> tuple[list[float] | None, list[float] | None]:
-        """``(mz_array, intensity_array)`` of one scan, or ``(None, None)`` when it is not found."""
+    def arrays(self, run_file_name: str, scan: int, scheme: str | None = None) -> tuple[list[float] | None, list[float] | None]:
+        """``(mz_array, intensity_array)`` of one spectrum, or ``(None, None)`` when it is not found.
+
+        *scheme* is the native-ID scheme of the identification: ``index`` values are
+        a 0-based position in the file, not an acquisition scan number, so they are
+        looked up by position (``scan_format=index``), as the bottom-up converter does.
+        """
         path = self._path(run_file_name)
         if path is None:
             return None, None
-        count, mz, intensity = self._cache.get_spectrum(path, scan)
+        if scheme == "index":
+            count, mz, intensity = self._cache.get_spectrum_at(path, scan)
+        else:
+            count, mz, intensity = self._cache.get_spectrum(path, scan)
         if not count:
             return None, None
         self.attached += 1

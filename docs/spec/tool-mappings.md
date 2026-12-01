@@ -121,13 +121,14 @@ The top-down views ([PrSM](prsm.md), [Top-Down Proteoform](td-proteoform.md)) re
 
 | QPX Field | TopPIC element | mzIdentML | Notes |
 | --- | --- | --- | --- |
-| `prsm_id` | `prsm_id` | — | Derived from run, scan and proteoform when absent |
-| `run_file_name` | `file_name` | `SpectraData@location` | Base name; `--run-file-name` overrides |
+| `prsm_id` | `prsm_id` | `SpectrumIdentificationItem@id` | TopPIC supplies it; mzIdentML derives it from the SII id, so charge hypotheses stay distinct |
+| `run_file_name` | `file_name` | `SpectraData@location` | Stem without `_ms2`; `--run-file-name` overrides |
 | `scan` | `spectrum_scan` | `SpectrumIdentificationResult@spectrumID` | One-element list |
 | `spectrum_id` / `spectrum_number` | `spectrum_id` / `spectrum_number` | — | Producer-specific |
 | `sequence` | `proteo_db_seq`, else `proteo_match_seq` between the first and last dot | `Peptide/PeptideSequence` | Annotations removed; the residues inside `(...)` stay |
-| `peptidoform` | `mass_shift_list` | `Peptide/Modification` | ProForma 2.x: `[UNIMOD:<id>]` tags, a range placed on its first residue |
+| `peptidoform` | `mass_shift_list` | `Peptide/Modification` | ProForma 2.x; a range or unlocated modification is an unknown-position `[tag]?` prefix |
 | `modifications` | `mass_shift_list[].alteration_list[].mod_residue.ptm` | `Modification/cvParam` | Composition only, empty `positions` |
+| `modification_signature` | the same alterations | the same modifications | Sorted mass-bearing tags; the identity-bearing composition |
 | `mass_shifts` | `mass_shift_list[].mass_shift` | `Modification@location` | 1-based; TopPIC `[left_bp_pos + 1, right_bp_pos]`, mzIdentML a single residue |
 | `n_terminal_form` | `prot_mod/name` | inferred from `PeptideEvidence@start/pre` + an N-terminal acetylation | `NONE` becomes null; open vocabulary |
 | `charge` | — | `SpectrumIdentificationItem@chargeState` | TopPIC XML has no charge |

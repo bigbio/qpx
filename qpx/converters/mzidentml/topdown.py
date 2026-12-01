@@ -47,9 +47,9 @@ from qpx.converters.ptm import PROTON_MASS, build_proforma, canonical_mod_tag
 from qpx.converters.utils import canonical_accession
 from qpx.core.cv_terms import CV_SCAN_START_TIME
 from qpx.core.data import TdProteoformSchema
-from qpx.core.data.identity import derive_composite_id
+from qpx.core.data.identity import derive_composite_id, derive_id
 from qpx.core.files import run_file_stem
-from qpx.writers import PrsmWriter, TdProteoformWriter
+from qpx.writers import PrsmWriter, RunWriter, TdProteoformWriter
 
 logger = logging.getLogger(__name__)
 
@@ -60,9 +60,7 @@ PROTEOFORM_COMPOSITE = TdProteoformSchema.identity_composite or (
     "sequence",
     "protein_start",
     "protein_end",
-    "n_terminal_form",
-    "modifications",
-    "label",
+    "modification_signature",
 )
 # N-terminal acetylation is the N-terminal form, not a modification of a residue.
 _ACETYL_TAG = "UNIMOD:1"
@@ -78,6 +76,7 @@ class _Modification:
     name: str
     accession: str | None
     mass: float | None
+    residues: str | None = None
 
 
 @dataclass
@@ -102,6 +101,7 @@ class _Annotation:
     mass_shifts: list[dict]
     n_terminal_form: str | None
     unlocated: list[dict]
+    signature: str
 
 
 @dataclass
@@ -123,12 +123,19 @@ class _Summary:
         self.runs.add(record["run_file_name"])
 
 
-def _parse_evidence(root, ns: str, decoys: set[str]) -> dict[str, _Evidence]:
-    """Map PeptideEvidence id → the protein, span and flanking residues it names."""
-    accessions = {
-        sequence.get("id"): canonical_accession(sequence.get("accession", sequence.get("id", "")))
-        for sequence in root.iter(f"{{{ns}}}DBSequence")
-    }
+def _flank(value: str | None) -> str | None:
+    """A flanking residue; mzIdentML's ``-`` (terminus) and ``?`` (unknown) are null in QPX."""
+    value = (value or "").strip()
+    return None if value in ("", "-", "?") else value
+
+
+def _parse_evidence(root, ns: str, decoys: set[str], accessions: dict[str, str]) -> dict[str, _Evidence]:
+    """Map PeptideEvidence id → the protein, span and flanking residues it names.
+
+    *accessions* is the document's DBSequence map, which already keeps a decoy
+    marker (``DECOY_``, ``XXX_``) on a decoy, so a decoy never shares a target's
+    accession.
+    """
     evidence: dict[str, _Evidence] = {}
     for element in root.iter(f"{{{ns}}}PeptideEvidence"):
         db_ref = element.get("dBSequence_ref", "")
@@ -137,8 +144,8 @@ def _parse_evidence(root, ns: str, decoys: set[str]) -> dict[str, _Evidence]:
             accession=accessions.get(db_ref, db_ref),
             start=int(start) if start is not None else None,
             end=int(end) if end is not None else None,
-            pre=element.get("pre"),
-            post=element.get("post"),
+            pre=_flank(element.get("pre")),
+            post=_flank(element.get("post")),
             is_decoy=db_ref in decoys or is_true(element.get("isDecoy", "false")),
         )
     return evidence
@@ -165,7 +172,14 @@ def _parse_peptides(root, ns: str) -> dict[str, tuple[str, list[_Modification]]]
             # accession; a top-down modification is written by its Unimod id.
             tag = canonical_mod_tag(accession, name, mass, residue, terminus)
             modifications.append(
-                _Modification(location=located, tag=tag.split("|", 1)[0], name=name, accession=accession, mass=mass)
+                _Modification(
+                    location=located,
+                    tag=tag.split("|", 1)[0],
+                    name=name,
+                    accession=accession,
+                    mass=mass,
+                    residues=modification.get("residues") or None,
+                )
             )
         peptides[peptide.get("id", "")] = (sequence, modifications)
     return peptides
@@ -182,33 +196,55 @@ def _parse_spectra_data(root, ns: str) -> dict[str, tuple[str, str]]:
 def _annotation(sequence: str, modifications: list[_Modification], start: int | None, pre: str | None) -> _Annotation:
     """Build the ProForma, composition, mass shifts and N-terminal form of one proteoform.
 
-    A modification without a position is in the composition and the ``cv_params``
-    only: ProForma can state an unknown position only at the N-terminus, and
-    ``mass_shifts`` needs a range, so neither can carry an internal ambiguity.
+    The N-terminal form is derived from the chemistry the evidence states: the
+    initiator Met is excised when the proteoform starts at residue 2 (or the start
+    is unknown and the previous residue is Met), and an N-terminal acetylation
+    makes that form acetylated. It is an annotation, not part of the identity.
+
+    A modification without a position keeps only its residue-type set: ProForma
+    states an unknown position as a ``[tag]?`` prefix, so it is not placed on a
+    guessed residue and ``mass_shifts`` carries no range for it.
     """
+    length = len(sequence)
     acetylated = any(modification.tag == _ACETYL_TAG and modification.location == 0 for modification in modifications)
-    if acetylated and start == 1:
+    if acetylated and start in (None, 1):
         n_terminal_form = "M_ACETYLATION"
     elif acetylated and start == 2:
         n_terminal_form = "NME_ACETYLATION"
-    elif start == 2 and pre:
+    elif acetylated:
+        n_terminal_form = "N_ACETYLATION"
+    elif start == 2 or (start is None and pre == "M"):
         n_terminal_form = "NME"
     else:
         n_terminal_form = None
+    form_is_acetylation = n_terminal_form is not None and "ACETYLATION" in n_terminal_form
 
-    located: list[tuple[int, str]] = []
     composition: list[dict] = []
     mass_shifts: list[dict] = []
-    unlocated: list[dict] = []
+    proforma_tags: list[tuple[int, str]] = []
+    unlocated_tags: list[str] = []
+    signature: list[str] = []
+    cv_params: list[dict] = []
     for modification in modifications:
-        is_form = n_terminal_form is not None and modification.tag == _ACETYL_TAG and modification.location == 0
-        if not is_form:
-            composition.append({"name": modification.name, "accession": modification.accession, "positions": []})
+        if form_is_acetylation and modification.tag == _ACETYL_TAG and modification.location == 0:
+            continue  # the N-terminal form writes it, once, as the ProForma prefix
+        composition.append({"name": modification.name, "accession": modification.accession, "positions": []})
         if modification.location is None:
-            unlocated.append({"cv_name": "mzid_unlocated_modification", "cv_value": modification.tag})
+            unlocated_tags.append(modification.tag)
+            signature.append(modification.tag)
+            cv_params.append({"cv_name": "mzid_unlocated_modification", "cv_value": modification.tag})
+            if modification.residues:
+                cv_params.append({"cv_name": "mzid_unlocated_residues", "cv_value": modification.residues})
             continue
-        located.append((modification.location, modification.tag))
-        if 1 <= modification.location <= len(sequence):
+        if modification.location == 0:
+            proforma_tags.append((0, modification.tag))
+            signature.append(f"N:{modification.tag}")
+        elif modification.location > length:
+            proforma_tags.append((length + 1, modification.tag))
+            signature.append(f"C:{modification.tag}")
+        else:
+            proforma_tags.append((modification.location, modification.tag))
+            signature.append(modification.tag)
             mass_shifts.append(
                 {
                     "left_bp_pos": modification.location,
@@ -228,15 +264,25 @@ def _annotation(sequence: str, modifications: list[_Modification], start: int | 
                     ],
                 }
             )
-    located.sort(key=lambda entry: entry[0])
+
+    if form_is_acetylation:
+        signature.append(f"N:{_ACETYL_TAG}")
+        if not any(position == 0 and tag == _ACETYL_TAG for position, tag in proforma_tags):
+            proforma_tags.append((0, _ACETYL_TAG))
     composition.sort(key=lambda entry: (entry["accession"] or "", entry["name"] or ""))
+    proforma_tags.sort(key=lambda entry: (entry[0], entry[1]))
+    unlocated_tags.sort()
+    signature.sort()
+    prefix = "".join(f"[{tag}]" for tag in unlocated_tags)
+    prefix = f"{prefix}?" if prefix else ""
     return _Annotation(
         sequence=sequence,
-        peptidoform=build_proforma(sequence, located) if sequence else "",
+        peptidoform=prefix + build_proforma(sequence, proforma_tags) if sequence else "",
         modifications=composition,
         mass_shifts=mass_shifts,
         n_terminal_form=n_terminal_form,
-        unlocated=unlocated,
+        unlocated=cv_params,
+        signature=";".join(signature),
     )
 
 
@@ -248,19 +294,20 @@ def _proteoform_id(annotation: _Annotation, protein_accession: str, start: int, 
             "sequence": annotation.sequence,
             "protein_start": start,
             "protein_end": end,
-            "n_terminal_form": annotation.n_terminal_form,
-            "modifications": annotation.modifications,
-            "label": None,
+            "modification_signature": annotation.signature,
         },
         PROTEOFORM_COMPOSITE,
     )
 
 
 def _parse_result(result, ns: str) -> dict:
-    """Read one SpectrumIdentificationResult: its spectrum references and its SIIs."""
+    """Read one SpectrumIdentificationResult: its spectrum reference (and scheme) and its SIIs."""
+    scan, scheme = _parse_native_id(result.get("spectrumID", ""))
     return {
         "spectrum_id": result.get("spectrumID", ""),
         "spectra_data_ref": result.get("spectraData_ref", ""),
+        "scan": scan,
+        "scan_scheme": scheme,
         "siis": [
             {
                 "id": sii.get("id", ""),
@@ -300,36 +347,45 @@ def _spectrum_rt(result, ns: str) -> float | None:
 def _prsm_record(
     sii: dict, result: dict, sequences: dict, evidence: dict[str, _Evidence], runs: dict[str, tuple[str, str]]
 ) -> dict | None:
-    """A ``prsm`` row for one SII, or None when it names no peptide."""
+    """A ``prsm`` row for one SII, or None when it names no peptide.
+
+    All ``PeptideEvidence`` entries are kept: ``protein_accessions`` lists every
+    protein, and the scalar protein/termini fields come from the lexicographically
+    smallest accession, so evidence order cannot change the proteoform's identity.
+    """
     sequence, modifications = sequences.get(sii["peptide_ref"], ("", []))
     if not sequence:
         return None
     peptide_evidence = [evidence[ref] for ref in sii["peptide_evidence_refs"] if ref in evidence]
     if not peptide_evidence:
         return None
-    first = peptide_evidence[0]
-    annotation = _annotation(sequence, modifications, first.start, first.pre)
-    start = first.start if first.start is not None else 1
-    end = first.end if first.end is not None else len(sequence)
-    proteoform_id = _proteoform_id(annotation, first.accession, start, end)
+    representative = min(peptide_evidence, key=lambda entry: (entry.accession, entry.start or 0))
+    annotation = _annotation(sequence, modifications, representative.start, representative.pre)
+    start = representative.start if representative.start is not None else 1
+    end = representative.end if representative.end is not None else len(sequence)
+    proteoform_id = _proteoform_id(annotation, representative.accession, start, end)
     charge = sii["charge"] or None
     observed = sii["exp_mz"] or None
     calculated = sii["calc_mz"]
+    run_file_name = runs.get(result["spectra_data_ref"], ("unknown", ""))[0]
     precursor_mass = (observed - PROTON_MASS) * charge if observed and charge else None
     proteoform_mass = (calculated - PROTON_MASS) * charge if calculated and charge else None
     mass_error_ppm = 1e6 * (observed - calculated) / calculated if observed and calculated else None
     additional_scores = _extract_scores(sii["cv_params"])
     additional_scores.append({"score_name": "rank", "score_value": float(sii["rank"]), "higher_better": False})
     return {
-        "prsm_id": None,
+        # The SII id is unique per spectrum, so two charge hypotheses of one
+        # proteoform get distinct PrSM ids (the bottom-up converter does the same).
+        "prsm_id": derive_id([run_file_name, sii["id"]]) if sii["id"] else None,
         "proteoform_id": proteoform_id,
-        "run_file_name": runs.get(result["spectra_data_ref"], ("unknown", ""))[0],
-        "scan": _parse_native_id(result["spectrum_id"])[0],
+        "run_file_name": run_file_name,
+        "scan": result["scan"],
         "spectrum_id": None,
         "spectrum_number": None,
         "sequence": sequence,
         "peptidoform": annotation.peptidoform,
-        "modifications": annotation.modifications,
+        "modifications": annotation.modifications or None,
+        "modification_signature": annotation.signature,
         "charge": charge,
         "observed_mz": observed,
         "calculated_mz": calculated,
@@ -337,13 +393,13 @@ def _prsm_record(
         "adjusted_precursor_mass": None,
         "proteoform_mass": proteoform_mass,
         "mass_error_ppm": mass_error_ppm,
-        "protein_accessions": [first.accession],
+        "protein_accessions": sorted({entry.accession for entry in peptide_evidence}),
         "protein_start": start,
         "protein_end": end,
-        "prev_amino_acid": first.pre,
-        "next_amino_acid": first.post,
+        "prev_amino_acid": representative.pre,
+        "next_amino_acid": representative.post,
         "n_terminal_form": annotation.n_terminal_form,
-        "mass_shifts": annotation.mass_shifts,
+        "mass_shifts": annotation.mass_shifts or None,
         "variable_ptm_num": len(annotation.modifications),
         "unexpected_ptm_num": None,
         "qvalue": None,
@@ -352,7 +408,7 @@ def _prsm_record(
         "e_value": None,
         "p_value": None,
         "pass_threshold": sii["pass_threshold"],
-        "is_decoy": first.is_decoy,
+        "is_decoy": any(entry.is_decoy for entry in peptide_evidence),
         "rt": result["rt"],
         "sample_feature_id": None,
         "intensity": None,
@@ -368,20 +424,25 @@ def _prsm_record(
 
 
 def _td_record(proteoform_id: int, summary: _Summary) -> dict:
-    """The ``td_proteoform`` row of one proteoform."""
+    """The ``td_proteoform`` row of one proteoform.
+
+    ``proteoform_id`` is left null: the writer derives it from the composite, so
+    its footer records a derived identity and ``--check-identity`` can verify it.
+    """
     annotation = summary.annotation
     return {
-        "proteoform_id": proteoform_id,
+        "proteoform_id": None,
         "sequence": annotation.sequence,
         "peptidoform": annotation.peptidoform,
-        "modifications": annotation.modifications,
+        "modifications": annotation.modifications or None,
+        "modification_signature": annotation.signature,
         "protein_accession": summary.protein_accession,
         "protein_start": summary.protein_start,
         "protein_end": summary.protein_end,
         "prev_amino_acid": summary.prev_amino_acid,
         "next_amino_acid": summary.next_amino_acid,
         "n_terminal_form": annotation.n_terminal_form,
-        "mass_shifts": annotation.mass_shifts,
+        "mass_shifts": annotation.mass_shifts or None,
         "proteoform_mass": None,
         "proteoform_qvalue": None,
         "psm_count": summary.psm_count,
@@ -393,7 +454,7 @@ def _td_record(proteoform_id: int, summary: _Summary) -> dict:
         "prot_id": None,
         "additional_intensities": [],
         "additional_scores": [],
-        "cv_params": [],
+        "cv_params": list(annotation.unlocated),
     }
 
 
@@ -401,9 +462,8 @@ def looks_top_down(document: MzidDocument) -> bool:
     """Whether most PeptideEvidence spans most of its protein, the mark of a top-down file.
 
     Read before :meth:`MzidDocument.release_sequences`. A bottom-up peptide spans
-    a few residues of a long protein; an intact proteoform spans the protein
-    (starting at residue 1 or 2, for the excised initiator Met, and ending at the
-    protein's last residue).
+    a few residues of a long protein; an intact proteoform spans most of the
+    protein (the whole protein, or a processed chain of at least half of it).
     """
     root, ns = document.root, document.ns
     if root is None:
@@ -421,7 +481,8 @@ def looks_top_down(document: MzidDocument) -> bool:
         if start is None or end is None or not length:
             continue
         spans += 1
-        if int(end) - int(start) + 1 >= 0.8 * length:
+        span = int(end) - int(start) + 1
+        if span >= max(50, 0.5 * length):
             intact += 1
     return bool(spans) and intact * 2 > spans
 
@@ -461,6 +522,7 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
         total = 0
         sections: dict | None = None
         peaks: MzmlPeaks | None = None
+        schemes: set[str | None] = set()
         with PrsmWriter(path, creator="mzidentml") as writer:
             batch: list[dict] = []
             for result in stream_results(mzid_path, document):
@@ -476,6 +538,7 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
                     if include_spectra:
                         peaks = MzmlPeaks(mzml_dir, locations={stem: location for stem, location in sections["runs"].values()})
                 parsed = _parse_result(result, document.ns)
+                schemes.add(parsed["scan_scheme"])
                 for sii in parsed["siis"]:
                     if rank1_only and sii["rank"] > 1:
                         continue
@@ -483,7 +546,9 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
                     if record is None:
                         continue
                     if peaks is not None and record["scan"]:
-                        record["mz_array"], record["intensity_array"] = peaks.arrays(record["run_file_name"], record["scan"][0])
+                        record["mz_array"], record["intensity_array"] = peaks.arrays(
+                            record["run_file_name"], record["scan"][0], parsed["scan_scheme"]
+                        )
                     summary = summaries.get(record["proteoform_id"])
                     if summary is None:
                         evidence = sections["evidence"][sii["peptide_evidence_refs"][0]]
@@ -509,8 +574,12 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
                         batch = []
             if batch:
                 writer.write_batch(batch)
-            if peaks is not None and peaks.attached:
-                writer.add_footer_metadata({b"spectrum_content": b"all_peaks"})
+            if len(schemes) == 1 and None not in schemes:
+                writer.set_scan_format(next(iter(schemes)))
+            if peaks is not None:
+                if peaks.attached:
+                    writer.add_footer_metadata({b"spectrum_content": b"all_peaks"})
+                peaks.clear()
         logger.info("Wrote %d PrSMs of %d proteoform(s) to %s", total, len(summaries), path)
 
         td_path = output_folder / f"{output_prefix}.td_proteoform.parquet"
@@ -519,13 +588,15 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
             for start in range(0, len(records), _BATCH):
                 writer.write_batch(records[start : start + _BATCH])
         logger.info("Wrote %d proteoforms to %s", len(records), td_path)
+        self._write_runs(output_folder, output_prefix, sections)
 
+        software_name, software_version = (sections or {}).get("software", (None, None))
         provenance = [
             build_provenance_step(
                 step_category="identification",
                 step_name="top-down proteoform identification",
-                tool_name="mzidentml",
-                tool_version=__version__,
+                tool_name=software_name or "mzidentml",
+                tool_version=software_version or __version__,
                 parameters=[{"key": "mzidentml_file", "value": str(mzid_path)}],
                 output_views=["prsm", "td_proteoform"],
                 step_order=1,
@@ -536,18 +607,39 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
             output_folder,
             output_prefix,
             project_accession,
-            software_name="mzidentml",
-            software_version=__version__,
+            software_name=software_name or "mzidentml",
+            software_version=software_version or __version__,
             provenance_records=provenance,
         )
         return output_folder
 
     @staticmethod
+    def _write_runs(output_folder: Path, output_prefix: str, sections: dict | None) -> None:
+        """Write a minimal run view: the runs the SpectraData sections name, without sample channels."""
+        runs = sorted({stem for stem, _ in (sections or {}).get("runs", {}).values() if stem and stem != "unknown"})
+        if not runs:
+            return
+        path = output_folder / f"{output_prefix}.run.parquet"
+        with RunWriter(path, creator="mzidentml") as writer:
+            writer.write_batch([{"run_accession": run, "run_file_name": run, "samples": []} for run in runs])
+        logger.info("Wrote %d runs to %s", len(runs), path)
+
+    @staticmethod
     def _sections(document: MzidDocument) -> dict:
         """The sections before the first result, which the results refer to."""
         root, ns = document.root, document.ns
+        accessions = {ref: canonical_accession(accession) for ref, accession in document.db_accessions.items()}
+        software = next(
+            (
+                (element.get("name"), element.get("version"))
+                for element in root.iter(f"{{{ns}}}AnalysisSoftware")
+                if element.get("name")
+            ),
+            (None, None),
+        )
         return {
             "sequences": _parse_peptides(root, ns),
-            "evidence": _parse_evidence(root, ns, document.decoy_sequences),
+            "evidence": _parse_evidence(root, ns, document.decoy_sequences, accessions),
             "runs": _parse_spectra_data(root, ns),
+            "software": software,
         }

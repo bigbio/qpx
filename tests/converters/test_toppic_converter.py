@@ -223,7 +223,7 @@ def test_conversion_writes_both_views(tmp_path):
     assert by_scan[42]["proteoform_id"] != by_scan[44]["proteoform_id"]
 
     # The run is the base name of the spectrum file, and the accession is bare.
-    assert {row["run_file_name"] for row in prsm_table.to_pylist()} == {"run01_ms2.msalign"}
+    assert {row["run_file_name"] for row in prsm_table.to_pylist()} == {"run01"}
     assert {row["protein_accessions"][0] for row in prsm_table.to_pylist()} == {"P02313"}
 
     # Termini and the N-terminal form.
@@ -249,7 +249,7 @@ def test_conversion_writes_both_views(tmp_path):
     merged = td[by_scan[42]["proteoform_id"]]
     assert merged["psm_count"] == 2
     assert merged["intensity"] == pytest.approx(7665410533.87, rel=1e-6)
-    assert merged["grouped_runs"] == ["run01_ms2.msalign"]
+    assert merged["grouped_runs"] == ["run01"]
 
 
 def test_proteoform_file_restricts_the_prsm_view(tmp_path):
@@ -303,7 +303,7 @@ def test_mzml_peaks_are_attached(tmp_path):
     ToppicConverter().convert(prsm, out, "run", mzml_dir=mzml)
 
     rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
-    # The run is named run01_ms2.msalign; the mzML of run01 is found by stem.
+    # The run is run01 after the _ms2 suffix is dropped; its mzML is found by name.
     assert rows[0]["mz_array"] == pytest.approx([100.5, 200.25])
     assert rows[0]["intensity_array"] == pytest.approx([10.0, 20.0])
     metadata = pq.ParquetFile(out / "run.prsm.parquet").metadata.metadata
@@ -322,3 +322,93 @@ def test_missing_mzml_leaves_arrays_null(tmp_path):
     assert all(row["mz_array"] is None and row["intensity_array"] is None for row in rows)
     metadata = pq.ParquetFile(out / "run.prsm.parquet").metadata.metadata
     assert b"spectrum_content" not in metadata
+
+
+def _prsm_xml(proteoforms):
+    """A TopPIC prsm XML around one ``<proteoform>`` body per spectrum.
+
+    Each body is ``(match_seq, start, end, form, mass_shift_alterations)``, with
+    the alterations as ``(left_bp_pos, right_bp_pos, mass, abbreviation, unimod)``.
+    """
+    prsms = []
+    for index, (match_seq, start, end, form, alterations) in enumerate(proteoforms, start=1):
+        shifts = ""
+        if alterations:
+            shift = "".join(
+                f"""
+          <alteration>
+            <left_bp_pos>{left}</left_bp_pos><right_bp_pos>{right}</right_bp_pos>
+            <alter_type><name>Protein variable</name></alter_type>
+            <mass>{mass}</mass>
+            <mod>
+              <ori_residue><amino_acid><name>Lysine</name></amino_acid>
+                <ptm><abbreviation>No PTM</abbreviation><unimod>-1</unimod></ptm></ori_residue>
+              <mod_residue><amino_acid><name>Lysine</name></amino_acid>
+                <ptm><abbreviation>{abbreviation}</abbreviation><unimod>{unimod}</unimod></ptm></mod_residue>
+            </mod>
+          </alteration>"""
+                for left, right, mass, abbreviation, unimod in alterations
+            )
+            shifts = f"<mass_shift_list><mass_shift><left_bp_pos>0</left_bp_pos><right_bp_pos>1</right_bp_pos><shift>{alterations[0][2]}</shift><alteration_list>{shift}</alteration_list></mass_shift></mass_shift_list>"
+        prsms.append(
+            f"""<prsm>
+  <file_name>G:/data/run01_ms2.msalign</file_name>
+  <prsm_id>{index}</prsm_id>
+  <spectrum_scan>{40 + index}</spectrum_scan>
+  <ori_prec_mass>1000.0</ori_prec_mass>
+  <adjusted_prec_mass>1000.0</adjusted_prec_mass>
+  <fdr>0.0</fdr>
+  <proteoform_fdr>0.0</proteoform_fdr>
+  <proteoform>
+    <fasta_seq><seq_name>sp|P02313|HMGN2_BOVIN</seq_name><seq_desc>x</seq_desc></fasta_seq>
+    <prot_mod><name>{form}</name></prot_mod>
+    <start_pos>{start}</start_pos><end_pos>{end}</end_pos>
+    <proteo_cluster_id>1</proteo_cluster_id><prot_id>6</prot_id>
+    <variable_ptm_num>0</variable_ptm_num><unexpected_ptm_num>0</unexpected_ptm_num>
+    <proteo_match_seq>{match_seq}</proteo_match_seq>
+    {shifts}
+  </proteoform>
+</prsm>"""
+        )
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<prsm_list>\n' + "\n".join(prsms) + "\n</prsm_list>\n"
+
+
+def test_n_terminal_acetylation_is_counted_once(tmp_path):
+    """TopPIC writes the acetyl as both the form and a position-1 shift; ProForma carries it once."""
+    prsm = _write(
+        tmp_path,
+        "run_prsm.xml",
+        _prsm_xml([("M.[Acetyl]-PKRKAE.", 1, 6, "NME_ACETYLATION_SER", [(0, 1, 42.010565, "Acetyl", 1)])]),
+    )
+    out = tmp_path / "out"
+    ToppicConverter().convert(prsm, out, "run")
+    row = pq.read_table(out / "run.prsm.parquet").to_pylist()[0]
+
+    assert row["n_terminal_form"] == "NME_ACETYLATION_SER"
+    assert row["peptidoform"] == "[UNIMOD:1]-PKRKAE"
+    assert row["peptidoform"].count("[UNIMOD:1]") == 1
+    assert row["modifications"] is None
+    assert row["modification_signature"] == "N:UNIMOD:1"
+    assert row["proteoform_mass"] is not None
+
+
+def test_modifications_without_an_accession_stay_distinct(tmp_path):
+    """Two unexpected shifts of different mass, both without an accession, are two proteoforms."""
+    prsm = _write(
+        tmp_path,
+        "run_prsm.xml",
+        _prsm_xml(
+            [
+                ("M.PKR(K)[+15.9949]AE.", 1, 6, "NME", [(3, 4, 15.9949, "No PTM", -1)]),
+                ("M.PKR(K)[+42.0106]AE.", 1, 6, "NME", [(3, 4, 42.0106, "No PTM", -1)]),
+            ]
+        ),
+    )
+    out = tmp_path / "out"
+    ToppicConverter().convert(prsm, out, "run")
+    prsm_table = pq.read_table(out / "run.prsm.parquet")
+    td_table = pq.read_table(out / "run.td_proteoform.parquet")
+    assert prsm_table.num_rows == 2
+    assert td_table.num_rows == 2
+    assert len({row["proteoform_id"] for row in prsm_table.to_pylist()}) == 2
+    assert {row["modification_signature"] for row in prsm_table.to_pylist()} == {"+15.9949", "+42.0106"}

@@ -1,7 +1,7 @@
 name: td_proteoform
 file_type: td_proteoform_file
 primary_key: [proteoform_id]
-identity_composite: [protein_accession, sequence, protein_start, protein_end, n_terminal_form, modifications, label]
+identity_composite: [protein_accession, sequence, protein_start, protein_end, modification_signature]
 doc: "Top-down proteoforms: one row per intact proteoform (a protein's termini and modification combination) per quantification unit (grouped runs × label), with the proteoform-level q-value, the number of supporting PrSMs and the summed intensity"
 
 fields:
@@ -24,6 +24,10 @@ fields:
   modifications:
     type: "list<modification>"
     doc: "The modifications of the proteoform, as a composition: one entry per modification occurrence, sorted, with an empty positions list. The spectrum localises a modification to a residue or to a range of residues, and the localisation is in mass_shifts; it is not part of the proteoform's identity."
+  modification_signature:
+    type: string
+    required: true
+    doc: "Canonical composition of the modifications, the part of the proteoform's identity that is not the protein, termini or sequence: the sorted, ';'-joined mass-bearing tags (e.g. UNIMOD:36;UNIMOD:36;+15.9949), with N:/C: prefixes for terminal modifications; empty when the proteoform has none. It distinguishes modifications that share a name or have no accession."
 
   # Protein
   protein_accession:
@@ -71,7 +75,7 @@ fields:
   psm_count:
     type: int32
     nullable: true
-    doc: "Number of PrSMs at their cutoff that support the proteoform"
+    doc: "PrSMs at their cutoff that support the proteoform (one per prsm row; a spectrum with several identification hypotheses counts each)"
   is_decoy:
     type: bool
     required: true
@@ -85,12 +89,12 @@ fields:
   label:
     type: string
     nullable: true
-    doc: "Channel/label of this quantification; null for identification-only output. Part of the identity composite."
+    doc: "Channel/label of this quantification; null for label-free output. Not part of the identity: QPX keeps one row per proteoform, and labeled top-down data is not yet supported (a labeled producer would need label in the identity and in prsm.proteoform_id)."
   intensity:
     type: float32
     minimum: 0
     nullable: true
-    doc: "Summed intensity of the proteoform's features for this label and these runs (TopPIC proteo_inte); null when not quantified"
+    doc: "Intensity of the proteoform: the sum of the intensities of the distinct LC-MS features its PrSMs belong to, deduplicated by the producer's feature id (TopPIC sample_feature_inte). Null when no PrSM of the proteoform names a feature; producers that report a proteoform-level abundance in newer XML may state it instead."
 
   # Scores and metadata
   proteo_cluster_id:

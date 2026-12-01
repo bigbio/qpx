@@ -22,6 +22,7 @@ from pathlib import Path
 
 from defusedxml.ElementTree import iterparse
 
+from qpx.converters.ptm import AA_MASS, WATER_MASS, build_proforma, unimod_mass
 from qpx.converters.utils import canonical_accession
 
 # Frame shifts are written with four decimals and an explicit sign (``+79.9663``).
@@ -109,6 +110,14 @@ class ProteoformAnnotation:
     n_terminal_form: str | None
     modifications: list[dict] = field(default_factory=list)
     mass_shifts: list[dict] = field(default_factory=list)
+    # Canonical modification composition (mass-bearing tags, termini prefixed), the
+    # part of the identity that is not the protein, termini or sequence.
+    signature: str = ""
+    # ProForma tags at 1-based residue positions, 0 (N-term) and len+1 (C-term).
+    proforma_tags: list[tuple[int, str]] = field(default_factory=list)
+    # Tags localised only to a range: QPX's canonical ProForma states an unknown
+    # position as a ``[tag]?`` prefix, so they are not placed on a residue.
+    unlocated_tags: list[str] = field(default_factory=list)
     proteoform_mass: float | None = None
     proteo_cluster_id: int | None = None
     prot_id: int | None = None
@@ -121,35 +130,48 @@ class ProteoformAnnotation:
 
     @property
     def peptidoform(self) -> str:
-        """ProForma 2.x of the proteoform, canonical to QPX: ``[UNIMOD:<id>]`` tags and mass shifts.
+        """ProForma 2.x of the proteoform, canonical to QPX.
 
-        A modification the spectrum localises to a range is placed on the first
-        residue of the range: QPX's canonical ProForma is residue-tagged, and the
-        range is in ``mass_shifts``.
+        A modification the spectrum localises only to a range is written as an
+        unknown-position tag (``[tag]?SEQ``); the range itself is in
+        ``mass_shifts``. A single-residue modification stays on its residue.
         """
-        tags: dict[int, list[str]] = {}
-        for shift in self.mass_shifts:
-            for alteration in shift["alterations"]:
-                tags.setdefault(alteration["left_bp_pos"], []).append(_alteration_tag(alteration))
-        residues = []
-        for index, residue in enumerate(self.sequence, start=1):
-            residues.append(residue)
-            residues.extend(tags.get(index, ()))
-        prefix = ""
-        if self.n_terminal_form and ("ACETYLATION" in self.n_terminal_form.upper()):
-            prefix = "[UNIMOD:1]-"
-        return prefix + "".join(residues)
+        prefix = "".join(f"[{tag}]" for tag in self.unlocated_tags)
+        prefix = f"{prefix}?" if prefix else ""
+        return prefix + build_proforma(self.sequence, self.proforma_tags)
+
+
+def _flank(value: str | None) -> str | None:
+    """A flanking residue; ``-`` (terminus) and ``?`` (unknown) are null in QPX."""
+    value = (value or "").strip()
+    return None if value in ("", "-", "?") else value
 
 
 def _flanking(match_seq: str | None) -> tuple[str | None, str | None, str | None]:
-    """The previous residue, the proteoform sequence and the next residue of a ``previous.proteoform.next`` string."""
+    """The previous residue, the proteoform sequence and the next residue.
+
+    The string is the older ``previous.proteoform.next`` form. The dots that
+    separate them are at bracket depth zero; a dot inside a mass shift
+    (``[-116.0905]``) is not a boundary.
+    """
     if not match_seq:
         return None, None, None
-    if "." not in match_seq:
+    dots: list[int] = []
+    depth = 0
+    for index, character in enumerate(match_seq):
+        if character in "([":
+            depth += 1
+        elif character in ")]":
+            depth = max(0, depth - 1)
+        elif character == "." and depth == 0:
+            dots.append(index)
+    if not dots:
         return None, strip_annotations(match_seq), None
-    head, rest = match_seq.split(".", 1)
-    body, _, tail = rest.rpartition(".")
-    return (head or None), strip_annotations(body), (tail or None)
+    if len(dots) == 1:
+        index = dots[0]
+        return _flank(match_seq[:index]), strip_annotations(match_seq[index + 1 :]), None
+    first, last = dots[0], dots[-1]
+    return _flank(match_seq[:first]), strip_annotations(match_seq[first + 1 : last]), _flank(match_seq[last + 1 :])
 
 
 def _modification_tags(alteration) -> tuple[dict, float | None]:
@@ -159,34 +181,87 @@ def _modification_tags(alteration) -> tuple[dict, float | None]:
     name = _text(ptm, "abbreviation") if ptm is not None else None
     unimod = _int(ptm, "unimod") if ptm is not None else None
     mass = _float(alteration, "mass")
-    accession = f"UNIMOD:{unimod}" if unimod is not None and unimod >= 0 else None
+    accession = f"UNIMOD:{unimod}" if unimod is not None and unimod > 0 else None
     return {"name": name or (accession or "unknown"), "accession": accession}, mass
 
 
 def _alteration_tag(alteration: dict) -> str:
-    """The ProForma tag of one parsed alteration, from its accession, mass or name."""
+    """The ProForma tag body of one parsed alteration (no brackets), from its accession, mass or name."""
     if alteration["modification_accession"]:
-        return f"[{alteration['modification_accession']}]"
+        return alteration["modification_accession"]
     if alteration["mass"]:
-        return f"[{alteration['mass']:+.4f}]"
-    return f"[{alteration['modification_name']}]"
+        return f"{alteration['mass']:+.4f}"
+    return alteration["modification_name"]
 
 
-def _parse_mass_shifts(proteoform) -> tuple[list[dict], list[dict]]:
-    """The ``mass_shifts`` and modification composition of a proteoform element."""
+def _tag_mass(tag: str) -> float | None:
+    """The monoisotopic mass of a canonical tag (``UNIMOD:n`` or a signed mass), or None when unknown."""
+    if tag.startswith("UNIMOD:"):
+        try:
+            return unimod_mass(int(tag.split(":", 1)[1]))
+        except (ValueError, IndexError):
+            return None
+    if _MASS_SHIFT.fullmatch(tag):
+        return float(tag)
+    return None
+
+
+def _theoretical_mass(sequence: str, tags: list[str]) -> float | None:
+    """Monoisotopic mass of the proteoform, or None when a residue or tag has no known mass."""
+    mass = WATER_MASS
+    for residue in sequence:
+        residue_mass = AA_MASS.get(residue)
+        if residue_mass is None:
+            return None
+        mass += residue_mass
+    for tag in tags:
+        tag_mass = _tag_mass(tag)
+        if tag_mass is None:
+            return None
+        mass += tag_mass
+    return mass
+
+
+def _parse_mass_shifts(
+    proteoform, form: str | None, sequence: str
+) -> tuple[list[dict], list[dict], str, list[tuple[int, str]], list[str], list[str]]:
+    """The mass shifts, composition, signature, ProForma tags, unknown tags and mass tags.
+
+    A modification at the protein N-terminus (TopPIC's ``Protein variable`` over
+    positions 0-1) is the N-terminal form when the form already carries it; it is
+    otherwise a terminal tag. A modification over a range is kept in ``mass_shifts``
+    and written as an unknown-position ProForma tag, so two range-localised shifts
+    never land on one residue and produce an impossible molecule.
+    """
     mass_shifts: list[dict] = []
     composition: list[dict] = []
+    signature: list[str] = []
+    proforma_tags: list[tuple[int, str]] = []
+    unlocated: list[str] = []
+    mass_tags: list[str] = []
+    length = len(sequence)
+    form_is_acetylation = bool(form and "ACETYLATION" in form.upper())
+
     for shift in proteoform.findall("mass_shift_list/mass_shift"):
-        left = _int(shift, "left_bp_pos")
-        right = _int(shift, "right_bp_pos")
         alterations = []
         for alteration in shift.findall("alteration_list/alteration"):
             modification, mass = _modification_tags(alteration)
+            left = _int(alteration, "left_bp_pos") or 0
+            right = _int(alteration, "right_bp_pos") or 0
+            raw_type = _text(alteration, "alter_type/name") or ""
+            alteration_type = raw_type.strip().lower().replace(" ", "_")
+            tag = _alteration_tag(
+                {"modification_accession": modification["accession"], "mass": mass, "modification_name": modification["name"]}
+            )
+            is_n_terminal = left == 0 and right == 1 and alteration_type.startswith("protein")
+            is_form_acetylation = is_n_terminal and tag == "UNIMOD:1" and form_is_acetylation
+            if is_form_acetylation:
+                continue  # the N-terminal form writes it, once, as the ProForma prefix
             alterations.append(
                 {
-                    "left_bp_pos": (_int(alteration, "left_bp_pos") or 0) + 1,
-                    "right_bp_pos": _int(alteration, "right_bp_pos") or 0,
-                    "alteration_type": _text(alteration, "alter_type/name"),
+                    "left_bp_pos": left + 1,
+                    "right_bp_pos": right,
+                    "alteration_type": alteration_type,
                     "mass": mass if mass is not None else 0.0,
                     "original_amino_acid": _text(alteration, "mod/ori_residue/amino_acid/name"),
                     "modified_amino_acid": _text(alteration, "mod/mod_residue/amino_acid/name"),
@@ -194,23 +269,54 @@ def _parse_mass_shifts(proteoform) -> tuple[list[dict], list[dict]]:
                     "modification_accession": modification["accession"],
                 }
             )
-            composition.append(
+            composition.append({"name": modification["name"], "accession": modification["accession"], "positions": []})
+            if is_n_terminal:
+                signature.append(f"N:{tag}")
+                proforma_tags.append((0, tag))
+            elif left >= length:
+                signature.append(f"C:{tag}")
+                proforma_tags.append((length + 1, tag))
+            else:
+                signature.append(tag)
+                if right - left == 1:
+                    proforma_tags.append((left + 1, tag))
+                else:
+                    unlocated.append(tag)
+            mass_tags.append(tag)
+        if alterations:
+            mass_shifts.append(
                 {
-                    "name": modification["name"],
-                    "accession": modification["accession"],
-                    "positions": [],
+                    "left_bp_pos": (_int(shift, "left_bp_pos") or 0) + 1,
+                    "right_bp_pos": _int(shift, "right_bp_pos") or 0,
+                    "shift": _float(shift, "shift") or 0.0,
+                    "alterations": alterations,
                 }
             )
-        mass_shifts.append(
-            {
-                "left_bp_pos": (left or 0) + 1,
-                "right_bp_pos": right or 0,
-                "shift": _float(shift, "shift") or 0.0,
-                "alterations": alterations,
-            }
-        )
+
+    if form_is_acetylation:
+        signature.append("N:UNIMOD:1")
+        mass_tags.append("UNIMOD:1")
+        if not any(position == 0 and tag == "UNIMOD:1" for position, tag in proforma_tags):
+            proforma_tags.append((0, "UNIMOD:1"))
+
     composition.sort(key=lambda entry: (entry["accession"] or "", entry["name"] or ""))
-    return mass_shifts, composition
+    proforma_tags.sort(key=lambda entry: (entry[0], entry[1]))
+    unlocated.sort()
+    signature.sort()
+    return mass_shifts, composition, ";".join(signature), proforma_tags, unlocated, mass_tags
+
+
+def _accession(seq_name: str) -> str:
+    """The bare accession of a TopPIC FASTA name, keeping a decoy marker.
+
+    TopPIC prefixes decoys with ``XXX_``; ``canonical_accession`` does not know
+    that marker, so it is stripped, the UniProt id inside is canonicalized and the
+    marker is put back (``XXX_sp|P02313|...`` -> ``XXX_P02313``).
+    """
+    accession = canonical_accession(seq_name)
+    if accession == seq_name and seq_name[:4].upper() in ("XXX_SP", "XXX_TR"):
+        return "XXX_" + canonical_accession(seq_name[4:])
+    return accession
 
 
 def parse_proteoform(element) -> ProteoformAnnotation:
@@ -228,19 +334,23 @@ def parse_proteoform(element) -> ProteoformAnnotation:
     expected = end - start + 1
     if len(sequence) != expected:
         raise ValueError(f"TopPIC proteoform of {seq_name!r} spans {expected} residue(s) but its sequence has {len(sequence)}")
-    mass_shifts, composition = _parse_mass_shifts(element)
     n_terminal_form = _text(element, "prot_mod/name")
+    form = None if n_terminal_form in (None, "NONE") else n_terminal_form
+    mass_shifts, composition, signature, proforma_tags, unlocated, mass_tags = _parse_mass_shifts(element, form, sequence)
     return ProteoformAnnotation(
-        protein_accession=canonical_accession(seq_name),
+        protein_accession=_accession(seq_name),
         start=start + 1,
         end=end + 1,
         sequence=sequence,
         prev_amino_acid=previous,
         next_amino_acid=following,
-        n_terminal_form=None if n_terminal_form in (None, "NONE") else n_terminal_form,
+        n_terminal_form=form,
         modifications=composition,
         mass_shifts=mass_shifts,
-        proteoform_mass=_float(element, "proteoform_mass"),
+        signature=signature,
+        proforma_tags=proforma_tags,
+        unlocated_tags=unlocated,
+        proteoform_mass=_float(element, "proteoform_mass") or _theoretical_mass(sequence, mass_tags),
         proteo_cluster_id=_int(element, "proteo_cluster_id"),
         prot_id=_int(element, "prot_id"),
         variable_ptm_num=_int(element, "variable_ptm_num"),
@@ -298,12 +408,18 @@ def _additional_scores(element) -> list[dict]:
 
 
 def run_name(file_name: str | None, override: str | None = None) -> str:
-    """The run a PrSM names: the override, else the base name of the spectrum file."""
+    """The run a PrSM names: the override, else the spectrum file's stem without TopPIC's ``_ms2`` suffix.
+
+    TopPIC names the file after the deconvoluted spectra (``sample_ms2.msalign``);
+    the run an SDRF names is the acquisition file (``sample.raw``), so the suffix
+    and extension are dropped.
+    """
     if override:
         return override
     if not file_name:
         raise ValueError("TopPIC PrSM has no file_name and no --run-file-name was given")
-    return Path(file_name.replace("\\", "/")).name
+    stem = Path(file_name.replace("\\", "/")).stem
+    return stem.removesuffix("_ms2")
 
 
 def parse_prsm(element) -> ToppicPrsm:

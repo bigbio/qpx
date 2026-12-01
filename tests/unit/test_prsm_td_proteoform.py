@@ -7,7 +7,7 @@ from qpx.core.data.identity import derive_composite_id
 from qpx.writers import PrsmWriter, TdProteoformWriter
 
 
-def _td_id(protein="P02313", sequence="MPKRK", start=1, end=5, form=None, modifications=None, label=None):
+def _td_id(protein="P02313", sequence="MPKRK", start=1, end=5, signature=""):
     """The proteoform id a writer derives for a composition, as the schema declares it."""
     return derive_composite_id(
         {
@@ -15,9 +15,7 @@ def _td_id(protein="P02313", sequence="MPKRK", start=1, end=5, form=None, modifi
             "sequence": sequence,
             "protein_start": start,
             "protein_end": end,
-            "n_terminal_form": form,
-            "modifications": modifications or [],
-            "label": label,
+            "modification_signature": signature,
         },
         TdProteoformSchema.identity_composite,
     )
@@ -29,14 +27,15 @@ def make_td_record(**overrides):
         "proteoform_id": _td_id(),
         "sequence": "MPKRK",
         "peptidoform": "MPKRK",
-        "modifications": [],
+        "modifications": None,
+        "modification_signature": "",
         "protein_accession": "P02313",
         "protein_start": 1,
         "protein_end": 5,
         "prev_amino_acid": None,
         "next_amino_acid": None,
         "n_terminal_form": None,
-        "mass_shifts": [],
+        "mass_shifts": None,
         "proteoform_mass": None,
         "proteoform_qvalue": 0.001,
         "psm_count": 3,
@@ -62,6 +61,7 @@ def _prsm(proteoform_id, **overrides):
         "scan": [42],
         "sequence": "MPKRK",
         "peptidoform": "MPKRK",
+        "modification_signature": "",
         "precursor_mass": 600.3,
         "protein_accessions": ["P02313"],
         "protein_start": 1,
@@ -75,12 +75,28 @@ def _prsm(proteoform_id, **overrides):
 def test_schemas_declare_the_top_down_fields():
     """The views carry the intact-proteoform fields and nothing of the bottom-up psm view."""
     prsm = {field.name for field in PrsmSchema.get_arrow_schema()}
-    for name in ("prsm_id", "proteoform_id", "precursor_mass", "n_terminal_form", "mass_shifts", "protein_start"):
+    for name in (
+        "prsm_id",
+        "proteoform_id",
+        "precursor_mass",
+        "n_terminal_form",
+        "mass_shifts",
+        "protein_start",
+        "modification_signature",
+    ):
         assert name in prsm
     assert "psm_id" not in prsm
 
     td = {field.name for field in TdProteoformSchema.get_arrow_schema()}
-    for name in ("proteoform_id", "peptidoform", "mass_shifts", "proteoform_qvalue", "grouped_runs", "intensity"):
+    for name in (
+        "proteoform_id",
+        "peptidoform",
+        "mass_shifts",
+        "proteoform_qvalue",
+        "grouped_runs",
+        "intensity",
+        "modification_signature",
+    ):
         assert name in td
 
 
@@ -131,12 +147,13 @@ def _shift(left, right, mass=28.0313, name="Dimethyl", accession="UNIMOD:36"):
 def test_proteoform_identity_ignores_localisation_ranges(tmp_path):
     """Two spectra that localise one modification differently are one proteoform, and one id."""
     modification = {"name": "Dimethyl", "accession": "UNIMOD:36", "positions": []}
-    pid = _td_id(sequence="AKPEP", end=5, modifications=[modification])
+    pid = _td_id(sequence="AKPEP", end=5, signature="UNIMOD:36")
     localised = make_td_record(
         proteoform_id=pid,
         sequence="AKPEP",
         peptidoform="AK[UNIMOD:36]PEP",
         protein_end=5,
+        modification_signature="UNIMOD:36",
         modifications=[modification],
         mass_shifts=[_shift(2, 2)],
     )
@@ -145,6 +162,7 @@ def test_proteoform_identity_ignores_localisation_ranges(tmp_path):
         sequence="AKPEP",
         peptidoform="AKP[UNIMOD:36]EP",
         protein_end=5,
+        modification_signature="UNIMOD:36",
         modifications=[modification],
         mass_shifts=[_shift(2, 3)],
     )
@@ -154,6 +172,54 @@ def test_proteoform_identity_ignores_localisation_ranges(tmp_path):
     localised_id = pq.read_table(tmp_path / "localised.td_proteoform.parquet").column("proteoform_id")[0].as_py()
     ambiguous_id = pq.read_table(tmp_path / "ambiguous.td_proteoform.parquet").column("proteoform_id")[0].as_py()
     assert localised_id == ambiguous_id == pid
+
+
+def test_identity_distinguishes_modifications_without_an_accession(tmp_path):
+    """Two modifications of different mass but no UNIMOD accession are two proteoforms."""
+    first = _td_id(sequence="PKRKAE", end=6, signature="+15.9949")
+    second = _td_id(sequence="PKRKAE", end=6, signature="+42.0106")
+    assert first != second
+    for name, signature in (("first", "+15.9949"), ("second", "+42.0106")):
+        with TdProteoformWriter(tmp_path / f"{name}.td_proteoform.parquet") as writer:
+            writer.write_batch(
+                [
+                    make_td_record(
+                        proteoform_id=None,
+                        sequence="PKRKAE",
+                        protein_end=6,
+                        modification_signature=signature,
+                    )
+                ]
+            )
+    ids = {
+        pq.read_table(tmp_path / f"{name}.td_proteoform.parquet").column("proteoform_id")[0].as_py()
+        for name in ("first", "second")
+    }
+    assert len(ids) == 2
+
+
+def test_invalid_top_down_shape_fails_strict_validation(tmp_path):
+    """A span that disagrees with the sequence, a modification position and a bad shift are reported."""
+    import qpx
+
+    with TdProteoformWriter(tmp_path / "exp.td_proteoform.parquet") as writer:
+        writer.write_batch(
+            [
+                make_td_record(
+                    proteoform_id=None,
+                    protein_end=99,
+                    modifications=[{"name": "Dimethyl", "accession": "UNIMOD:36", "positions": [{"position": 999}]}],
+                    mass_shifts=[_shift(0, 999)],
+                )
+            ]
+        )
+    ds = qpx.open_dataset(str(tmp_path))
+    try:
+        issues = ds.validate(["td_proteoform"], strict=True)["td_proteoform"].issues
+    finally:
+        ds.close()
+    checks = {issue.check for issue in issues}
+    assert {"invalid_protein_span", "modification_position_present", "invalid_mass_shift_range"} <= checks
 
 
 def test_dangling_proteoform_link_is_reported(tmp_path):

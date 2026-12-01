@@ -27,7 +27,7 @@ from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
 from qpx.converters.toppic.reader import ProteoformAnnotation, ToppicPrsm, iter_prsms, parse_prsm
 from qpx.core.data import TdProteoformSchema
 from qpx.core.data.identity import derive_composite_id
-from qpx.writers import PrsmWriter, TdProteoformWriter
+from qpx.writers import PrsmWriter, RunWriter, TdProteoformWriter
 
 logger = logging.getLogger(__name__)
 
@@ -46,22 +46,20 @@ PROTEOFORM_COMPOSITE = TdProteoformSchema.identity_composite or (
 _BATCH = 10_000
 
 
-def _proteoform_row(annotation: ProteoformAnnotation, *, label: str | None = None) -> dict:
+def _proteoform_row(annotation: ProteoformAnnotation) -> dict:
     """The identity-bearing columns of a proteoform, shared by both views."""
     return {
         "protein_accession": annotation.protein_accession,
         "sequence": annotation.sequence,
         "protein_start": annotation.start,
         "protein_end": annotation.end,
-        "n_terminal_form": annotation.n_terminal_form,
-        "modifications": annotation.modifications,
-        "label": label,
+        "modification_signature": annotation.signature,
     }
 
 
-def proteoform_id(annotation: ProteoformAnnotation, *, label: str | None = None) -> int:
+def proteoform_id(annotation: ProteoformAnnotation) -> int:
     """The opaque id of a proteoform, derived from its composition (see the schema)."""
-    return derive_composite_id(_proteoform_row(annotation, label=label), PROTEOFORM_COMPOSITE)
+    return derive_composite_id(_proteoform_row(annotation), PROTEOFORM_COMPOSITE)
 
 
 def _mass_error_ppm(prsm: ToppicPrsm) -> float | None:
@@ -78,14 +76,15 @@ def prsm_record(prsm: ToppicPrsm, *, label: str | None = None) -> dict:
     annotation = prsm.proteoform
     return {
         "prsm_id": prsm.prsm_id,
-        "proteoform_id": proteoform_id(annotation, label=label),
+        "proteoform_id": proteoform_id(annotation),
         "run_file_name": prsm.run_file_name,
         "scan": [prsm.scan],
         "spectrum_id": prsm.spectrum_id,
         "spectrum_number": prsm.spectrum_number,
         "sequence": annotation.sequence,
         "peptidoform": annotation.peptidoform,
-        "modifications": annotation.modifications,
+        "modifications": annotation.modifications or None,
+        "modification_signature": annotation.signature,
         "charge": None,
         "observed_mz": None,
         "calculated_mz": None,
@@ -99,7 +98,7 @@ def prsm_record(prsm: ToppicPrsm, *, label: str | None = None) -> dict:
         "prev_amino_acid": annotation.prev_amino_acid,
         "next_amino_acid": annotation.next_amino_acid,
         "n_terminal_form": annotation.n_terminal_form,
-        "mass_shifts": annotation.mass_shifts,
+        "mass_shifts": annotation.mass_shifts or None,
         "variable_ptm_num": annotation.variable_ptm_num,
         "unexpected_ptm_num": annotation.unexpected_ptm_num,
         "qvalue": prsm.qvalue,
@@ -183,6 +182,7 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
         output_folder.mkdir(parents=True, exist_ok=True)
         summaries: dict[int, _ProteoformSummary] = {}
         peaks = MzmlPeaks(mzml_dir) if mzml_dir is not None else None
+        self._tool_version: str | None = None
 
         # The proteoform file is the producer's cutoff result: it decides which
         # proteoforms the dataset reports, and the PrSMs of the others are left out
@@ -201,13 +201,17 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
             peaks=peaks,
         )
         self._write_proteoforms(reference, output_folder, output_prefix, summaries)
+        self._write_runs(output_folder, output_prefix, summaries)
+        if peaks is not None:
+            peaks.clear()
 
+        tool_version = self._tool_version or __version__
         provenance = [
             build_provenance_step(
                 step_category="identification",
                 step_name="top-down proteoform identification",
                 tool_name="toppic",
-                tool_version=__version__,
+                tool_version=tool_version,
                 parameters=[
                     {"key": "prsm_file", "value": str(prsm_path)},
                     *([{"key": "proteoform_file", "value": str(proteoform_path)}] if proteoform_path is not None else []),
@@ -222,10 +226,26 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
             output_prefix,
             project_accession,
             software_name="toppic",
-            software_version=__version__,
+            software_version=tool_version,
             provenance_records=provenance,
         )
         return output_folder
+
+    @staticmethod
+    def _write_runs(output_folder: Path, output_prefix: str, summaries: dict[int, "_ProteoformSummary"]) -> None:
+        """Write a minimal run view: the runs the PrSMs name, with no sample channels.
+
+        A top-down converter has no SDRF; ``qpxc convert sdrf`` or ``pdc2qpx`` adds
+        the sample channels. The run rows keep ``run_file_name`` resolvable by
+        strict validation.
+        """
+        runs = sorted({run for summary in summaries.values() for run in summary.runs})
+        if not runs:
+            return
+        path = output_folder / f"{output_prefix}.run.parquet"
+        with RunWriter(path, creator="toppic") as writer:
+            writer.write_batch([{"run_accession": run, "run_file_name": run, "samples": []} for run in runs])
+        logger.info("Wrote %d runs to %s", len(runs), path)
 
     # ------------------------------------------------------------------
     # PrSM view
@@ -254,6 +274,8 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
             batch: list[dict] = []
             for element in iter_prsms(prsm_path):
                 prsm = parse_prsm(element)
+                if self._tool_version is None and prsm.version:
+                    self._tool_version = prsm.version
                 if run_file_name:
                     prsm.run_file_name = run_file_name
                 if max_qvalue is not None and prsm.qvalue is not None and prsm.qvalue > max_qvalue:
@@ -323,7 +345,6 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
                     pid,
                     summaries.get(pid),
                     annotation=entry["annotation"],
-                    intensity=entry["intensity"],
                     proteoform_qvalue=entry["proteoform_qvalue"],
                     run_file_name=entry["run_file_name"],
                 )
@@ -342,26 +363,30 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
         summary: _ProteoformSummary | None,
         *,
         annotation: ProteoformAnnotation | None = None,
-        intensity: float | None = None,
         proteoform_qvalue: float | None = None,
         run_file_name: str | None = None,
     ) -> dict:
-        """A ``td_proteoform`` row, from the proteoform file or the PrSM summary."""
+        """A ``td_proteoform`` row, from the proteoform file or the PrSM summary.
+
+        ``proteoform_id`` is left null: the writer derives it from the composite, so
+        its footer records a derived identity and ``--check-identity`` can verify it.
+        """
         annotation = annotation or (summary.annotation if summary is not None else None)
         if annotation is None:
             raise ValueError(f"proteoform {pid} has no annotation")
         return {
-            "proteoform_id": pid,
+            "proteoform_id": None,
             "sequence": annotation.sequence,
             "peptidoform": annotation.peptidoform,
-            "modifications": annotation.modifications,
+            "modifications": annotation.modifications or None,
+            "modification_signature": annotation.signature,
             "protein_accession": annotation.protein_accession,
             "protein_start": annotation.start,
             "protein_end": annotation.end,
             "prev_amino_acid": annotation.prev_amino_acid,
             "next_amino_acid": annotation.next_amino_acid,
             "n_terminal_form": annotation.n_terminal_form,
-            "mass_shifts": annotation.mass_shifts,
+            "mass_shifts": annotation.mass_shifts or None,
             "proteoform_mass": annotation.proteoform_mass,
             "proteoform_qvalue": proteoform_qvalue
             if proteoform_qvalue is not None
@@ -372,7 +397,7 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
             if summary is not None and summary.runs
             else ([run_file_name] if run_file_name else []),
             "label": None,
-            "intensity": intensity if intensity is not None else (summary.intensity if summary is not None else None),
+            "intensity": summary.intensity if summary is not None else None,
             "proteo_cluster_id": annotation.proteo_cluster_id,
             "prot_id": annotation.prot_id,
             "additional_intensities": [],

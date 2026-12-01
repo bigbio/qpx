@@ -28,6 +28,17 @@ This page lists which QPX data views each converter produces and explains the so
 
 > The `mz` (full-spectra) view is produced by the standalone `qpxc convert mz` command, or automatically by `qpxc pdc2qpx --include-spectra`. Of the per-tool converters above, only DIA-NN emits it, and only with the feature-matched MS2 spectra (see **If MS2 info**).
 
+### Top-down converters
+
+Top-down results are written to different views; `psm`, `feature`, `pg` and `pepmap` are not produced, because an intact proteoform has no digest.
+
+| Converter | prsm | td_proteoform | run | Dataset | Provenance | Peaks |
+| --------- | :--: | :-----------: | :-: | :-----: | :--------: | :---: |
+| **TopPIC** (`convert toppic`) | Yes | Yes (from the proteoform file, else aggregated) | Yes (no sample channels) | Yes | Yes | `mz_array`/`intensity_array` with `--mzml-dir` |
+| **mzIdentML** (`convert mzidentml --top-down`) | Yes | Yes (aggregated) | Yes (no sample channels) | Yes | Yes | With `--include-spectra [--mzml-dir]` |
+
+The run view carries no sample channels: add them with `qpxc convert sdrf` or from PDC metadata. `td_proteoform.intensity` is the sum of the proteoform's distinct feature intensities (TopPIC), so it is null for mzIdentML, which has no quantification.
+
 ## Field population: DIA-NN and OpenMS consensusXML
 
 These tables explain selected fields whose population differs between DIA-NN
