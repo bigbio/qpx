@@ -67,14 +67,14 @@ Under `qpxc validate` (strict):
 ```python
 import qpx
 
-ds = qpx.open_dataset("PXD014414/")
+ds = qpx.open_dataset("qpx_output/")
 
 # Proteoforms at 1% proteoform-level q-value
 print(ds.td_proteoform.confident(0.01).to_df()[["protein_accession", "peptidoform", "intensity"]])
 
-# The spectra supporting one proteoform
+# The spectra supporting one proteoform (its opaque id comes from this view)
 proteoform = ds.td_proteoform.by_protein("P02313").to_df().iloc[0]
-print(ds.prsm.by_proteoform(proteoform.proteoform_id).to_df())
+print(ds.prsm.by_proteoform(int(proteoform.proteoform_id)).to_df())
 ```
 
 ## Relationship to Other Views

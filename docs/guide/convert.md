@@ -771,26 +771,26 @@ See [PrSM](../spec/prsm.md) and [Top-Down Proteoforms](../spec/td-proteoform.md)
 ### Usage Examples {#toppic-examples}
 
 ```bash
-# PrSM and proteoform files
+# The TopPIC output of one run (calf histones, HCD 30%, 1 ug)
 qpxc convert toppic \
-    --prsm-path run_prsm.xml \
-    --proteoform-path run_proteoform.xml \
+    --prsm-path 20260508_C4_histone_calf_HCD30_1ug_1_ms2_toppic_prsm.xml \
+    --proteoform-path 20260508_C4_histone_calf_HCD30_1ug_1_ms2_toppic_proteoform.xml \
     --output-folder ./qpx_output \
-    --output-prefix run
+    --output-prefix 20260508_C4_histone_calf_HCD30_1ug_1
 
 # PrSM file only, at 1% PrSM-level q-value
 qpxc convert toppic \
-    --prsm-path run_prsm.xml \
+    --prsm-path 20260508_C4_histone_calf_HCD30_1ug_1_ms2_toppic_prsm.xml \
     --max-qvalue 0.01 \
     --output-folder ./qpx_output
 
 # Attach the mzML peaks of each identified scan (mz_array, intensity_array)
 qpxc convert toppic \
-    --prsm-path run_prsm.xml \
-    --proteoform-path run_proteoform.xml \
+    --prsm-path 20260508_C4_histone_calf_HCD30_1ug_1_ms2_toppic_prsm.xml \
+    --proteoform-path 20260508_C4_histone_calf_HCD30_1ug_1_ms2_toppic_proteoform.xml \
     --mzml-dir ./mzml \
     --output-folder ./qpx_output \
-    --output-prefix run
+    --output-prefix 20260508_C4_histone_calf_HCD30_1ug_1
 ```
 
 ### Output Files {#toppic-output}

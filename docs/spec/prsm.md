@@ -107,10 +107,11 @@ Under `qpxc validate` (strict):
 ```python
 import qpx
 
-ds = qpx.open_dataset("PXD014414/")
+ds = qpx.open_dataset("qpx_output/")
 
-# Spectra of one proteoform
-print(ds.prsm.by_proteoform(4435265698698688150).to_df()[["scan", "qvalue", "mass_error_ppm"]])
+# Spectra of one proteoform (its opaque id comes from the proteoform view)
+proteoform = ds.td_proteoform.by_protein("P02313").to_df().iloc[0]
+print(ds.prsm.by_proteoform(int(proteoform.proteoform_id)).to_df()[["scan", "qvalue", "mass_error_ppm"]])
 
 # Confident PrSMs of one protein
 print(ds.prsm.by_protein("P02313").confident(0.01).to_df())

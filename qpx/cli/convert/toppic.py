@@ -67,14 +67,14 @@ def convert_toppic_cmd(**kwargs):
     Examples:
         # Convert a PrSM file and its proteoform file
         qpxc convert toppic \\
-            --prsm-path run_prsm.xml \\
-            --proteoform-path run_proteoform.xml \\
+            --prsm-path 20260508_C4_histone_calf_HCD30_1ug_1_ms2_toppic_prsm.xml \\
+            --proteoform-path 20260508_C4_histone_calf_HCD30_1ug_1_ms2_toppic_proteoform.xml \\
             --output-folder ./qpx_output
 
     \b
         # Convert the PrSM file only, at a 1% PrSM-level q-value
         qpxc convert toppic \\
-            --prsm-path run_prsm.xml \\
+            --prsm-path 20260508_C4_histone_calf_HCD30_1ug_1_ms2_toppic_prsm.xml \\
             --max-qvalue 0.01 \\
             --output-folder ./qpx_output
     """
