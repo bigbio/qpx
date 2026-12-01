@@ -63,8 +63,14 @@ def _additional_for_labels(additional: pa.ListArray, owners: np.ndarray, labels:
     )
 
 
-def _explode_pg_table(records: list[dict], schema: pa.Schema) -> pa.Table:
-    """Expand each protein-group record into one row per label, as a table on *schema*.
+def _record_schema(schema: pa.Schema) -> pa.Schema:
+    """*schema* with the records' ``intensities`` list of label, intensity and cv_params entries."""
+    entry = pa.struct([schema.field("label"), schema.field("intensity"), schema.field("cv_params")])
+    return schema.append(pa.field("intensities", pa.list_(entry)))
+
+
+def _explode_pg_table(table: pa.Table, schema: pa.Schema) -> pa.Table:
+    """Expand each protein-group record of *table*, on the record schema of *schema*, into one row per label.
 
     ``intensities`` (``list<{label, intensity}>``) is unrolled into scalar
     ``label`` + ``intensity`` columns; ``additional_intensities`` is filtered to
@@ -74,11 +80,9 @@ def _explode_pg_table(records: list[dict], schema: pa.Schema) -> pa.Table:
     A record with no primary intensity (identification-only) yields a single row
     with null ``label``/``intensity`` and its whole ``additional_intensities``;
     a record that is already flat keeps its own ``label``/``intensity``.
-    The records are converted to Arrow once and the rows are taken from them, so
-    a group is never copied into one Python dict per label.
+    The rows are taken from the records' table, so a group is never copied into
+    one Python dict per label.
     """
-    entry = pa.struct([schema.field("label"), schema.field("intensity"), schema.field("cv_params")])
-    table = pa.Table.from_pylist(records, schema=schema.append(pa.field("intensities", pa.list_(entry))))
     lists = table.column("intensities").combine_chunks()
     counts = pc.fill_null(pc.list_value_length(lists), 0).to_numpy()
     repeats = np.maximum(counts, 1)
@@ -114,21 +118,37 @@ class PgWriter(BaseWriter):
     def _derive_columns(self, table: pa.Table) -> pa.Table:
         return fill_group_ids(table)
 
-    def _write_batch(self, records: list[dict]):
-        """Explode ``intensities`` into one row per label, then buffer/flush.
+    @property
+    def record_schema(self) -> pa.Schema:
+        """The schema of natural pg records as a table: the pg schema with a nullable id and the ``intensities`` list."""
+        return _record_schema(self._relaxed_id_schema())
 
-        The buffer holds exploded Arrow tables instead of records; full batches of
-        ``batch_size`` rows are written as for any other view.
-        """
-        self._buffer.append(_explode_pg_table(records, self._relaxed_id_schema()))
-        rows = sum(table.num_rows for table in self._buffer)
-        if rows < self._batch_size:
+    def write_record_table(self, table: pa.Table) -> None:
+        """Write natural pg records given as a table on :attr:`record_schema`, buffered as :meth:`write_batch` buffers them."""
+        self._guard(self._write_record_table, table)
+
+    def _write_record_table(self, table: pa.Table) -> None:
+        if not table.schema.equals(self.record_schema):
+            raise ValueError("pg record tables must have PgWriter.record_schema")
+        self._buffer_rows(_explode_pg_table(table, self._relaxed_id_schema()))
+
+    def _write_batch(self, records: list[dict]):
+        """Explode ``intensities`` into one row per label, then buffer/flush."""
+        schema = self._relaxed_id_schema()
+        self._buffer_rows(_explode_pg_table(pa.Table.from_pylist(records, schema=_record_schema(schema)), schema))
+
+    def _buffer_rows(self, table: pa.Table) -> None:
+        """Buffer exploded rows; full batches of ``batch_size`` rows are written as for any other view."""
+        buffered = self._buffered
+        buffered.records.append(table)
+        rows = sum(table.num_rows for table in buffered.records)
+        if rows < buffered.batch_size:
             return
-        table = pa.concat_tables(self._buffer)
-        full = rows - rows % self._batch_size
-        for start in range(0, full, self._batch_size):
-            self._write_arrow_batch([table.slice(start, self._batch_size)])
-        self._buffer = [table.slice(full)] if full < rows else []
+        table = pa.concat_tables(buffered.records)
+        full = rows - rows % buffered.batch_size
+        for start in range(0, full, buffered.batch_size):
+            self._write_arrow_batch([table.slice(start, buffered.batch_size)])
+        buffered.records = [table.slice(full)] if full < rows else []
 
     def _write_arrow_batch(self, records: list[pa.Table]):
         """Write buffered exploded tables."""
@@ -153,6 +173,9 @@ class PgWriter(BaseWriter):
         """Explode a pg table that still carries the ``intensities`` list column."""
         if "intensities" in table.schema.names:
             # Built with a nullable id; the base implementation derives pg_id.
-            super()._write_table(_explode_pg_table(table.to_pylist(), self._relaxed_id_schema()))
+            schema = self._relaxed_id_schema()
+            super()._write_table(
+                _explode_pg_table(pa.Table.from_pylist(table.to_pylist(), schema=_record_schema(schema)), schema)
+            )
             return
         super()._write_table(table)

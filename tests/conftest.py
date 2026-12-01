@@ -326,6 +326,16 @@ def make_provenance_record(step_order=1):
 
 
 @pytest.fixture
+def process_memory(monkeypatch):
+    """Set the memory the process holds and has held, as --max-memory reads them, to 100MB."""
+    from qpx.core import memory
+
+    monkeypatch.setattr(memory, "resident_bytes", lambda: 100 * 10**6)
+    monkeypatch.setattr(memory, "peak_bytes", lambda: 100 * 10**6)
+    monkeypatch.setattr(memory, "_reset_peak", lambda: None)
+
+
+@pytest.fixture
 def feature_parquet(tmp_path):
     """Write a minimal feature parquet with 3 rows."""
     path = tmp_path / "test.feature.parquet"

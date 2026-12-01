@@ -31,9 +31,9 @@ from pathlib import Path
 from typing import Optional
 
 import duckdb
-import pandas as pd
 import yaml
 
+from qpx.core.lazy_pandas import pd
 from qpx.core.obo import read_parquet_ontology_metadata
 from qpx.core.sql import escape_path as _escape_path
 from qpx.core.sql import sql_build, validate_table

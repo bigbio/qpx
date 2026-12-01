@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from concurrent.futures import Future
+
     from qpx.dataset import Dataset
 
 _log = logging.getLogger(__name__)
@@ -70,12 +72,16 @@ def conversion_summary(dataset: Dataset | str | Path) -> dict:
             ds.close()
 
 
+# The views the summary reads, the only ones it registers of a path.
+_SUMMARY_STRUCTURES = ["dataset", "psm", "feature", "pg", "xic"]
+
+
 def _as_dataset(dataset: Dataset | str | Path):
     """Return ``(dataset, opened)`` — opening a path if one was given."""
     from qpx.dataset import Dataset as _Dataset
 
     if isinstance(dataset, (str, Path)):
-        return _Dataset(dataset), True
+        return _Dataset(dataset, structures=_SUMMARY_STRUCTURES), True
     return dataset, False
 
 
@@ -208,16 +214,23 @@ def format_conversion_summary(summary: dict) -> str:
     return "\n".join(lines)
 
 
-def log_conversion_summary(output_folder: Path | str, logger: logging.Logger | None = None) -> None:
+def log_conversion_summary(
+    output_folder: Path | str, logger: logging.Logger | None = None, summary: Future | None = None
+) -> None:
     """Open ``output_folder`` and log its conversion summary at INFO.
 
     Wrapped so a summary failure NEVER fails an otherwise-successful conversion:
     any exception is logged as a warning and swallowed. Intended to be called by
     each ``qpxc convert`` subcommand after it writes its output folder.
+    *summary* is a future of :func:`conversion_summary` for ``output_folder``
+    that is already running; its result is logged instead of computing another.
     """
     log = logger or _log
     try:
-        summary = conversion_summary(output_folder)
+        if summary is None:
+            summary = conversion_summary(output_folder)
+        else:
+            summary = summary.result()
         log.info("%s", format_conversion_summary(summary))
     except Exception as exc:  # noqa: BLE001 - never break a good conversion  # pylint: disable=broad-exception-caught
         log.warning("Could not build conversion summary for %s: %s", output_folder, exc)

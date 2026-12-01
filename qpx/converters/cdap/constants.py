@@ -15,7 +15,7 @@ Source survey: ``/home/shenyufei/.windsurf/plans/cdap-psm-survey-77e878.md``.
 
 from __future__ import annotations
 
-from sdrf_pipelines.converters.channel_map import CHANNEL_LABELS
+from qpx.converters.channel_labels import plex_labels
 
 # ---------------------------------------------------------------------------
 # Channel definitions (5 patterns observed across 91 studies)
@@ -80,7 +80,7 @@ _PLEX_OF_CHANNEL_DEF = {"TMT10": "tmt10plex", "TMT11": "tmt11plex", "TMT18": "tm
 # CDAP column -> canonical SDRF label, by position in the plex: TMT10 ch10 is
 # ``TMT131`` but TMT11 ch10 is ``TMT131N``, and CDAP's ``126C`` is ``TMT126``.
 CANONICAL_LABELS: dict[str, str] = {
-    column: CHANNEL_LABELS[_PLEX_OF_CHANNEL_DEF[plex]][position]
+    column: plex_labels()[_PLEX_OF_CHANNEL_DEF[plex]][position]
     for plex, columns in CHANNEL_DEFS.items()
     if plex in _PLEX_OF_CHANNEL_DEF
     for position, column in enumerate(columns, start=1)

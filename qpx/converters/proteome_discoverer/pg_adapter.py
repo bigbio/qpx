@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import re
 
-import pandas as pd
-
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.channel_labels import normalize_label
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.proteome_discoverer.reports import split_accessions
 from qpx.converters.utils import safe_float
+from qpx.core.lazy_pandas import pd
 from qpx.writers.pg import PgWriter
 
 _PG_MAP = get_field_mappings("proteome_discoverer", "pg")

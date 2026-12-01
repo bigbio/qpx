@@ -318,3 +318,38 @@ def test_localization_of_an_unlocalized_modification_is_skipped():
 
     assert localization_sites("_C[Carbamidomethyl (C)]PEK_", "CPEK") == {}
     assert localization_sites("_PS[Phospho (STY): 100%]K_", "OTHER") == {}
+
+
+@pytest.mark.parametrize(("encoding", "gzipped"), [("utf-8", True), ("cp1252", False), ("cp1252", True)])
+def test_gzipped_and_windows_1252_reports_convert_as_the_utf8_report(tmp_path, monkeypatch, encoding, gzipped):
+    """A gzipped report, or one in Windows-1252 as Spectronaut 15 writes it, converts as the UTF-8 report does.
+
+    The UTF-8 copy of a Windows-1252 report is removed, with the spill folder it created.
+    """
+    import gzip
+
+    from qpx.converters.spectronaut.converter import SpectronautConverter
+
+    monkeypatch.chdir(tmp_path)
+    # An em dash, the byte 0x97 in Windows-1252, in every run name.
+    text = _REPORT.read_text(encoding="utf-8").replace("_EV_TP_", "_EV—TP_")
+    utf8 = tmp_path / "utf8.tsv"
+    utf8.write_text(text, encoding="utf-8")
+    other = tmp_path / ("other.tsv.gz" if gzipped else "other.tsv")
+    with (gzip.open if gzipped else open)(other, "wt", encoding=encoding) as handle:
+        handle.write(text)
+
+    tables = []
+    for report in (utf8, other):
+        output = tmp_path / report.name.split(".")[0]
+        output.mkdir()
+        converter = SpectronautConverter(report_path=str(report))
+        assert converter.available_views() == ["feature", "pg"]
+        converter.convert_features(qvalue_threshold=1.0, output_folder=str(output), output_prefix="sn")
+        converter.convert_pg(output_folder=str(output), output_prefix="sn")
+        tables.append({view: pq.read_table(output / f"sn.{view}.parquet") for view in ("feature", "pg")})
+
+    assert "_EV—TP_" in tables[0]["feature"].column("run_file_name")[0].as_py()
+    for view in ("feature", "pg"):
+        assert tables[1][view].equals(tables[0][view])
+    assert not (tmp_path / ".tmp").exists()

@@ -1,6 +1,7 @@
 """Evidence-table fields recording how MaxQuant identified and isolated a feature, and msms.txt peak annotations."""
 
 import re
+from typing import Optional
 
 from qpx.converters.utils import safe_float
 
@@ -17,11 +18,16 @@ _IDENTIFICATION_TYPES = {
 }
 
 
+def identification_type(evidence_type: str) -> Optional[str]:
+    """How MaxQuant identified a row of *evidence_type*, its upper-case ``Type``."""
+    return _IDENTIFICATION_TYPES.get(evidence_type)
+
+
 def identification_fields(row: dict, evidence_type: str) -> dict:
     """The identification type, match metadata and precursor purity of one evidence row."""
     rt_delta = safe_float(row.get("Match time difference"))
     return {
-        "identification_type": _IDENTIFICATION_TYPES.get(evidence_type),
+        "identification_type": identification_type(evidence_type),
         "match_score": safe_float(row.get("Match score")),
         "match_qvalue": safe_float(row.get("Match q-value")),
         "match_rt_delta": None if rt_delta is None else rt_delta * _SECONDS_PER_MINUTE,

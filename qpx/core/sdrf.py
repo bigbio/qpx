@@ -6,22 +6,22 @@ This module contains the following classes:
     * SDRFHandler - class to handle SDRF files
 """
 
+from __future__ import annotations
+
 import logging
 import re
 from pathlib import Path
 from typing import Callable, Optional, Union
 
-import pandas as pd
-from pandas import DataFrame
-
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
 
 logger = logging.getLogger(__name__)
 
 _UNIMOD_ACCESSION = re.compile(r"(?i)UNIMOD:(\d+)")
 
 
-def validate_sdrf_data_files(sdrf_table: DataFrame) -> None:
+def validate_sdrf_data_files(sdrf_table: pd.DataFrame) -> None:
     """Require a non-empty ``comment[data file]`` value in every SDRF row."""
     column = "comment[data file]"
     if column not in sdrf_table.columns:
@@ -34,7 +34,7 @@ def validate_sdrf_data_files(sdrf_table: DataFrame) -> None:
         raise ValueError(f"SDRF column '{column}' contains missing or blank value(s) at input row(s): {', '.join(rows)}")
 
 
-def get_unique_from_column_substr(sdrf_table: DataFrame, substr: str) -> list:
+def get_unique_from_column_substr(sdrf_table: pd.DataFrame, substr: str) -> list:
     """
     Get in a pandas dataframe the columns that contain a given substring
     :param sdrf_table: pandas dataframe
@@ -73,7 +73,7 @@ def parse_sdrf_kv(sdrf_value: str) -> dict[str, str]:
     return pairs
 
 
-def parse_modification_parameters(sdrf_table: DataFrame) -> list[dict] | None:
+def parse_modification_parameters(sdrf_table: pd.DataFrame) -> list[dict] | None:
     """The distinct ``comment[modification parameters]`` of the given SDRF rows, e.g. those of one run.
 
     Each value holds one modification as ``NT=...;AC=...;MT=...;TA=...;PP=...``.
@@ -121,7 +121,7 @@ def _modification_mass(kv: dict) -> float | None:
     return unimod_mass(int(match.group(1)))
 
 
-def get_complex_value_sdrf_column(sdrf_table: DataFrame, column: str) -> list:
+def get_complex_value_sdrf_column(sdrf_table: pd.DataFrame, column: str) -> list:
     """
     Get the complex values from a SDRF column
     :param sdrf_table: pandas dataframe

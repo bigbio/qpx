@@ -72,9 +72,9 @@ For a published dataset, `qpxc transform relayout` sorts the views and records t
 | `mz` | `run_file_name`, `scan` | Reading a run, looking up a scan |
 | `xic` | `peptidoform`, `charge`, `transition`, `run_file_name`, `label` | Reading a precursor's traces across runs |
 
-`sorting_columns` cannot name a list column, so for `pg` it records `anchor_protein` only. relayout also numbers the ids of feature, pg and psm 1, 2, 3, … in their new row order, ties broken by the old id, and rewrites every column that holds them: `pg_ids` and `psm_ids` of feature, `feature_id` of psm and fragment, `pg_id` and `best_psm_id` of site and proteoform, and `feature_ids` and `feature_scores[].feature_id` of xic. A reference to a row the view lacks keeps its value. The footer then states `identity_source` `provided`, since the ids no longer derive from the composite (see [Row Identity](identity.md)); so does the footer of fragment, whose ids keep their values but were hashed from the old `feature_id`. Like any id they mean something only within their file ([Row Identity](identity.md#scope)), and every relayouted dataset numbers from 1, so the ids of two datasets collide: joined on `psm_id`, the relayouted psm views of PD PXD046576 and PXD081613 match 16,359 rows, their converter outputs none. In a `DatasetCollection`, join on `source_dataset` and the id, and merge two relayouted datasets with `on_collision='namespace'`. Other values do not change, apart from the [rounded measurements](#rounded-measurements).
+`sorting_columns` cannot name a list column, so for `pg` it records `anchor_protein` only. relayout also numbers the ids of feature, pg and psm 1, 2, 3, … in their new row order, ties broken by the old id, and rewrites every column that holds them: `pg_ids` and `psm_ids` of feature, `feature_id` of psm and fragment, `pg_id` and `best_psm_id` of site and proteoform, and `feature_ids` and `feature_scores[].feature_id` of xic. A reference to a row the view lacks keeps its value. The footer then states `identity_source` `provided`, since the ids no longer derive from the composite (see [Row Identity](identity.md)). Like any id they mean something only within their file ([Row Identity](identity.md#scope)), and every relayouted dataset numbers from 1, so the ids of two datasets collide: joined on `psm_id`, the relayouted psm views of PD PXD046576 and PXD081613 match 16,359 rows, their converter outputs none. In a `DatasetCollection`, join on `source_dataset` and the id, and merge two relayouted datasets with `on_collision='namespace'`. Other values do not change, apart from the [rounded measurements](#rounded-measurements).
 
-The same input gets the same numbers, but a change to the input moves nearly all of them: PXD081613 converted without one of its runs kept 60 of 104,322 psm ids and 25 of 41,444 feature ids after relayout, where the hashed ids all stayed. Keep links to rows on the composite or a natural key. Hashing the composite of a relayouted feature, pg or psm row gives back the id it had before, if that id was derived, as composite columns are not rounded. A view relayout does not sort keeps its ids; they derive from its composite as before unless the composite holds a rewritten reference, as fragment's does.
+The same input gets the same numbers, but a change to the input moves nearly all of them: PXD081613 converted without one of its runs kept 60 of 104,322 psm ids and 25 of 41,444 feature ids after relayout, where the hashed ids all stayed. Keep links to rows on the composite or a natural key. Hashing the composite of a relayouted feature, pg or psm row gives back the id it had before, if that id was derived, as composite columns are not rounded. A view relayout does not sort keeps its ids; they derive from its composite as before unless the composite holds a rewritten reference.
 
 Rows of one peptide sitting together compress better, and a hashed id is eight random bytes per row that no encoding shrinks, while ordinals delta-encode to almost nothing. On MSV000085836 (TMT, 6.2 million features) sorting took feature from 674.6 to 430.7 MB and psm from 390.7 to 245.4 MB, and numbering the ids took them on to 381.1 and 150.7 MB and pg from 55.8 to 17.0 MB, in 38 s. With hashed ids, pg sorted by its default keys stays at the 55.8 MB of its file order, which keeps a group's runs together; sorted by `anchor_protein` and `label` alone it measured 62.2 MB.
 
@@ -302,17 +302,21 @@ df = ds.feature.filter("charge > 2").to_df()
 | `access_key_id` | AWS access key ID |
 | `secret_access_key` | AWS secret access key |
 | `endpoint` | Custom S3 endpoint for MinIO or other S3-compatible services |
+| `use_ssl` | Set `False` for an endpoint served over plain HTTP |
+| `url_style` | `"path"` for services that address buckets by path, as MinIO does by default; `"vhost"` otherwise |
 | `anonymous` | Set `True` for public buckets (no credentials needed) |
 
 ### S3-Compatible Services
 
-For MinIO or other S3-compatible services, set the `endpoint` parameter:
+For MinIO or other S3-compatible services, set the `endpoint` parameter, and `url_style` and `use_ssl` as the service needs:
 
 ```python
 ds = qpx.open_dataset(
     "s3://proteomics/PXD014414/",
     s3_config={
         "endpoint": "minio.example.com:9000",
+        "url_style": "path",
+        "use_ssl": False,
         "access_key_id": "minioadmin",
         "secret_access_key": "minioadmin",
     },

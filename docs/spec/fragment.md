@@ -2,11 +2,10 @@
 
 The fragment view holds what a DIA tool measured of each fragment of a precursor: its quantity, peak shape and, where a tool has it, the extracted ion chromatogram. It is optional, can be large, and is written only on request (`--fragments`). Specification 1.3 added it.
 
-File: `{PREFIX}.fragment.parquet`. One row per fragment of a feature, channel and run. Identity composite: `feature_id, label, ion_type, fragment_charge, neutral_loss, fragment_index`.
+File: `{PREFIX}.fragment.parquet`. One row per fragment of a feature, channel and run. Primary key: `feature_id, label, ion_type, fragment_charge, neutral_loss, fragment_index`, a null among them being part of the key. A row has no id of its own, as no view refers to one: an id hashed from the key would take 8 bytes a row that do not compress, 42% of the DIA-NN view of PXD036609.
 
 | Field | Description | Type | Required |
 |-------|-------------|------|----------|
-| `fragment_id` | Opaque identity, derived from the composite | int64 | Yes |
 | `feature_id` | The feature (`feature.feature_id`) the fragment belongs to; `qpxc validate` checks it | int64 | Yes |
 | `run_file_name`, `peptidoform`, `charge` | The precursor and run, repeated for reading without a join | string, string, int16 | Yes |
 | `label` | Channel | string, null | No |

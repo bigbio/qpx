@@ -6,15 +6,23 @@ Provides common data-loading helpers used by both
 
 from __future__ import annotations
 
+import shutil
+
 from qpx.converters.base import BaseConverter
 from qpx.converters.spectronaut.report_layout import (
     long_columns,
     melted_report_sql,
+    open_report,
     pivot_columns,
     report_header,
     unavailable_views,
 )
+from qpx.core.engine import TempFile
 from qpx.core.sql import escape_path, sql_build, validate_identifier
+
+# Characters read from the start of a TSV report to tell UTF-8 from Windows-1252, in which
+# Spectronaut 15 writes the dash of every EG.Label (byte 0x97).
+_ENCODING_PROBE_CHARS = 1 << 20
 
 
 def _detect_decimal_separator(path: str, sample_lines: int = 20) -> str:
@@ -27,7 +35,7 @@ def _detect_decimal_separator(path: str, sample_lines: int = 20) -> str:
     Returns:
         ``','`` or ``'.'``.
     """
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    with open_report(path) as fh:
         header = fh.readline().strip().split("\t")
         try:
             qv_idx = header.index("EG.Qvalue")
@@ -45,6 +53,31 @@ def _detect_decimal_separator(path: str, sample_lines: int = 20) -> str:
     return "."
 
 
+def _is_utf8(path: str) -> bool:
+    """Whether the start of the TSV (or gzipped TSV) report *path* decodes as UTF-8."""
+    try:
+        with open_report(path, errors="strict") as handle:
+            handle.read(_ENCODING_PROBE_CHARS)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _utf8_copy(conn, path: str) -> TempFile:
+    """A UTF-8 copy, in *conn*'s ``temp_directory``, of the Windows-1252 TSV (or gzipped TSV) report *path*."""
+    copy = TempFile.create(conn, "qpx_spectronaut_report_", ".tsv")
+    try:
+        with (
+            open_report(path, encoding="cp1252", errors="strict", newline="") as source,
+            open(copy.path, "w", encoding="utf-8", newline="") as target,
+        ):
+            shutil.copyfileobj(source, target, 1 << 22)
+    except BaseException:
+        copy.remove()
+        raise
+    return copy
+
+
 class SpectronautBaseAdapter(BaseConverter):
     """Base adapter with Spectronaut-specific loading utilities.
 
@@ -52,16 +85,20 @@ class SpectronautBaseAdapter(BaseConverter):
     once rather than duplicated across the feature and PG adapters.
     """
 
+    # UTF-8 copy of a Windows-1252 report (see _utf8_copy), removed on close.
+    _report_copy: TempFile | None = None
+
     def _load_spectronaut_report(self, path: str) -> None:
         """Create a DuckDB view over a Spectronaut report file.
 
         Uses ``CREATE VIEW`` so DuckDB reads from the file lazily with
         column pruning and predicate pushdown.
 
-        Supports both TSV and Parquet formats.  If the ``report`` view
+        Supports TSV, gzipped TSV and Parquet formats.  If the ``report`` view
         already exists it is skipped.  Decimal separator is auto-detected
         for TSV files.  A pivot report (one column per run) is melted to the
-        long layout in a temporary table.
+        long layout in a temporary table.  A TSV report in Windows-1252
+        (Spectronaut 15) is read from a UTF-8 copy, removed when the adapter closes.
 
         Args:
             path: Filesystem path to the Spectronaut report file.
@@ -69,6 +106,11 @@ class SpectronautBaseAdapter(BaseConverter):
         if self._table_exists("report"):
             self.logger.debug("report view already loaded -- skipping reload")
             return
+        if not path.endswith(".parquet") and not _is_utf8(path):
+            # DuckDB reads other text encodings only through an extension it would download.
+            self.logger.info("%s is not UTF-8; reading it as Windows-1252", path)
+            self._report_copy = _utf8_copy(self._conn, path)
+            path = self._report_copy.path
         safe_path = escape_path(path)
         header = report_header(path)
         if pivot_columns(header):
@@ -95,6 +137,13 @@ class SpectronautBaseAdapter(BaseConverter):
             )
         count = self._conn.execute("SELECT COUNT(*) FROM report").fetchall()[0][0]
         self.logger.info("Spectronaut report view created (%d rows)", count)
+
+    def close(self):
+        """Close the connection and remove the UTF-8 copy of the report."""
+        super().close()
+        if self._report_copy:
+            self._report_copy.remove()
+            self._report_copy = None
 
     def _load_pivot_report(self, path: str, header: list[str]) -> None:
         """Melt a pivot report into the ``report`` table; a quantity column can hold ``Filtered``, so all are read as text."""

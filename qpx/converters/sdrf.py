@@ -12,11 +12,10 @@ import re
 from functools import cached_property
 from pathlib import Path
 
-import pandas as pd
-
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import is_ms1_label, normalize_label
 from qpx.core.files import mzml_acquisition_start, resolve_mzml_path, run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.core.ontology import PublicOntology
 from qpx.core.scores import field_ontology_entries
 from qpx.core.sdrf import (

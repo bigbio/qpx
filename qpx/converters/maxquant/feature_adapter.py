@@ -17,36 +17,44 @@ Key schema changes:
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from concurrent.futures import Executor
+from typing import Callable, Optional
 
 import duckdb
-import pandas as pd
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 
 from qpx.converters.base import resolve_columns
+from qpx.converters.columnar import (
+    BatchColumns,
+    by_distinct,
+    entry_lists,
+    floats,
+    matrix,
+    optional_int,
+    scan_lists,
+    taken,
+)
 from qpx.converters.localization import localize_modifications
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.maxquant.base_adapter import MaxQuantBaseAdapter
 from qpx.converters.maxquant.constants import (
     localization_columns,
     localization_sites,
-    mq_calculated_mz,
-    mq_observed_mz,
     to_proforma,
 )
-from qpx.converters.maxquant.evidence_fields import identification_fields
+from qpx.converters.maxquant.evidence_fields import identification_type
+from qpx.converters.maxquant.intensities import intensity_columns, label_quantities, lfq_quantities, reporter_quantities
 from qpx.converters.maxquant.protein_fields import group_ids
-from qpx.converters.maxquant.silac import (
-    identified_labels,
-    identified_states,
-    multiplet_intensities,
-    multiplet_labels,
-    ratio_letters,
-)
+from qpx.converters.maxquant.silac import identified_states, multiplet_labels, ratio_letters
 from qpx.converters.ptm import from_proforma
-from qpx.converters.utils import mass_error_ppm, mq_flag_to_bool, safe_float
+from qpx.converters.utils import mq_flag_to_bool
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build, validate_identifier
-from qpx.writers.feature import FeatureWriter, derive_feature_ids
+from qpx.writers.encoding import ROW_GROUP_ROWS
+from qpx.writers.feature import FeatureWriter
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +79,14 @@ _EVIDENCE_IDS = "__evidence_ids"
 # feature.yaml) rather than a single rt. Passed to FeatureWriter so feature_id
 # hashes exactly these columns instead of the schema default.
 _FEATURE_IDENTITY_COMPOSITE = ("peptidoform", "charge", "run_file_name", "rt_start", "rt_stop", "scan")
+
+_SECONDS_PER_MINUTE = 60.0
+_SCORE_NAMES = ("andromeda_score", "andromeda_delta_score")
+
+
+def _state_bit(state) -> int:
+    """The bit of a row's own SILAC labeling state; none without one."""
+    return 1 << int(state) if pd.notna(state) and state >= 0 else 0
 
 
 class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-instance-attributes
@@ -129,6 +145,9 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         chunksize: int = 500_000,
         creator: str = "maxquant",
         link_evidence: bool = False,
+        loaded: Optional[Callable[[dict[str, list[str]]], None]] = None,
+        converted: Optional[Callable[[dict], None]] = None,
+        pool: Optional[Executor] = None,
     ) -> None:
         """Run the evidence.txt -> feature.parquet conversion.
 
@@ -149,14 +168,20 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             creator: Creator tag in Parquet metadata.
             link_evidence: Record each evidence ``id``'s feature_id in
                 :attr:`evidence_feature_ids`, for linking msms.txt PSMs.
-        """
+            loaded: Called with :meth:`experiment_runs` once the evidence is loaded, before any feature is converted.
+            converted: Called with :attr:`evidence_feature_ids` once every feature is converted,
+                before the feature file is closed.
+            pool: Builds the protein group maps on it while the evidence loads."""
         self.evidence_feature_ids.clear()
         # Track which dropped-TMT-channel warnings have already been emitted so
         # the message is logged once, not once per batch.
         self._warned_tmt_channels.clear()
 
+        maps_built = pool.submit(self._build_protein_group_maps, protein_groups_path) if pool else None
         # Step 1: Load evidence into DuckDB
         self._load_evidence(evidence_path)
+        if loaded:
+            loaded(self.experiment_runs())
 
         # Step 2: Resolve column mappings against actual input columns
         actual_cols = {
@@ -171,7 +196,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         channels = self._load_labels(sdrf_path, evidence_path, actual_cols)
 
         # Step 3b: Build lookup maps from proteinGroups.txt
-        pg_maps = self._build_protein_group_maps(protein_groups_path)
+        pg_maps = maps_built.result() if maps_built else self._build_protein_group_maps(protein_groups_path)
         self._group_columns = self._group_source_columns(pg_maps, actual_cols)
 
         # Step 4: Stream and transform
@@ -183,15 +208,16 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             creator=creator,
             identity_composite=_FEATURE_IDENTITY_COMPOSITE,
             struct_tables="maxquant",
+            batch_size=ROW_GROUP_ROWS,
         ) as writer:
-            for batch in self._query_batched(evidence_query, chunksize):
-                df = batch.to_pandas()
-                records = self._transform_batch(df, channels, pg_maps)
-                if records:
-                    self._track_scores(records)
-                    writer.write_batch(records)
-                    if link_evidence:
-                        self._link_evidence(df, derive_feature_ids(records, _FEATURE_IDENTITY_COMPOSITE))
+            schema = writer.record_schema
+            for batch in self._query_batched(evidence_query, chunksize, ROW_GROUP_ROWS):
+                feature_ids = writer.write_record_table(self._feature_table(batch, channels, pg_maps, schema))
+                if link_evidence:
+                    self._link_evidence(batch, feature_ids)
+            writer.flush()
+            if converted:
+                converted(self.evidence_feature_ids)
 
         self.logger.info(f"MaxQuant feature conversion complete -> {output_path}")
 
@@ -208,25 +234,51 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             )
         return channels
 
-    def _link_evidence(self, df: pd.DataFrame, feature_ids: list[int]) -> None:
+    def _link_evidence(self, batch: pa.RecordBatch, feature_ids: pa.ChunkedArray) -> None:
         """Map every evidence ``id`` behind the batch's features, collapsed duplicates included."""
-        if _EVIDENCE_IDS in df.columns:
-            id_lists = df[_EVIDENCE_IDS]
-        elif "id" in df.columns:
-            id_lists = [[value] for value in df["id"]]
-        else:
+        evidence, rows = self._evidence_ids(batch)
+        if evidence is None:
             return
-        for evidence_ids, feature_id in zip(id_lists, feature_ids):
-            for evidence_id in evidence_ids:
-                if evidence_id is not None and pd.notna(evidence_id):
-                    self.evidence_feature_ids[int(evidence_id)] = feature_id
+        present = evidence.notna().to_numpy()
+        ids = feature_ids.take(pa.array(rows[present])).to_pylist()
+        self.evidence_feature_ids.update(zip(map(int, evidence[present].tolist()), ids))
 
-    def _identified_labels(self, row: dict) -> Optional[list[str]]:
-        """Labels of the SILAC partners identified by MS/MS; ``None`` outside SILAC."""
-        if not self._multiplet:
-            return None
-        evidence_ids = row[_EVIDENCE_IDS] if _EVIDENCE_IDS in row else [row.get("id")]
-        return identified_labels(evidence_ids, row.get("Labeling State"), self._multiplet, self._states_by_evidence)
+    @staticmethod
+    def _evidence_ids(batch: pa.RecordBatch) -> tuple[Optional[pd.Series], Optional[np.ndarray]]:
+        """The evidence ids behind the batch's features, as pandas reads them, and the row of each; None without ids."""
+        if _EVIDENCE_IDS in batch.schema.names:
+            lists = batch.column(_EVIDENCE_IDS)
+            return pc.list_flatten(lists).to_pandas(), pc.list_parent_indices(lists).to_numpy()
+        if "id" in batch.schema.names:
+            return batch.column("id").to_pandas(), np.arange(batch.num_rows)
+        return None, None
+
+    def _identified_label_lists(self, batch: pa.RecordBatch, kind: pa.DataType) -> pa.Array:
+        """Labels of the SILAC partners identified by MS/MS; null where no labeling state is known.
+
+        A feature's states are those of the evidence rows behind it (see
+        identified_states), else the row's own ``Labeling State``.
+        """
+        if self._states_by_evidence:
+            masks = np.zeros(batch.num_rows, dtype=np.int64)
+            evidence, rows = self._evidence_ids(batch)
+            if evidence is not None:
+                present = evidence.notna().to_numpy()
+                bits = [
+                    sum(1 << state for state in self._states_by_evidence.get(evidence_id, ()))
+                    for evidence_id in map(int, evidence[present].tolist())
+                ]
+                np.bitwise_or.at(masks, rows[present], np.array(bits, dtype=np.int64))
+        else:
+            inverse, bits = by_distinct(batch, ["Labeling State"], lambda row: _state_bit(row.get("Labeling State")))
+            masks = np.array(bits, dtype=np.int64)[inverse]
+        letters = list(self._multiplet)
+        distinct, inverse = np.unique(masks, return_inverse=True)
+        labels = [
+            [self._multiplet[letters[state]] for state in range(mask.bit_length()) if mask >> state & 1] or None
+            for mask in distinct.tolist()
+        ]
+        return taken(labels, inverse, kind)
 
     def _deduplicated_evidence_query(self, actual_cols: set[str]) -> str:
         """Collapse rows that share the feature identity, preferring identified evidence.
@@ -405,86 +457,154 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             ", ".join(f"{ch} (expected {col})" for ch, col in dropped),
         )
 
-    def _transform_batch(
+    def _feature_table(
         self,
-        df: pd.DataFrame,
+        batch: pa.RecordBatch,
         channels: list[tuple[str, int]],
-        pg_maps: dict | None = None,
-    ) -> list[dict]:
-        """Transform a batch of evidence.txt rows into QPX feature records."""
-        records: list[dict] = []
+        pg_maps: dict,
+        schema: pa.Schema,
+    ) -> pa.Table:
+        """The features of one evidence.txt batch, built column by column on *schema*.
+
+        Fields read from text columns are worked out once per distinct combination
+        of those columns; the numbers are computed as arrays.
+        """
+        r = self._resolved
+        names = batch.schema.names
         # Detect reporter intensity column indexing once per batch
-        ri_offset = self._detect_ri_offset(df.columns)
+        ri_offset = self._detect_ri_offset(names)
         # Warn (once) about SDRF channels with no reporter column in evidence.txt
-        self._warn_dropped_tmt_channels(df.columns, channels, ri_offset)
-        self._localization_columns = localization_columns(df.columns)
-        # Pre-extract column arrays for faster per-row access than to_dict("records")
-        col_arrays = {col: df[col].values for col in df.columns}
-        n_rows = len(df)
-        for i in range(n_rows):
-            row = {col: vals[i] for col, vals in col_arrays.items()}
-            rec = self._transform_row(row, channels, pg_maps, ri_offset)
-            if rec:
-                records.append(rec)
-        return records
+        self._warn_dropped_tmt_channels(names, channels, ri_offset)
+        self._localization_columns = localization_columns(names)
+        columns = BatchColumns(batch, schema)
+        calculated_mz = self._peptide_columns(columns)
+        runs, run_fields = columns.distinct(
+            ("run_file_name", "id_run_file_name", "identification_type", "is_decoy"),
+            [r.get("run_file_name", "Raw file"), "Type", r.get("is_decoy", "Reverse")],
+            self._run_fields,
+        )
+        self._protein_columns(columns, pg_maps)
+        missed = r.get("missed_cleavages", "Missed cleavages")
+        columns.distinct(("missed_cleavages",), [missed], lambda row: (optional_int(row.get(missed)),))
+        columns["scan"] = scan_lists(batch, r.get("scan", "MS/MS scan number"), columns.types["scan"])
+        columns.add_floats(self._feature_numbers(batch, calculated_mz))
+        columns["additional_scores"] = self._feature_scores(batch, columns.types["additional_scores"])
+        run_labels = [run[4] for run in run_fields]
+        columns.update(self._intensity_columns(batch, channels, ri_offset, (run_labels, runs), columns.types))
+        if self._multiplet:
+            columns["identified_labels"] = self._identified_label_lists(batch, columns.types["identified_labels"])
+        return columns.table()
 
-    def _transform_row(
-        self,
-        row,
-        channels: list[tuple[str, int]],
-        pg_maps: dict | None = None,
-        ri_offset: int = 0,
-    ) -> Optional[dict]:
-        """Transform a single evidence.txt row."""
-        r = self._resolved  # shorthand for resolved column mappings
+    def _peptide_columns(self, columns: BatchColumns) -> np.ndarray:
+        """Fill the peptide and charge fields of a batch's features; returns their theoretical m/z."""
+        r = self._resolved
+        peptides, peptide_values = columns.distinct(
+            ("sequence", "peptidoform", "modifications", "modification_candidates"),
+            [
+                r.get("sequence", "Sequence"),
+                r.get("modified_sequence", "Modified sequence"),
+                *(column for column, _ in self._localization_columns),
+            ],
+            self._peptide_fields,
+        )
+        self._track_scores([{"modifications": peptide[2]} for peptide in peptide_values])
+        charge = r.get("charge", "Charge")
+        charges, charge_values = columns.distinct(("charge",), [charge], lambda row: (int(row.get(charge, 0)),))
+        return self._precursor_mz(
+            columns.batch,
+            ([peptide[1] for peptide in peptide_values], peptides),
+            ([value[0] for value in charge_values], charges),
+            r.get("mass", "Mass"),
+        )
 
+    def _protein_columns(self, columns: BatchColumns, pg_maps: dict) -> None:
+        """Fill the protein-group and gene fields of a batch's features."""
+        r = self._resolved
+        protein_columns = [
+            "Protein group IDs",
+            r.get("anchor_protein", "Leading razor protein"),
+            r.get("pg_accessions", "Leading proteins"),
+            "Proteins",
+            r.get("gg_names", "Gene names"),
+        ]
+        columns.distinct(
+            ("pg_accessions", "anchor_protein", "unique", "pg_global_qvalue", "gg_names"),
+            protein_columns,
+            lambda row: self._evidence_protein_fields(row, pg_maps),
+        )
+        columns["gg_accessions"] = columns["gg_names"].cast(columns.types["gg_accessions"])
+
+    def _feature_numbers(self, batch: pa.RecordBatch, calculated_mz: np.ndarray) -> dict[str, np.ndarray]:
+        """The float fields of a batch's features, NaN for a missing value."""
+        r = self._resolved
+        mz = floats(batch, r.get("observed_mz", "m/z"))
+        # MaxQuant's m/z shifted by the recalibrated mass error is the measured m/z.
+        observed_mz = mz + mz * floats(batch, r.get("mass_error_ppm", "Mass error [ppm]")) * 1e-6
+        with np.errstate(divide="ignore", invalid="ignore"):
+            # Both m/z values must be positive for the error to be measurable.
+            error = (observed_mz - calculated_mz) / calculated_mz * 1e6
+        parent_ion_fraction = floats(batch, "PIF")
+        return {
+            "calculated_mz": calculated_mz,
+            "observed_mz": observed_mz,
+            "mass_error_ppm": np.where((calculated_mz > 0) & (observed_mz > 0), error, np.nan),
+            "rt": floats(batch, r.get("rt", "Retention time")) * _SECONDS_PER_MINUTE,
+            "rt_aligned": floats(batch, r.get("rt_aligned", "Calibrated retention time")) * _SECONDS_PER_MINUTE,
+            "rt_start": floats(batch, r.get("rt_start", "Calibrated retention time start")) * _SECONDS_PER_MINUTE,
+            "rt_stop": floats(batch, r.get("rt_stop", "Calibrated retention time finish")) * _SECONDS_PER_MINUTE,
+            "posterior_error_probability": floats(batch, r.get("posterior_error_probability", "PEP")),
+            "ion_mobility": floats(batch, r.get("ion_mobility", "1/K0")),
+            "ccs": floats(batch, "CCS"),
+            "match_score": floats(batch, "Match score"),
+            "match_qvalue": floats(batch, "Match q-value"),
+            "match_rt_delta": floats(batch, "Match time difference") * _SECONDS_PER_MINUTE,
+            "match_mz_delta": floats(batch, "Match m/z difference"),
+            # MaxQuant writes 0 when it did not compute the fraction: an identified precursor has some signal.
+            "parent_ion_fraction": np.where(parent_ion_fraction == 0, np.nan, parent_ion_fraction),
+        }
+
+    def _feature_scores(self, batch: pa.RecordBatch, score_type: pa.DataType) -> pa.Array:
+        """The Andromeda scores of a batch's features as ``additional_scores``; the score names found are noted."""
+        r = self._resolved
+        scores = matrix(
+            [floats(batch, r.get("andromeda_score", "Score")), floats(batch, r.get("andromeda_delta_score", "Delta score"))],
+            batch.num_rows,
+        )
+        scored = ~np.isnan(scores)
+        self._discovered_scores.update(name for name, seen in zip(_SCORE_NAMES, scored.any(axis=0)) if seen)
+        return entry_lists(
+            score_type,
+            scored,
+            {"score_name": np.array(_SCORE_NAMES, dtype=object), "score_value": scores, "higher_better": np.ones(2, dtype=bool)},
+        )
+
+    def _peptide_fields(self, row: dict) -> tuple:
+        """``sequence``, ``peptidoform``, ``modifications`` and ``modification_candidates`` of an evidence row."""
+        r = self._resolved
         sequence = str(row.get(r.get("sequence", "Sequence"), ""))
         peptidoform = to_proforma(str(row.get(r.get("modified_sequence", "Modified sequence"), "")), self._fixed)
         _, modifications = from_proforma(peptidoform, sequence) if peptidoform else (None, None)
         sites = localization_sites(row, self._localization_columns, sequence)
         modifications, candidates = localize_modifications(modifications, sequence, sites)
-        charge = int(row.get(r.get("charge", "Charge"), 0))
+        return sequence, peptidoform, modifications, candidates
+
+    def _run_fields(self, row: dict) -> tuple:
+        """The run, run of identification, identification type, decoy flag and SDRF labels of an evidence row."""
+        r = self._resolved
         run_file_name = str(row.get(r.get("run_file_name", "Raw file"), ""))
+        # MBR detection: Type == "MULTI-MATCH" means transferred (MBR) feature
+        evidence_type = str(row.get("Type", "")).strip().upper()
+        return (
+            run_file_name,
+            None if evidence_type == "MULTI-MATCH" else run_file_name,
+            identification_type(evidence_type),
+            mq_flag_to_bool(row.get(r.get("is_decoy", "Reverse"), "")),
+            self._run_labels.get(run_file_stem(run_file_name)),
+        )
 
-        # is_decoy (bool)
-        is_decoy = mq_flag_to_bool(row.get(r.get("is_decoy", "Reverse"), ""))
-
-        spectrum_fields = self._evidence_spectrum_fields(row, charge, peptidoform)
-
-        pg_accessions, anchor_protein, unique, pg_qvalue, gg_names = self._evidence_protein_fields(row, pg_maps)
-
-        match_fields = self._evidence_match_fields(row, run_file_name)
-
-        # Build intensities (new schema: {label, intensity})
-        intensities, additional_intensities = self._build_intensities(row, run_file_name, channels, ri_offset)
-
-        additional_scores = self._evidence_scores(row)
-
-        return {
-            **match_fields,
-            **spectrum_fields,
-            "sequence": sequence,
-            "peptidoform": peptidoform,
-            "modifications": modifications,
-            "modification_candidates": candidates,
-            "charge": charge,
-            "is_decoy": is_decoy,
-            "additional_scores": additional_scores or None,
-            "predicted_rt": None,
-            "run_file_name": run_file_name,
-            "cv_params": None,
-            "intensities": intensities or None,
-            "additional_intensities": additional_intensities,
-            "identified_labels": self._identified_labels(row),
-            "pg_accessions": pg_accessions,
-            "anchor_protein": anchor_protein,
-            "unique": unique,
-            "pg_global_qvalue": pg_qvalue,
-            "ion_mobility_start": None,
-            "ion_mobility_stop": None,
-            "gg_accessions": gg_names,
-            "gg_names": gg_names,
-        }
+    def experiment_runs(self) -> dict[str, list[str]]:
+        """Each MaxQuant *Experiment* of the converted evidence and its raw files, as :meth:`_experiment_runs` maps them."""
+        return self._experiment_runs("evidence")
 
     def write_pepmap(self, output_path: str) -> bool:
         """Write every protein ``Proteins`` lists for each target peptidoform of the converted evidence."""
@@ -496,7 +616,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         target = "" if "Reverse" not in columns else """WHERE COALESCE("Reverse", '') <> '+'"""
         rows = self._conn.execute(
             sql_build(
-                'SELECT DISTINCT $sequence, $modified, "Proteins" FROM evidence $target',
+                'SELECT DISTINCT $sequence, $modified, "Proteins" FROM evidence $target ORDER BY ALL',
                 sequence=validate_identifier(sequence),
                 modified=validate_identifier(modified),
                 target=target,
@@ -509,107 +629,28 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
                 pepmap.setdefault(peptidoform, (seq, [self._norm_uniprot_id(p) for p in proteins.split(";")]))
         return self._write_pepmap(output_path, pepmap, "maxquant")
 
-    def _build_intensities(
+    def _intensity_columns(
         self,
-        row,
-        run_file_name: str,
+        batch: pa.RecordBatch,
         channels: list[tuple[str, int]],
-        ri_offset: int = 0,
-    ) -> tuple[list[dict], Optional[list[dict]]]:
-        """Build intensities and additional_intensities from evidence row.
+        ri_offset: int,
+        runs: tuple[list, np.ndarray],
+        types: dict[str, pa.DataType],
+    ) -> dict[str, pa.Array]:
+        """``intensities`` and ``additional_intensities``: per reporter channel, SILAC label, or of the LFQ intensity.
 
-        Every evidence row is an identification, so a label without a quantity
-        is kept with a null intensity; MaxQuant writes a missing quantity as 0.
+        Every evidence row is an identification, so a label without a quantity is
+        kept with a null intensity; MaxQuant writes a missing quantity as 0. A label
+        the SDRF does not assign in the row's run is left out; *runs* holds the SDRF
+        labels of each distinct run and each row's run.
         """
         if channels:
-            intensities, additional_intensities = self._reporter_intensities(row, run_file_name, channels, ri_offset)
-            return intensities, additional_intensities or None
-        if self._multiplet:
-            return multiplet_intensities(row, self._multiplet, self._run_labels.get(run_file_stem(run_file_name)))
-        # LFQ: prefer MaxQuant-normalised "LFQ intensity" when available,
-        # fall back to raw "Intensity" (e.g. for datasets without LFQ algo).
-        lfq_val = safe_float(row.get("LFQ intensity"))
-        raw_val = safe_float(row.get(_FEATURE_MAP["intensity"][0]))
-        intensity_val = lfq_val if (lfq_val is not None and lfq_val > 0) else raw_val
-        quantified = intensity_val is not None and intensity_val > 0
-        count = safe_float(row.get("MS/MS count"))
-        additional = None
-        if count is not None:
-            additional = [{"label": "LFQ", "intensities": [{"intensity_name": "spectral_count", "intensity_value": count}]}]
-        return [{"label": "LFQ", "intensity": intensity_val if quantified else None}], additional
-
-    def _reporter_intensities(self, row, run_file_name: str, channels: list[tuple[str, int]], ri_offset: int) -> tuple:
-        """One intensity per channel the SDRF assigns in this run, read from its plex position."""
-        intensities: list[dict] = []
-        additional_intensities: list[dict] = []
-        run_labels = self._run_labels.get(run_file_stem(run_file_name))
-        for label, index in channels:
-            col_name = f"Reporter intensity {index + ri_offset}"
-            if col_name not in row or (run_labels is not None and label not in run_labels):
-                continue
-            val = safe_float(row.get(col_name))
-            quantified = val is not None and val > 0
-            intensities.append({"label": label, "intensity": val if quantified else None})
-            corr_val = safe_float(row.get(col_name.replace("Reporter intensity", "Reporter intensity corrected")))
-            # Beside a missing reporter intensity, a zero is MaxQuant's sentinel.
-            if corr_val is not None and (quantified or corr_val != 0):
-                additional_intensities.append(
-                    {
-                        "label": label,
-                        "intensities": [{"intensity_name": "reporter_intensity_corrected", "intensity_value": corr_val}],
-                    }
-                )
-        return intensities, additional_intensities
-
-    def _evidence_spectrum_fields(self, row: dict, charge: int, peptidoform: str) -> dict:
-        """Extract the spectrum, m/z, and retention-time fields."""
-        r = self._resolved
-        # Scan (list<int32>)
-        scan_raw = row.get(r.get("scan", "MS/MS scan number"))
-        scan = []
-        if pd.notna(scan_raw):
-            try:
-                scan = [int(scan_raw)]
-            except (ValueError, TypeError):
-                pass
-
-        calculated_mz = mq_calculated_mz(peptidoform, charge, safe_float(row.get(r.get("mass", "Mass"))))
-        observed_mz = mq_observed_mz(
-            safe_float(row.get(r.get("observed_mz", "m/z"))), safe_float(row.get(r.get("mass_error_ppm", "Mass error [ppm]")))
-        )
-
-        # RT (minutes → seconds)
-        rt = safe_float(row.get(r.get("rt", "Retention time")))
-        if rt is not None:
-            rt *= 60.0
-        rt_aligned = safe_float(row.get(r.get("rt_aligned", "Calibrated retention time")))
-        if rt_aligned is not None:
-            rt_aligned *= 60.0
-        rt_start = safe_float(row.get(r.get("rt_start", "Calibrated retention time start")))
-        if rt_start is not None:
-            rt_start *= 60.0
-        rt_stop = safe_float(row.get(r.get("rt_stop", "Calibrated retention time finish")))
-        if rt_stop is not None:
-            rt_stop *= 60.0
-
-        # PEP
-        pep = safe_float(row.get(r.get("posterior_error_probability", "PEP")))
-
-        # Ion mobility
-        ion_mobility = safe_float(row.get(r.get("ion_mobility", "1/K0")))
-        return {
-            "scan": scan,
-            "calculated_mz": calculated_mz,
-            "observed_mz": observed_mz,
-            "mass_error_ppm": mass_error_ppm(calculated_mz, observed_mz),
-            "rt": rt,
-            "rt_aligned": rt_aligned,
-            "rt_start": rt_start,
-            "rt_stop": rt_stop,
-            "posterior_error_probability": pep,
-            "ion_mobility": ion_mobility,
-            "ccs": safe_float(row.get("CCS")),
-        }
+            quantities = reporter_quantities(batch, channels, ri_offset, runs)
+        elif self._multiplet:
+            quantities = label_quantities(batch, self._multiplet, runs)
+        else:
+            quantities = lfq_quantities(batch, _FEATURE_MAP["intensity"][0])
+        return intensity_columns(quantities, types)
 
     def _evidence_protein_fields(self, row: dict, pg_maps: dict | None) -> tuple:
         """Resolve protein membership, group confidence, and genes."""
@@ -627,44 +668,3 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         if not gg_names:
             gg_names = group["genes"]
         return pg_accessions, group["anchor"], unique, group["qvalue"], gg_names
-
-    def _evidence_scores(self, row: dict) -> list[dict]:
-        """Collect Andromeda score fields from an evidence row."""
-        r = self._resolved
-        # Additional scores
-        additional_scores = []
-        andromeda = safe_float(row.get(r.get("andromeda_score", "Score")))
-        if andromeda is not None:
-            additional_scores.append(
-                {
-                    "score_name": "andromeda_score",
-                    "score_value": andromeda,
-                    "higher_better": True,
-                }
-            )
-        delta = safe_float(row.get(r.get("andromeda_delta_score", "Delta score")))
-        if delta is not None:
-            additional_scores.append(
-                {
-                    "score_name": "andromeda_delta_score",
-                    "score_value": delta,
-                    "higher_better": True,
-                }
-            )
-        return additional_scores
-
-    def _evidence_match_fields(self, row: dict, run_file_name: str) -> dict:
-        """Extract cleavage count and identification source."""
-        r = self._resolved
-        # Missed cleavages (dedicated field from evidence.txt)
-        mc_raw = row.get(r.get("missed_cleavages", "Missed cleavages"))
-        missed_cleavages = int(mc_raw) if pd.notna(mc_raw) else None
-
-        # MBR detection: Type == "MULTI-MATCH" means transferred (MBR) feature
-        evidence_type = str(row.get("Type", "")).strip().upper()
-        id_run_file_name = None if evidence_type == "MULTI-MATCH" else run_file_name
-        return {
-            "missed_cleavages": missed_cleavages,
-            "id_run_file_name": id_run_file_name,
-            **identification_fields(row, evidence_type),
-        }

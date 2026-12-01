@@ -27,7 +27,11 @@ from qpx.converters.openms_consensus.conversion import (
 from qpx.converters.openms_consensus.provenance import _build_provenance
 from qpx.converters.orchestrator import BaseOrchestrator
 from qpx.core.constants import DATASET, FEATURE, ONTOLOGY, PG, PROVENANCE, PSM, RUN, SAMPLE
+from qpx.core.engine import set_command_resources
+from qpx.core.files import decompressed_sizes
+from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
 from qpx.core.scores import score_ontology_entries
+from qpx.core.threads import command_cpus
 
 _log = logging.getLogger(__name__)
 _STRUCTURE_ALL = ("feature", "psm", "pg", "run", "sample")
@@ -56,6 +60,57 @@ def _should_stream(path: str) -> bool:
         return exceeds_xml_size(path, _STREAM_THRESHOLD_BYTES)
     except OSError:
         return False
+
+
+# Memory a consensusXML conversion holds beside DuckDB, per decompressed byte of the files, from runs with
+# 256MiB for DuckDB on two threads and 167MB held at the start. The whole-file reader on PXD003472 (two
+# groups), PXD002099, PXD001385, PXD002370, PXD001819, PXD028735, PXD007683, PXD022169 and PXD003881, of 89
+# to 976MB, peaked at 0.76, 0.76, 1.40, 1.88, 1.92, 3.12, 3.62, 5.17, 4.99 and 6.42GB, 1 to 37% below these.
+# The streaming reader on PXD003472, PXD002370, PXD007683, PXD009815, PXD021425, PXD014777 and PXD019777, of
+# 89MB to 3.4GB, peaked at 0.53, 0.92, 1.93, 2.66, 3.15, 3.50 and 6.54GB, 2 to 33% below these. Building the
+# MuData view peaked lower than either on all of them.
+_IN_MEMORY_BYTES_PER_BYTE = 6.2
+_STREAMING_BYTES_PER_BYTE = 2.0
+
+
+def _fit_to_limit(size: int, use_stream: bool, limit: MemoryLimit) -> None:
+    """Give DuckDB the memory that an estimate of the command's peak leaves under *limit*, for consensusXML files of *size* decompressed bytes.
+
+    Raises MemoryLimitExceeded, with the limit the input needs, when the estimate with DuckDB at its
+    floor passes the limit less its reserve; the connections the command opens after this get the same.
+    """
+    conversion = int((_STREAMING_BYTES_PER_BYTE if use_stream else _IN_MEMORY_BYTES_PER_BYTE) * size)
+
+    def peak(share: int) -> int:
+        return share + conversion
+
+    limit.require(peak(DUCKDB_FLOOR))
+    share = limit.share(peak)
+    threads = limit.duckdb_threads(share, command_cpus())
+    set_command_resources(f"{share}B", threads)
+    _log.info("Under --max-memory %s, DuckDB gets %s on %d threads for the consensusXML", limit.text, megabytes(share), threads)
+
+
+def _choose_reader(paths: list[str], streaming: Optional[bool]) -> bool:
+    """Whether to read the consensusXML files with the streaming reader: *streaming* if given, else when one is above
+    :data:`_STREAM_THRESHOLD_BYTES` or a --max-memory is too low for the in-memory reader.
+
+    Under a --max-memory, the files are first checked to fit it for the reader chosen, which stops a
+    command whose limit is too low for them.
+    """
+    use_stream = streaming if streaming is not None else any(_should_stream(p) for p in paths)
+    limit = active_limit()
+    if limit is not None:
+        with limit.deferred():
+            size = sum(decompressed_sizes(p)[1] for p in paths)
+            if streaming is None and not use_stream:
+                use_stream = DUCKDB_FLOOR + _IN_MEMORY_BYTES_PER_BYTE * size > limit.held()
+                if use_stream:
+                    _log.info(
+                        "Reading with the streaming reader, as --max-memory %s is too low for the in-memory one", limit.text
+                    )
+            _fit_to_limit(size, use_stream, limit)
+    return use_stream
 
 
 def _validate_structures(structures: tuple[str, ...], sdrf_path: Optional[str]) -> None:
@@ -177,7 +232,8 @@ class OpenMSConsensusConverter(BaseOrchestrator):  # pylint: disable=too-few-pub
 
         ``streaming`` picks the consensusXML reader: ``None`` (default) auto-selects
         — the low-memory streaming reader when any input is above ``_STREAM_THRESHOLD_BYTES``
-        (an in-memory conversion peaks at ~7x the file in RAM, streaming at ~2.3x), else
+        or a --max-memory is too low for the in-memory reader (an in-memory conversion
+        peaks at ~7x the file in RAM, streaming at ~2.3x), else
         the faster in-memory pyopenms load. ``True``/``False`` forces the choice.
 
         ``project_accession`` (e.g. ``PXD001819``) is stamped into dataset.parquet.
@@ -195,7 +251,7 @@ class OpenMSConsensusConverter(BaseOrchestrator):  # pylint: disable=too-few-pub
         config = _ConversionConfig(_OutputConfig(out, output_prefix, creator), structures, sdrf_path, include_unassigned_psms)
 
         if {"feature", "psm", "pg"}.intersection(structures):
-            use_stream = streaming if streaming is not None else any(_should_stream(p) for p in consensusxml_paths)
+            use_stream = _choose_reader(consensusxml_paths, streaming)
             if use_stream:
                 # A shared identification pre-pass precedes batched output of all
                 # views; the complete XML map is never retained in memory.

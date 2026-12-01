@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import datetime
 import logging
-import os
 import uuid
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -16,13 +15,15 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from qpx._version import __version__
-from qpx.core.data.identity import IDENTITY_HASH_VERSION, derive_composite_id
 from qpx.core.data.schema import _scan_format_issues, _scan_format_violations, pg_referential_issues_from_parquet
-from qpx.core.engine import create_connection
+from qpx.core.engine import scratch_connection
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.core.struct_tables import FIXED_STRUCT_TABLES
 from qpx.version import QPX_SPEC_VERSION
-from qpx.writers.encoding import RowGroupQueue, parquet_write_options, row_group_rows
+from qpx.writers.encoding import ROW_GROUP_BYTES, ROW_GROUP_ROWS, RowGroupQueue, row_group_rows
+from qpx.writers.identity import IdentityMixin
+from qpx.writers.parallel_parquet import ParallelParquetWriter
+from qpx.writers.staging import StagedParquet
 from qpx.writers.struct_lists import pack_struct_lists, struct_schema
 
 if TYPE_CHECKING:
@@ -41,9 +42,13 @@ def _cast_column(column: pa.ChunkedArray, target: pa.DataType) -> pa.ChunkedArra
 
 @dataclass
 class _IdentityState:
-    """A writer's identity composite override and where the ids written so far came from."""
+    """A writer's identity composite override, whether it re-derives provided ids, and where the ids written so far came from."""
 
     composite_override: tuple[str, ...] | None
+    # Override mode (e.g. consensusXML): re-derive the id even when the
+    # producer supplied one, stashing the original as a cv_param so it is
+    # preserved/traceable.
+    override_provided_ids: bool = False
     sources: set[str] = dataclass_field(default_factory=set)
 
 
@@ -55,7 +60,74 @@ class _WriterColumns:
     struct_layouts: dict[str, list[dict]]
 
 
-class BaseWriter:
+@dataclass
+class _BufferedRows:
+    """Rows written but not yet handed to the file: records and table rows short of a batch, and batches short of a row group."""
+
+    batch_size: int
+    # Tables and flushed batches that do not fill a row group yet: the next one
+    # or close() completes the group, so consecutive writes share row groups.
+    pending: RowGroupQueue
+    # Records short of a batch; PgWriter keeps its exploded tables here.
+    records: list = dataclass_field(default_factory=list)
+    # Rows of record tables not yet written: write_record_table writes whole batch_size slices.
+    table: Optional[pa.Table] = None
+
+    def clear(self) -> None:
+        """Drop the buffered rows without writing them."""
+        self.records = []
+        self.table = None
+        self.pending.clear()
+
+
+class _BareAccessions:
+    """Whether a file stores bare accessions (accession_normalizer.written_bare), and how many it changed.
+
+    ``stored`` is None until the first row groups show whether the file has an accession to
+    change, as the normalization post-pass sees it.
+    """
+
+    def __init__(self, path: Path):
+        from qpx.transforms.accession_normalizer import writes_bare
+
+        self.stored: bool | None = None if writes_bare(path) else False
+        self.changed = 0
+
+    def rewrite(self, table: pa.Table) -> pa.Table:
+        """*table* as the normalization post-pass rewrites it, once the first row groups have an accession to change.
+
+        The post-pass reads each row group back as one batch, fills the null pg_names of
+        every batch and writes each group as one chunk, encoded as its first group measures
+        smallest. A file whose first groups have nothing to change, or whose rows are so large
+        that the post-pass might cut its groups otherwise, is left to the post-pass.
+        """
+        from qpx.transforms.accession_normalizer import _normalize_table, table_changes
+        from qpx.transforms.protein_properties import _REWRITE_PROBE_ROWS
+
+        changes, changed = table_changes(table)
+        if self.stored is None:
+            row_bytes = ROW_GROUP_BYTES // ROW_GROUP_ROWS // 2
+            probe = table.slice(0, _REWRITE_PROBE_ROWS)
+            self.stored = (
+                bool(changes) and table.nbytes <= row_bytes * table.num_rows and probe.nbytes <= row_bytes * probe.num_rows
+            )
+            if not self.stored:
+                return table
+        self.changed += changed
+        return _normalize_table(table.combine_chunks(), changes)
+
+    def stamp(self, writer: ParallelParquetWriter, path: Path) -> None:
+        """Give the file *writer* wrote to *path* with bare accessions the footer the normalization post-pass gives its rewrite."""
+        from qpx.transforms.accession_normalizer import _normalization_footer, wrote_bare
+        from qpx.transforms.protein_properties import rewritten_schema
+
+        written = pq.ParquetFile(pa.BufferReader(writer.footer_file()))
+        writer.replace_footer(rewritten_schema(written, _normalization_footer(written))[0])
+        wrote_bare(path)
+        logger.info("Stored bare accessions in %s as written (%d accession changes)", path.name, self.changed)
+
+
+class BaseWriter(IdentityMixin):
     """
     Batched Parquet writer with schema validation.
 
@@ -85,43 +157,21 @@ class BaseWriter:
         struct_tables: str | None = None,
         struct_layouts: dict[str, list[dict]] | None = None,
     ):
-        self._path = Path(path)
-        # A per-instance nonce, not just the pid: two writers in the SAME process
-        # targeting one destination would otherwise share a staging file and
-        # corrupt each other.
-        # Bytes go to a sibling temp file and are moved onto _path only after a
-        # clean close. Opening the destination directly meant a converter that
-        # failed mid-run replaced an existing valid file with a truncated one and
-        # there was no way back (bigbio/qpx#288). A sibling keeps the rename on
-        # the same filesystem, so os.replace is atomic.
-        self._staging_path = self._path.with_name(f".{self._path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-        self._compression = compression
-        self._batch_size = batch_size
-        self._buffer: list[dict] = []
-        self._writer: pq.ParquetWriter | None = None
-        # Set when a write raises. __exit__ sees the exception and discards, but a
-        # converter that catches its own write error and then calls close()
-        # normally would otherwise promote the partial file — publishing exactly
-        # the truncated output the staging was added to prevent (bigbio/qpx#288).
-        self._write_failed = False
+        path = Path(path)
+        self._staged = StagedParquet(path, compression)
+        self._buffered = _BufferedRows(batch_size, RowGroupQueue(self._write_groups))
         self._warned_checks: set[str] = set()
         if struct_layouts is None:
             struct_layouts = FIXED_STRUCT_TABLES[struct_tables][self._schema_class.view_name] if struct_tables else {}
         self._columns = _WriterColumns(extra_columns or [], struct_layouts)
-        # Tables and flushed batches that do not fill a row group yet: the next one
-        # or close() completes the group, so consecutive writes share row groups.
-        self._pending = RowGroupQueue(self._write_groups)
-        # Override mode (e.g. consensusXML): re-derive the id even when the
-        # producer supplied one, stashing the original as a cv_param so it is
-        # preserved/traceable.
-        self._override_provided_ids = override_provided_ids
+        self._bare = _BareAccessions(path)
         # Producer-specific identity composite override. When set, the writer
         # hashes THIS composite into the derived id (feature_id / psm_id / pg_id)
         # instead of the schema default, letting each converter declare the
         # measured keys its producer emits (bigbio/qpx#229). Stored as a tuple so
         # the footer stamps the effective composite via the ``_identity_composite``
         # property below.
-        self._identity = _IdentityState(tuple(identity_composite) if identity_composite else None)
+        self._identity = _IdentityState(tuple(identity_composite) if identity_composite else None, override_provided_ids)
         self._validate_identity_composite()
 
         # Build Parquet footer metadata. Two distinct versions are stamped:
@@ -142,176 +192,8 @@ class BaseWriter:
         if scan_format:
             self._file_metadata[b"scan_format"] = scan_format.encode()
 
-        # Stamp the effective composite in the footer. A single-column derived
-        # identity also records its id field as the primary key.
-        identity_composite = self._identity_composite
-        if identity_composite:
-            id_field = self._id_field
-            if id_field is not None:
-                self._file_metadata[b"primary_key"] = id_field.encode()
-            self._file_metadata[b"identity_composite"] = ",".join(identity_composite).encode()
-            self._file_metadata[b"identity_hash_version"] = IDENTITY_HASH_VERSION.encode()
-
-    def _validate_identity_composite(self) -> None:
-        """Reject composite fields absent from the effective writer schema."""
-        effective_composite = self._identity_composite
-        if effective_composite:
-            identity_schema = (
-                self._schema_class.get_extended_arrow_schema(self._columns.extensions)
-                if self._columns.extensions
-                else self._schema_class.get_arrow_schema()
-            )
-            available_fields = set(identity_schema.names)
-            unknown_fields = [field for field in effective_composite if field not in available_fields]
-            if unknown_fields:
-                raise ValueError(
-                    f"identity_composite contains fields outside the {self._schema_class.view_name} schema: {unknown_fields}"
-                )
-
-    # --- Derived identity --------------------------------------------------
-
-    @property
-    def _identity_composite(self) -> tuple[str, ...] | None:
-        """The effective identity_composite the id is derived from.
-
-        A converter-supplied override (producer-specific composite) wins over the
-        schema class attribute; ``None`` for views without any derived identity.
-        """
-        if self._identity.composite_override is not None:
-            return self._identity.composite_override
-        return getattr(self._schema_class, "identity_composite", None)
-
-    @property
-    def _id_field(self) -> str | None:
-        """The single-column identity primary key (the id field), else None."""
-        if not self._identity_composite:
-            return None
-        pk = self._schema_class.primary_key
-        return pk[0] if len(pk) == 1 else None
-
-    def _relaxed_id_schema(self) -> pa.Schema:
-        """``arrow_schema`` with the derived-id field made nullable, so a batch or
-        table can be materialized before :meth:`_fill_identity_table` fills the id
-        (casting a null id to the required non-nullable field would otherwise fail).
-        """
-        id_field = self._id_field
-        if id_field is None:
-            return self.arrow_schema
-        return pa.schema([f.with_nullable(True) if f.name == id_field else f for f in self.arrow_schema])
-
-    def _check_required_non_null(self, obj) -> None:
-        """Raise if any non-nullable schema column has nulls (Table or RecordBatch)."""
-        for i, field in enumerate(self.arrow_schema):
-            if not field.nullable and obj.column(i).null_count > 0:
-                raise ValueError(
-                    f"Column '{field.name}' has {obj.column(i).null_count} null(s) but is marked as required in the schema"
-                )
-
-    def _persisted_composite_values(self, table: pa.Table, composite: Sequence[str]) -> dict[str, list]:
-        """Return composite columns cast to their persisted schema types."""
-        names = set(table.schema.names)
-        schema = self.arrow_schema
-        values: dict[str, list] = {}
-        for field_name in composite:
-            if field_name not in names:
-                values[field_name] = [None] * table.num_rows
-                continue
-            column = table.column(field_name)
-            field_type = schema.field(field_name).type
-            if column.type != field_type:
-                try:
-                    column = column.cast(field_type)
-                except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError):
-                    # Schema validation below reports incompatible source types.
-                    pass
-            values[field_name] = column.to_pylist()
-        return values
-
-    def _identity_values(
-        self,
-        existing: list,
-        composite_values: dict[str, list],
-        composite: Sequence[str],
-        cv_lists: list | None,
-        id_field: str,
-    ) -> list[int]:
-        """Preserve or derive row IDs, recording overridden producer IDs."""
-        ids: list[int] = []
-        for index, provided in enumerate(existing):
-            if provided is not None and not self._should_override_provided_id(index, composite_values):
-                self._identity.sources.add("provided")
-                ids.append(provided)
-                continue
-            self._identity.sources.add("derived")
-            if provided is not None:
-                if cv_lists is not None:
-                    params = list(cv_lists[index] or [])
-                    provided_param = {"cv_name": f"provided_{id_field}", "cv_value": str(provided)}
-                    if provided_param not in params:
-                        params.append(provided_param)
-                    cv_lists[index] = params
-            ids.append(derive_composite_id({field: composite_values[field][index] for field in composite}, composite))
-        return ids
-
-    def _should_override_provided_id(self, _index: int, _composite_values: dict[str, list]) -> bool:
-        """Return whether a producer id should be replaced for one row."""
-        return self._override_provided_ids
-
-    def _keeps_every_id(self, table: pa.Table, id_field: str) -> bool:
-        """Whether every row keeps its provided id, so the composite need not be read."""
-        return not self._override_provided_ids and id_field in table.column_names and table.column(id_field).null_count == 0
-
-    def _derive_columns(self, table: pa.Table) -> pa.Table:
-        """Fill the columns this view derives from the others; none by default."""
-        return table
-
-    def _fill_identity_table(self, table: pa.Table) -> pa.Table:
-        """Return *table* with its derived-id column present and non-null.
-
-        The table is assumed to already match ``arrow_schema`` in every other
-        column (callers build via ``arrow_schema`` or align first). Rows with a
-        non-null id keep it; the rest are derived from the composite columns.
-        In ``override_provided_ids`` mode the id is re-derived even when present,
-        stashing the original as a ``provided_<id>`` cv_param. This is the single
-        derivation point for every write path (record, table, DataFrame).
-        """
-        table = self._derive_columns(table)
-        composite = self._identity_composite
-        id_field = self._id_field
-        if not composite or id_field is None:
-            return table
-        names = set(table.schema.names)
-        id_arrow_field = pa.field(id_field, pa.int64(), nullable=False)
-        if self._keeps_every_id(table, id_field):
-            self._identity.sources.add("provided")
-            return table.set_column(
-                table.schema.get_field_index(id_field), id_arrow_field, table.column(id_field).cast(pa.int64())
-            )
-        n = table.num_rows
-        # Hash the PERSISTED (schema-cast) value of each composite field so the id
-        # is identical regardless of which write path built the table — e.g. a
-        # float32 ``rt`` hashes to the same value whether it arrived as a raw
-        # Python float (record path) or an already-cast float32 column (table path).
-        composite_values = self._persisted_composite_values(table, composite)
-        existing = table.column(id_field).to_pylist() if id_field in names else [None] * n
-        override = self._override_provided_ids
-        any_provided = any(provided is not None for provided in existing)
-        if override and "cv_params" not in names and any_provided:
-            raise ValueError(f"override_provided_ids requires a 'cv_params' column to preserve provided {id_field} values")
-        # Only round-trip cv_params when there is a provided id to stash.
-        cv_lists = table.column("cv_params").to_pylist() if (override and any_provided and "cv_params" in names) else None
-        ids = self._identity_values(existing, composite_values, composite, cv_lists, id_field)
-        if cv_lists is not None:
-            cv_type = table.schema.field("cv_params").type
-            table = table.set_column(
-                table.schema.get_field_index("cv_params"),
-                table.schema.field("cv_params"),
-                pa.array(cv_lists, type=cv_type),
-            )
-        id_array = pa.array(ids, type=pa.int64())
-        if id_field in names:
-            return table.set_column(table.schema.get_field_index(id_field), id_arrow_field, id_array)
-        return table.add_column(0, id_arrow_field, id_array)
+        # Stamp the effective composite in the footer.
+        self._file_metadata.update(self._identity_footer())
 
     def _warn_about_dropped_columns(self, names) -> None:
         """A column projected away is data lost, so say which; ``_`` marks a converter's transient hint."""
@@ -354,7 +236,7 @@ class BaseWriter:
         try:
             return fn(*args, **kwargs)
         except BaseException:
-            self._write_failed = True
+            self._staged.failed = True
             raise
 
     def write_batch(self, records: list[dict]):
@@ -362,42 +244,45 @@ class BaseWriter:
         self._guard(self._check_record_keys, records)
         return self._guard(self._write_batch, records)
 
+    def flush(self) -> None:
+        """Hand every row written so far to the write thread, which encodes them while the caller goes on.
+
+        For a caller with other work before :meth:`close`, which waits for them. Rows
+        written after a flush start a new row group.
+        """
+        self._guard(self._flush)
+
+    def _flush(self) -> None:
+        if self._buffered.records:
+            self._write_arrow_batch(self._buffered.records)
+            self._buffered.records = []
+        if self._buffered.table is not None:
+            self._write_filled_table(self._buffered.table.combine_chunks())
+            self._buffered.table = None
+        self._buffered.pending.flush()
+
     def set_scan_format(self, scan_format: str) -> None:
         """Declare a confirmed format before close, including after streamed batches."""
         self._guard(self._set_scan_format, scan_format)
-
-    def identity_source_metadata(self) -> dict[bytes, bytes]:
-        """The ``identity_source`` footer key for the ids written so far; empty before any."""
-        sources = self._identity.sources
-        if not sources:
-            return {}
-        source = next(iter(sources)) if len(sources) == 1 else "mixed"
-        return {b"identity_source": source.encode()}
 
     def add_footer_metadata(self, entries: dict[bytes, bytes]) -> None:
         """Add footer keys before close, including after streamed batches."""
         self._guard(self._add_footer_metadata, entries)
 
     def _add_footer_metadata(self, entries: dict[bytes, bytes]) -> None:
-        if self._writer is not None and not hasattr(self._writer, "add_key_value_metadata"):
-            logger.warning("Cannot add %s after batches were written: PyArrow 17 or newer is required", sorted(entries))
-            return
+        self._staged.wait()
+        writer = self._staged.writer
         self._file_metadata.update(entries)
-        if self._writer is not None:
-            self._writer.add_key_value_metadata(entries)
+        if writer is not None:
+            writer.add_key_value_metadata(entries)
 
     def _set_scan_format(self, scan_format: str) -> None:
         """Keep footer keys and the serialized Arrow schema in sync atomically."""
-        if self._writer is not None and not hasattr(self._writer, "add_key_value_metadata"):
-            logger.warning(
-                "Cannot add scan_format after batches were written: PyArrow 17 or newer is required; "
-                "keeping the existing footer declaration for %s",
-                self._path,
-            )
-            return
+        self._staged.wait()
+        writer = self._staged.writer
         self._file_metadata[b"scan_format"] = scan_format.encode()
-        if self._writer is not None:
-            self._writer.add_key_value_metadata(
+        if writer is not None:
+            writer.add_key_value_metadata(
                 {
                     b"scan_format": self._file_metadata[b"scan_format"],
                     b"ARROW:schema": base64.b64encode(self._parquet_schema.serialize().to_pybytes()),
@@ -418,11 +303,36 @@ class BaseWriter:
             )
 
     def _write_batch(self, records: list[dict]):
-        self._buffer.extend(records)
-        while len(self._buffer) >= self._batch_size:
-            batch = self._buffer[: self._batch_size]
-            self._buffer = self._buffer[self._batch_size :]
+        buffered = self._buffered
+        buffered.records.extend(records)
+        while len(buffered.records) >= buffered.batch_size:
+            batch = buffered.records[: buffered.batch_size]
+            buffered.records = buffered.records[buffered.batch_size :]
             self._write_arrow_batch(batch)
+
+    @property
+    def record_schema(self) -> pa.Schema:
+        """The schema :meth:`write_batch` builds each batch of records on: ``arrow_schema`` with a nullable derived id."""
+        return self._relaxed_id_schema()
+
+    def write_record_table(self, table: pa.Table) -> pa.ChunkedArray:
+        """Write *table*, built on :attr:`record_schema`, as :meth:`write_batch` writes its records; return its ids, if any.
+
+        A converter that builds its batches
+        column by column writes them through this: the rows go out in the same
+        ``batch_size`` slices, so the file is the one its records would give.
+        """
+        return self._guard(self._write_record_table, table)
+
+    def _write_record_table(self, table: pa.Table) -> pa.ChunkedArray:
+        table = self._fill_identity_table(table)
+        buffered = self._buffered
+        rows = table if buffered.table is None else pa.concat_tables([buffered.table, table])
+        while rows.num_rows >= buffered.batch_size:
+            self._write_filled_table(rows.slice(0, buffered.batch_size).combine_chunks())
+            rows = rows.slice(buffered.batch_size)
+        buffered.table = rows if rows.num_rows else None
+        return table.column(self._id_field) if self._id_field else None
 
     def write_table(self, table: pa.Table):
         """Write a complete Arrow table. Validates schema.
@@ -434,12 +344,28 @@ class BaseWriter:
         return self._guard(self._write_table, table)
 
     def _write_table(self, table: pa.Table):
+        packed = self._prepacked(table)
+        for name in packed:
+            # Written as given: derivation and validation see a null list, so it feeds no typed column.
+            field = self.arrow_schema.field(name)
+            table = table.set_column(table.schema.get_field_index(name), field, pa.nulls(table.num_rows, field.type))
         table = self._fill_identity_table(table)
         result = self._schema_class.validate_full(table, strict=False)
         if result.errors:
             raise ValueError("Schema validation failed:\n" + "\n".join(issue.message for issue in result.errors))
         self._log_validation_warnings(result.warnings)
+        for name, column in packed.items():
+            table = table.set_column(table.schema.get_field_index(name), self._parquet_schema.field(name), column)
         self._write_parquet(table)
+
+    def _prepacked(self, table: pa.Table) -> dict[str, pa.ChunkedArray]:
+        """The struct-list columns *table* already holds in their fixed structs, which are written as given."""
+        schema = self._parquet_schema
+        return {
+            name: table.column(name)
+            for name, layout in self._columns.struct_layouts.items()
+            if layout and name in table.schema.names and table.schema.field(name).type == schema.field(name).type
+        }
 
     def write_dataframe(self, df: "pd.DataFrame"):
         """Write a pandas DataFrame. Converts to Arrow and validates.
@@ -470,64 +396,44 @@ class BaseWriter:
 
         A write that already failed is never promoted, however close() is reached.
         """
-        self._close(validate=not self._write_failed)
+        self._close(validate=not self._staged.failed)
 
     def _close(self, *, validate: bool) -> None:
         """Close the writer, discarding buffered rows after a body error."""
+        staged = self._staged
         completed = False
-        writer = None
         try:
             if validate:
-                if self._buffer:
-                    self._write_arrow_batch(self._buffer)
-                self._pending.flush()
-            self._buffer = []
-            self._pending.clear()
+                self._flush()
+                staged.wait()
+            else:
+                staged.settle()
+            self._buffered.clear()
             if validate and self._identity.sources:
                 self._add_footer_metadata(self.identity_source_metadata())
-            wrote_file = self._writer is not None
-            writer = self._writer
-            self._writer = None
-            if writer:
+            writer, staged.writer = staged.writer, None
+            if writer is not None:
+                if validate and self._bare.stored:
+                    self._bare.stamp(writer, staged.path)
                 writer.close()
-                writer = None
-            if not wrote_file or not validate:
+            if writer is None or not validate:
                 # The body raised: leave the destination untouched and discard
                 # any partial staging file.
-                self._discard_staged()
+                staged.discard()
             else:
                 # Validate before the atomic publish so invalid output never
                 # reaches the destination.
                 self._validate_identity_uniqueness()
                 self._validate_referential()
                 self._validate_scan_format()
-                self._promote_staged()
+                staged.promote()
             completed = True
         finally:
             if not completed:
-                self._buffer = []
-                self._pending.clear()
-                self._writer = None
-                writer = None
-                self._discard_staged()
-
-    @property
-    def _validation_path(self) -> Path:
-        """Where the bytes currently live: the staging file until it is promoted."""
-        return self._staging_path if self._staging_path.exists() else self._path
-
-    def _promote_staged(self) -> None:
-        """Atomically move the staged file onto the destination."""
-        if not self._staging_path.exists():
-            return
-        os.replace(self._staging_path, self._path)
-
-    def _discard_staged(self) -> None:
-        """Remove the staged file, leaving any existing destination intact."""
-        try:
-            self._staging_path.unlink(missing_ok=True)
-        except OSError as exc:  # pragma: no cover - best effort cleanup
-            logger.warning("Could not remove staging file %s: %s", self._staging_path, exc)
+                staged.settle()
+                self._buffered.clear()
+                staged.discard()
+            staged.shutdown()
 
     def _validate_referential(self) -> None:
         """Warn on pg referential / run-disjointness problems over the full file.
@@ -543,7 +449,7 @@ class BaseWriter:
         """
         if getattr(self._schema_class, "view_name", None) != "pg":
             return
-        issues = pg_referential_issues_from_parquet(str(self._validation_path), self._schema_class.view_name, "warning")
+        issues = pg_referential_issues_from_parquet(str(self._staged.validation_path), self._schema_class.view_name, "warning")
         for issue in issues:
             logger.warning("pg referential check '%s': %s", issue.check, issue.message)
 
@@ -553,14 +459,18 @@ class BaseWriter:
         if self._schema_class.view_name != "psm" or not declared:
             return
         declared = declared.decode()
-        with pq.ParquetFile(self._validation_path) as file:
+        with pq.ParquetFile(self._staged.validation_path) as file:
             count = sum(_scan_format_violations(batch.column(0), declared) for batch in file.iter_batches(columns=["scan"]))
         self._log_validation_warnings(_scan_format_issues(declared, count, "psm", "warning"))
 
     def _validate_identity_uniqueness(self) -> None:
-        """Warn on duplicate primary keys and reject null keys across the complete output file."""
+        """Warn on duplicate primary keys and reject nulls in their required columns across the complete output file.
+
+        A key column the schema leaves nullable, such as the fragment ``ion_type``, is part of the key when null.
+        """
         primary_key = self._schema_class.primary_key
         quoted_keys = [validate_identifier(field) for field in primary_key]
+        required_keys = [quoted for field, quoted in zip(primary_key, quoted_keys) if not self.arrow_schema.field(field).nullable]
         id_field = ", ".join(primary_key)
         query = sql_build(
             """
@@ -571,11 +481,11 @@ class BaseWriter:
             FROM read_parquet(?)
             """,
             primary_key=", ".join(quoted_keys),
-            null_key=" OR ".join(f"{field} IS NULL" for field in quoted_keys),
+            null_key=" OR ".join(f"{field} IS NULL" for field in required_keys),
         )
-        connection = create_connection()
+        connection = scratch_connection()
         try:
-            total_count, unique_count, null_count = connection.execute(query, [str(self._validation_path)]).fetchall()[0]
+            total_count, unique_count, null_count = connection.execute(query, [str(self._staged.validation_path)]).fetchall()[0]
         finally:
             connection.close()
 
@@ -598,7 +508,9 @@ class BaseWriter:
         for issue in issues:
             if issue.check not in self._warned_checks:
                 self._warned_checks.add(issue.check)
-                logger.warning("%s: %s check '%s': %s", self._path.name, self._schema_class.view_name, issue.check, issue.message)
+                logger.warning(
+                    "%s: %s check '%s': %s", self._staged.path.name, self._schema_class.view_name, issue.check, issue.message
+                )
 
     def _records_problem(self, records: list[dict], schema: pa.Schema) -> str | None:
         """Name the first column and row of *records* that the schema cannot hold."""
@@ -634,13 +546,16 @@ class BaseWriter:
 
     def _write_identity_table(self, table: pa.Table) -> None:
         """Derive the ids of a table built on the nullable-id schema, check it and write it."""
-        table = self._fill_identity_table(table)
+        self._write_filled_table(self._fill_identity_table(table))
+
+    def _write_filled_table(self, table: pa.Table) -> None:
+        """Check a table whose ids are filled and write it."""
         self._check_required_non_null(table)
         self._write_parquet(table)
 
     def _write_parquet(self, table: pa.Table) -> None:
         """Queue *table* behind the earlier tables and batches; full row groups reach the file."""
-        self._pending.add(self._packed(table))
+        self._buffered.pending.add(self._packed(table))
 
     def _packed(self, table: pa.Table) -> pa.Table:
         if self._columns.struct_layouts:
@@ -649,30 +564,20 @@ class BaseWriter:
         return table
 
     def _write_groups(self, table: pa.Table, group: int | None = None) -> None:
-        self._ensure_writer(table)
-        self._writer.write_table(table, row_group_size=group or row_group_rows(table))
+        """Write *table* as row groups on the write thread, once the write before it is done.
 
-    def _ensure_writer(self, sample: pa.Table):
-        """Open the staging file at the first write, encoded as *sample*, the first rows, measures smallest."""
-        if self._writer is None:
-            self._staging_path.parent.mkdir(parents=True, exist_ok=True)
-            self._writer = pq.ParquetWriter(
-                str(self._staging_path),
-                schema=self._parquet_schema,
-                **self._parquet_write_options(sample),
-            )
-
-    def _parquet_write_options(self, sample: pa.Table) -> dict:
-        """Build ParquetWriter kwargs: codec level and, per leaf, the encoding smallest on *sample*.
-
-        Encoding-only and lossless: the schema and values are untouched, so
-        readers read the output unchanged.
+        The first write also opens the file there, as measuring its encodings takes a while.
         """
-        return parquet_write_options(self._parquet_schema, self._compression, sample=sample)
+        self._staged.wait()
+        if self._bare.stored is not False:
+            table = self._bare.rewrite(table)
+        self._staged.submit(self._write_rows, table, group or row_group_rows(table))
 
-    def identified_table(self, table: pa.Table) -> pa.Table:
-        """*table* with its id column filled as this writer would write it."""
-        return self._fill_identity_table(table)
+    def _write_rows(self, table: pa.Table, row_group_size: int) -> None:
+        """Write *table* in groups of *row_group_size* rows, opening the file encoded as it measures smallest."""
+        if self._staged.writer is None:
+            self._staged.open(self._parquet_schema, table)
+        self._staged.writer.write_table(table, row_group_size=row_group_size)
 
     @property
     def footer_metadata(self) -> dict[bytes, bytes]:
@@ -767,4 +672,4 @@ class BaseWriter:
     def __exit__(self, exc_type, _exc_value, _traceback):
         # Preserve an exception raised inside the context instead of masking it
         # with validation of a partial output file.
-        self._close(validate=exc_type is None and not self._write_failed)
+        self._close(validate=exc_type is None and not self._staged.failed)

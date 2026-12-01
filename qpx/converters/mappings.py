@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
+from qpx.core.files import load_yaml
 
 _YAML_PATH = Path(__file__).parent / "column_mappings.yaml"
 _REGISTRY: dict | None = None
@@ -14,7 +14,7 @@ def _load() -> dict:
     global _REGISTRY
     if _REGISTRY is None:
         with open(_YAML_PATH, encoding="utf-8") as f:
-            _REGISTRY = yaml.safe_load(f)
+            _REGISTRY = load_yaml(f)
     return _REGISTRY
 
 

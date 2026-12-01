@@ -107,6 +107,8 @@ diann:
       mp_accessions: ["Protein.Ids"]
       normalize_intensity: ["Precursor.Normalised"]
       ms1_area: ["Ms1.Area"]
+      precursor_translated: ["Precursor.Translated"]
+      ms1_translated: ["Ms1.Translated"]
       lfq_maxlfq: ["PG.MaxLFQ"]
       ms2_scan: ["MS2.Scan", "Ms2.Scan"]
       ion_mobility: ["IM"]

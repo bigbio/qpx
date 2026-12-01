@@ -184,6 +184,8 @@ Each `intensity_name` has one meaning, including its level: a name on a feature 
 |---|---|---|
 | `normalize_intensity` | DIA-NN | The tool's normalised precursor quantity (`Precursor.Normalised`) |
 | `ms1_area` | DIA-NN | MS1 area of the precursor |
+| `precursor_translated` | DIA-NN 1.8 | The tool's translated precursor quantity (`Precursor.Translated`) |
+| `ms1_translated` | DIA-NN 1.8 | The tool's translated MS1 area (`Ms1.Translated`) |
 | `spectral_count` | MaxQuant, Proteome Discoverer | MS/MS scans of the evidence row (`MS/MS count`), or the precursor's PSMs |
 | `reporter_intensity_corrected` | MaxQuant (TMT/iTRAQ) | Isotope-purity-corrected reporter intensity |
 | `ms1_intensity` | FragPipe, Proteome Discoverer (TMT/iTRAQ) | MS1 intensity of the precursor, once per feature under its first quantified channel |

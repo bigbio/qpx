@@ -1217,10 +1217,44 @@ class TestDiannReportLoading:
         spill = tmp_path / "spill"
         with duckdb_defaults(temp_directory=spill):
             from_gz = self._features(report, tmp_path / "gz.feature.parquet", caplog)
+            assert not spill.exists()
         copies = [Path(record.args[0]) for record in caplog.records if record.msg == "DIA-NN report copied to %s"]
         assert [copy.parent for copy in copies] == [spill]
         assert not copies[0].exists()
         assert from_gz.equals(self._features(_REPORT, tmp_path / "tsv.feature.parquet", caplog))
+
+    def test_parquet_report_in_large_row_groups_is_read_through_a_copy(self, tmp_path, caplog, monkeypatch):
+        """A Parquet report in row groups over four of the copy's is copied, its rows in order, and read like the report."""
+        import duckdb
+
+        from qpx.converters.diann import base_adapter
+
+        monkeypatch.setattr(base_adapter, "_COPY_ROW_GROUP_ROWS", 16)
+        with duckdb.connect() as conn:
+            table = conn.sql(f"SELECT * FROM read_csv_auto('{_REPORT}', delim='\t', header=true)").to_arrow_table()
+        one_group, small_groups = tmp_path / "one_group.parquet", tmp_path / "small_groups.parquet"
+        pq.write_table(table, one_group)
+        pq.write_table(table, small_groups, row_group_size=64)
+        with duckdb.connect() as conn:
+            assert base_adapter.copy_report(conn, str(small_groups)) is None
+            copy = base_adapter.copy_report(conn, str(one_group))
+        metadata = pq.read_metadata(copy.path)
+        assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == [16] * 62 + [8]
+        assert pq.read_table(copy.path).equals(table)
+        copy.remove()
+        by_column = tmp_path / "by_column.parquet"
+        base_adapter._copy_parquet(str(one_group), str(by_column), by_column=True)
+        metadata = pq.read_metadata(by_column)
+        assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == [16] * 62 + [8]
+        assert pq.read_table(by_column).equals(table)
+        assert [path.name for path in tmp_path.iterdir() if path.is_dir()] == []
+
+        caplog.clear()
+        from_copy = self._features(one_group, tmp_path / "copy.feature.parquet", caplog)
+        copies = [Path(record.args[0]) for record in caplog.records if record.msg == "DIA-NN report copied to %s"]
+        assert len(copies) == 1
+        assert not copies[0].exists()
+        assert from_copy.equals(self._features(small_groups, tmp_path / "in_place.feature.parquet", caplog))
 
     def test_runs_are_batched_by_report_rows(self, tmp_path, caplog):
         rows = pd.read_csv(_REPORT, sep="\t")
@@ -1232,6 +1266,84 @@ class TestDiannReportLoading:
         batches = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Processing runs")]
         assert batches == ["Processing runs 1-1 of 2", "Processing runs 2-2 of 2"]
         assert per_run.equals(one_batch)
+
+    def test_a_limit_is_fitted_to_the_report(self, tmp_path, monkeypatch):
+        """A limit below the estimate of the peak raises with the least limit that holds it; DuckDB gets what the estimate leaves of a larger one."""
+        from qpx.converters.diann import base_adapter
+        from qpx.core import memory
+        from qpx.core.engine import _command_resources, duckdb_defaults
+        from qpx.core.memory import MemoryLimit, MemoryLimitExceeded
+
+        monkeypatch.setattr(memory, "resident_bytes", lambda: 0)
+        report = tmp_path / "report.parquet"
+        runs = [f"run{i % 10}" for i in range(10_000)]
+        pq.write_table(pa.table({"Run": runs, "Precursor.Id": [f"P{i}" for i in range(10_000)]}), report, row_group_size=3_000)
+
+        def fit(megabytes, mudata, by_column=False):
+            share, threads, copied_by_column = base_adapter.fit_to_limit(
+                str(report), MemoryLimit(megabytes * 10**6, f"{megabytes}MB", mudata=mudata), 24
+            )
+            assert copied_by_column is by_column
+            return share, threads
+
+        def needs(megabytes, mudata):
+            with pytest.raises(
+                MemoryLimitExceeded, match=f"--max-memory {megabytes}MB is too low: this input needs about"
+            ) as raised:
+                fit(megabytes, mudata)
+            return [int(n) for n in re.findall(r"(\d+)MB", str(raised.value))[1:]]
+
+        # A figure holds the estimate with 10 to 20MB over, for the baseline to differ between runs.
+        (conversion,) = needs(100, mudata=False)
+        assert needs(100, mudata=True) == [conversion]
+        fit(conversion - 10, mudata=False)
+        needs(conversion - 20, mudata=False)
+        # A pg matrix, held as the pg view converts after the features, needs more than the report alone.
+        with pytest.raises(MemoryLimitExceeded):
+            base_adapter.fit_to_limit(
+                str(report), MemoryLimit(conversion * 10**6, f"{conversion}MB", mudata=False), 24, matrix_bytes=10**8
+            )
+        monkeypatch.setattr(base_adapter, "_MUDATA_BYTES_PER_PRECURSOR", 100_000)
+        mudata, without = needs(100, mudata=True)
+        assert without == conversion < mudata
+        fit(mudata - 10, mudata=True)
+        needs(mudata - 20, mudata=True)
+
+        # A report copied by row group, when the limit holds the copy and what it keeps beside the
+        # conversion, leaves DuckDB less; otherwise it is copied by column.
+        in_place = int(fit(3_000, mudata=True)[0].removesuffix("B"))
+        rows = base_adapter._COPY_ROW_GROUP_ROWS
+        monkeypatch.setattr(base_adapter, "_COPY_ROW_GROUP_ROWS", 100)
+        fit(mudata - 10, mudata=True, by_column=True)
+        copied = int(fit(3_000, mudata=True)[0].removesuffix("B"))
+        assert in_place - copied == base_adapter._group_copy_bytes(str(report)) // 4
+        monkeypatch.setattr(base_adapter, "_COPY_ROW_GROUP_ROWS", rows)
+
+        with duckdb_defaults(memory_limit="1GB", threads=24):
+            share, threads = fit(3_000, mudata=True)
+            assert (_command_resources["memory_limit"], _command_resources["threads"]) == (share, threads)
+        share = int(share.removesuffix("B"))
+        larger = int(fit(4_000, mudata=True)[0].removesuffix("B"))
+        assert memory.DUCKDB_FLOOR < share < larger
+        assert threads == min(24, share // memory._DUCKDB_BYTES_PER_THREAD)
+
+    def test_the_largest_batch_bounds_the_batches_of_runs(self):
+        """A batch takes runs smaller than its rows until it holds them, so the largest run and the small ones before it bound it."""
+        import collections
+
+        from qpx.converters.diann.base_adapter import _largest_batch
+
+        assert _largest_batch(collections.Counter(a=4, b=5, c=20), 10) == 29
+        assert _largest_batch(collections.Counter(a=40, b=50), 10) == 50
+
+    def test_batches_shrink_under_a_memory_limit_below_16gb(self):
+        """Under --max-memory a batch holds one report row per 15 KB of the limit, at most BATCH_ROWS."""
+        from qpx.converters.diann.base_adapter import BATCH_ROWS
+        from qpx.converters.diann.base_adapter import report_batch_rows as rows
+
+        assert rows(None) == rows("16GB") == rows("1TB") == BATCH_ROWS
+        assert rows("2GiB") == (2 << 30) // 15_000
+        assert rows("1GB") < rows("2GB") < rows("8GB") < BATCH_ROWS
 
 
 # ---------------------------------------------------------------------------
@@ -1572,6 +1684,64 @@ def test_diann_feature_zero_quantities_are_not_measured_zeros(tmp_path, missing_
     ]
 
 
+def test_diann_feature_translated_quantities_of_a_1_8_report(tmp_path):
+    """DIA-NN 1.8 reports Precursor.Translated and Ms1.Translated; a 0 is left out as for the other quantities."""
+    quantified, unquantified = _two_precursor_report_rows()
+    quantified.update({"Precursor.Translated": 120.0, "Ms1.Translated": 0.0})
+    unquantified.update({"Precursor.Translated": 0.0, "Ms1.Translated": 60.0})
+
+    rows = {row["sequence"]: row for row in _feature_rows_single_run(tmp_path, [quantified, unquantified])}
+
+    assert rows["PEPTIDEK"]["additional_intensities"] == [
+        {
+            "label": "LFQ",
+            "intensities": [
+                {"intensity_name": "pg_maxlfq", "intensity_value": 900.0},
+                {"intensity_name": "precursor_translated", "intensity_value": 120.0},
+            ],
+        }
+    ]
+    assert rows["PEPTIDER"]["additional_intensities"] == [
+        {
+            "label": "LFQ",
+            "intensities": [
+                {"intensity_name": "pg_maxlfq", "intensity_value": 900.0},
+                {"intensity_name": "ms1_translated", "intensity_value": 60.0},
+            ],
+        }
+    ]
+
+
+def test_plexdia_feature_translated_quantities_follow_each_channel(tmp_path):
+    """Each plexDIA channel keeps its own Precursor.Translated and Ms1.Translated, under its label."""
+    from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
+
+    report_path, _, sdrf_path = _write_plexdia_inputs(tmp_path)
+    report = pd.read_csv(report_path, sep="\t")
+    # The rows are the L and the H channel; the H channel's translated quantity is 0.
+    report["Precursor.Translated"] = [110.0, 0.0]
+    report["Ms1.Translated"] = [55.0, 66.0]
+    report.to_csv(report_path, sep="\t", index=False)
+    output_path = tmp_path / "plexdia.feature.parquet"
+    with DiannFeatureAdapter() as adapter:
+        adapter.convert(
+            diann_report=str(report_path),
+            output_path=str(output_path),
+            sdrf_path=str(sdrf_path),
+            qvalue_threshold=0.01,
+        )
+
+    (row,) = read_view_table(output_path).to_pylist()
+    assert [entry["label"] for entry in row["additional_intensities"]] == ["H", "L"]
+    assert {
+        entry["label"]: {item["intensity_name"]: item["intensity_value"] for item in entry["intensities"]}
+        for entry in row["additional_intensities"]
+    } == {
+        "H": {"pg_maxlfq": 1800.0, "ms1_translated": 66.0},
+        "L": {"pg_maxlfq": 900.0, "precursor_translated": 110.0, "ms1_translated": 55.0},
+    }
+
+
 @pytest.mark.parametrize(("zero_channels", "expected"), [(["H"], {"L": 100.0, "H": None}), (["L", "H"], {"L": None, "H": None})])
 def test_plexdia_feature_unquantified_channel_keeps_its_label(tmp_path, zero_channels, expected):
     """MSV000093870 (plexDIA) reports Precursor.Quantity = 0 on 13.2 % of its channel rows."""
@@ -1651,6 +1821,29 @@ def test_protein_properties_from_fasta_on_bare_diann_accessions(converted_output
     assert bad == 0
 
 
+def test_mudata_layers_read_in_batches_equal_those_read_at_once(converted_output, monkeypatch):
+    """The layers of the additional intensities do not depend on the rows read at a time."""
+    import qpx.mudata as qpx_mudata
+    from qpx.dataset import Dataset
+
+    def layers():
+        dataset = Dataset(converted_output, file_prefix="diann_test")
+        try:
+            mdata = qpx_mudata.build_mudata(dataset)
+        finally:
+            dataset.close()
+        return {name: dict(mdata.mod[name].layers) for name in ("precursors", "proteins")}
+
+    whole = layers()
+    monkeypatch.setattr(qpx_mudata, "_LAYER_BATCH_ROWS", 50)
+    batched = layers()
+    for name, modality in whole.items():
+        assert modality and list(modality) == list(batched[name])
+        for layer, matrix in modality.items():
+            assert matrix.dtype == batched[name][layer].dtype
+            assert (matrix != batched[name][layer]).nnz == 0
+
+
 @pytest.mark.parametrize("mudata_flag, expect_h5mu", [([], True), (["--no-mudata"], False)])
 def test_diann_convert_writes_the_mudata_view(tmp_path, mudata_flag, expect_h5mu):
     """The DIA-NN converter wrote the parquet views and stopped, so the MuData view
@@ -1681,6 +1874,155 @@ def test_diann_convert_writes_the_mudata_view(tmp_path, mudata_flag, expect_h5mu
     assert result.exit_code == 0, result.output
     assert (out / "d.feature.parquet").is_file()
     assert (out / "d.h5mu").is_file() is expect_h5mu
+
+
+def test_diann_convert_under_a_limit_too_low_says_what_it_needs(tmp_path, process_memory):
+    """Under a --max-memory below the estimate of its peak, the conversion stops before it writes a view, saying what it needs."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+    args = [
+        "diann",
+        "--report-path",
+        str(_REPORT),
+        "--sdrf-file",
+        str(_SDRF),
+        "--output-folder",
+        str(out),
+        "--max-memory",
+        "500MB",
+    ]
+
+    result = CliRunner().invoke(convert, args)
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 500MB is too low: this input needs about \d+MB$", result.output.strip())
+    assert not list(out.iterdir())
+
+    result = CliRunner().invoke(convert, [*args, "--no-mudata"])
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 500MB is too low: this input needs about \d+MB$", result.output.strip())
+
+
+def test_a_tsv_report_copied_past_a_limit_too_low_still_says_what_it_needs(tmp_path, process_memory, monkeypatch):
+    """A TSV report is fitted to the limit on its copy, which is not stopped for passing a limit too low for the report."""
+    import time
+
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+    from qpx.converters.diann import converter as diann_converter
+    from qpx.core import memory
+
+    held = {"bytes": 100 * 10**6}
+    monkeypatch.setattr(memory, "peak_bytes", lambda: held["bytes"])
+    copy_report = diann_converter.copy_report
+
+    def copied_past_the_limit(*args):
+        held["bytes"] = 10**12
+        time.sleep(0.3)
+        return copy_report(*args)
+
+    monkeypatch.setattr(diann_converter, "copy_report", copied_past_the_limit)
+    out = tmp_path / "out"
+    args = ["diann", "--report-path", str(_REPORT), "--sdrf-file", str(_SDRF), "--output-folder", str(out)]
+    result = CliRunner().invoke(convert, [*args, "--max-memory", "500MB"])
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 500MB is too low: this input needs about \d+MB$", result.output.strip())
+
+
+def test_diann_convert_under_a_limit_writes_the_views_it_writes_without(tmp_path, process_memory):
+    """Under --max-memory, DuckDB gets a share and threads fitted to the report, and the views do not change."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    for name, limit in (("free", []), ("limited", ["--max-memory", "2GB", "--max-cpus", "3"])):
+        result = CliRunner().invoke(
+            convert,
+            ["diann", "--report-path", str(_REPORT), "--sdrf-file", str(_SDRF), "--output-folder", str(tmp_path / name), *limit],
+        )
+        assert result.exit_code == 0, result.output
+    for view in ("feature", "pg", "pepmap"):
+        assert pq.read_table(tmp_path / "limited" / f"diann.{view}.parquet").equals(
+            pq.read_table(tmp_path / "free" / f"diann.{view}.parquet")
+        )
+    assert (tmp_path / "limited" / "diann.h5mu").is_file()
+
+
+@pytest.mark.parametrize("suffix", [".tsv", ".parquet"])
+def test_diann_convert_under_a_limit_reads_a_report_without_precursor_ids(tmp_path, process_memory, suffix):
+    """A report without Precursor.Id, which the conversion does not read, converts under --max-memory to the same views."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    report = pd.read_csv(_REPORT, sep="\t").drop(columns=["Precursor.Id"])
+    path = tmp_path / f"report{suffix}"
+    if suffix == ".tsv":
+        report.to_csv(path, sep="\t", index=False)
+    else:
+        report.to_parquet(path, index=False)
+    for name, limit in (("free", []), ("limited", ["--max-memory", "2GB"])):
+        result = CliRunner().invoke(
+            convert,
+            ["diann", "--report-path", str(path), "--sdrf-file", str(_SDRF), "--output-folder", str(tmp_path / name), *limit],
+        )
+        assert result.exit_code == 0, result.output
+    for view in ("feature", "pg", "pepmap"):
+        assert pq.read_table(tmp_path / "limited" / f"diann.{view}.parquet").equals(
+            pq.read_table(tmp_path / "free" / f"diann.{view}.parquet")
+        )
+
+
+@pytest.mark.parametrize("suffix", [".tsv", ".parquet"])
+def test_diann_convert_under_a_limit_reads_an_empty_report(tmp_path, process_memory, suffix):
+    """A report without rows converts under --max-memory to the files it converts to without one."""
+    from click.testing import CliRunner
+    from pyarrow import csv
+
+    from qpx.cli.convert import convert
+
+    path = tmp_path / f"report{suffix}"
+    if suffix == ".tsv":
+        pd.read_csv(_REPORT, sep="\t", nrows=0).to_csv(path, sep="\t", index=False)
+    else:
+        pq.write_table(csv.read_csv(_REPORT, parse_options=csv.ParseOptions(delimiter="\t")).slice(0, 0), path)
+    written = []
+    for name, limit in (("free", []), ("limited", ["--max-memory", "2GB"])):
+        result = CliRunner().invoke(
+            convert,
+            ["diann", "--report-path", str(path), "--sdrf-file", str(_SDRF), "--output-folder", str(tmp_path / name), *limit],
+        )
+        assert result.exit_code == 0, result.output
+        written.append(sorted(file.name for file in (tmp_path / name).iterdir()))
+    assert written[0] == written[1]
+
+
+def test_diann_convert_without_an_sdrf(tmp_path):
+    """A label-free report converts without --sdrf-file to every view but sample and run; a plexDIA one stops."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+    result = CliRunner().invoke(
+        convert, ["diann", "--report-path", str(_REPORT), "--output-folder", str(out), "--output-prefix", "d"]
+    )
+
+    assert result.exit_code == 0, result.output
+    written = {path.name for path in out.iterdir()}
+    assert {"d.feature.parquet", "d.pg.parquet", "d.pepmap.parquet", "d.h5mu"} <= written
+    assert not written & {"d.sample.parquet", "d.run.parquet", "d.sdrf.tsv"}
+
+    plex = tmp_path / "plex.tsv"
+    pd.read_csv(_REPORT, sep="\t", nrows=5).assign(Channel="4").to_csv(plex, sep="\t", index=False)
+    result = CliRunner().invoke(convert, ["diann", "--report-path", str(plex), "--output-folder", str(tmp_path / "plex")])
+
+    assert result.exit_code == 2
+    assert "--sdrf-file is required for a plexDIA report" in result.output
+    assert not (tmp_path / "plex").exists()
 
 
 def test_ms_info_scans_accept_one_component_native_ids():
@@ -1763,3 +2105,70 @@ def test_diann_ms2_scan_position_becomes_a_scan_only_through_ms_info(tmp_path, w
     assert row["scan"] == ([4] if with_ms_info else [])
     assert row["observed_mz"] is None
     assert row["mass_error_ppm"] is None
+
+
+@pytest.mark.integration
+def test_features_and_pg_converted_together_match_separate_calls(tmp_path, caplog, monkeypatch):
+    """convert_features_and_pg writes the views, and records them, as convert_features then convert_pg do.
+
+    Both views read one copy of the text report, removed at the end with the spill folder it created.
+    """
+    import logging
+
+    from qpx.converters.diann.converter import DiaNNConverter
+
+    if not _REPORT.exists():
+        pytest.skip(f"Test data not found: {_REPORT}")
+    monkeypatch.chdir(tmp_path)
+    sequential_dir, together_dir = tmp_path / "sequential", tmp_path / "together"
+    sequential_dir.mkdir()
+    together_dir.mkdir()
+    sequential = DiaNNConverter(report_path=str(_REPORT), sdrf_path=str(_SDRF))
+    sequential.convert_features(output_folder=str(sequential_dir), output_prefix="d")
+    sequential.convert_pg(pg_matrix_path=str(_PG_MATRIX), output_folder=str(sequential_dir), output_prefix="d")
+    together = DiaNNConverter(report_path=str(_REPORT), sdrf_path=str(_SDRF))
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        together.convert_features_and_pg(output_folder=str(together_dir), output_prefix="d", pg_matrix_path=str(_PG_MATRIX))
+    copies = [Path(record.args[0]) for record in caplog.records if record.msg == "DIA-NN report copied to %s"]
+    assert len(copies) == 1
+    assert not copies[0].exists()
+
+    for view in ("feature", "pepmap", "pg"):
+        assert pq.read_table(together_dir / f"d.{view}.parquet").equals(pq.read_table(sequential_dir / f"d.{view}.parquet"))
+    assert together._written_views == sequential._written_views == ["feature", "pepmap", "pg"]
+    assert together._ontology_entries == sequential._ontology_entries
+    assert together._resolved_mappings_by_view == sequential._resolved_mappings_by_view
+    assert not (tmp_path / ".tmp").exists()
+
+
+def test_feature_batches_are_sorted_as_sql_orders_them():
+    """A batch sorted by its keys and taken a column at a time is in the order SQL's ORDER BY ... NULLS LAST gives."""
+    import random
+
+    import duckdb
+
+    from qpx.converters.diann.feature_adapter import _BATCH_ORDER, _in_batch_order
+
+    rng = random.Random(0)
+    rows = 600
+    table = pa.table(
+        {
+            "peptidoform": [
+                rng.choice(["PEPTIDEK", "PEPTIDE[+79.966]K", "peptidek", "P\u00c9PTIDEK", "Z", None]) for _ in range(rows)
+            ],
+            "charge": [rng.choice([1, 2, 3, None]) for _ in range(rows)],
+            "run_file_name": [rng.choice(["run_10", "run_2", "Run_1", None]) for _ in range(rows)],
+            "is_decoy": [rng.choice([False, True, None]) for _ in range(rows)],
+            "is_library_decoy": [rng.choice([False, True, None]) for _ in range(rows)],
+            "_report_row": rng.sample(range(10 * rows), rows),
+            "intensities": [[{"label": "LFQ", "intensity": float(row)}] for row in range(rows)],
+        }
+    )
+    table = pa.Table.from_batches(table.to_batches(max_chunksize=128))
+    order = ", ".join(f"{column} ASC NULLS LAST" for column, _ in _BATCH_ORDER)
+    with duckdb.connect() as con:
+        con.register("batch", table)
+        expected = [row for (row,) in con.execute(f"SELECT _report_row FROM batch ORDER BY {order}").fetchall()]
+    position = {row: index for index, row in enumerate(table["_report_row"].to_pylist())}
+    assert _in_batch_order(table).equals(table.take([position[row] for row in expected]))

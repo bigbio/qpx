@@ -2,12 +2,13 @@
 
 import os
 
+import duckdb
 import pandas as pd
 import pyarrow as pa
 import pytest
 
 from qpx.core.convert import QueryResult
-from qpx.core.engine import DuckDBEngine, create_connection, create_engine, duckdb_defaults
+from qpx.core.engine import DuckDBEngine, create_connection, create_engine, duckdb_defaults, scratch_connection
 from qpx.core.parquet_io import (
     parquet_row_count,
     read_parquet_metadata,
@@ -91,6 +92,35 @@ def test_default_threads_follow_cpu_affinity(monkeypatch):
         engine.close()
 
 
+def test_memory_limit_bytes_reads_a_limit_as_duckdb_does():
+    """A --max-memory value is read in DuckDB's units, and one DuckDB's SET would not take raises."""
+    from qpx.core.engine import memory_limit_bytes
+
+    assert memory_limit_bytes("2GiB") == 2 << 30
+    assert memory_limit_bytes("1488MB") == memory_limit_bytes("1488m") == 1488 * 10**6
+    assert memory_limit_bytes("1e9B") == pytest.approx(1e9, rel=1e-3)
+    with pytest.raises(ValueError, match="memory_limit"):
+        memory_limit_bytes("2 GB")
+
+
+def test_memory_limit_bytes_reads_a_limit_on_the_calling_thread(monkeypatch):
+    """The database that reads a --max-memory value starts no thread, which would keep a malloc arena before the estimate."""
+    from qpx.core import engine
+
+    settings = []
+    connect = duckdb.connect
+
+    def recording_connect(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        query = "SELECT name, value FROM duckdb_settings() WHERE name IN ('threads', 'async_threads')"
+        settings.append(dict(conn.execute(query).fetchall()))
+        return conn
+
+    monkeypatch.setattr(engine.duckdb, "connect", recording_connect)
+    engine.memory_limit_bytes("16GB")
+    assert settings and all(s["threads"] == "1" and s.get("async_threads", "0") == "0" for s in settings)
+
+
 def test_command_resources_reach_connections_opened_in_the_block(tmp_path):
     """duckdb_defaults sets memory, threads and the spill folder of connections without their own, until the block ends."""
     spill = tmp_path / "spill dir"
@@ -126,6 +156,25 @@ def test_command_removes_the_spill_folder_it_left_empty(tmp_path, monkeypatch):
         (busy / "spill.tmp").write_bytes(b"")
     assert not (tmp_path / ".tmp").exists()
     assert kept.is_dir() and busy.is_dir()
+
+
+def test_short_queries_of_a_block_share_one_database_that_the_block_closes():
+    """scratch_connection gives cursors on one database inside a block, closed at its end, and its own database outside."""
+    with duckdb_defaults():
+        first, second = scratch_connection(), scratch_connection()
+        first.execute("CREATE TABLE shared AS SELECT 1 AS x")
+        assert second.execute("SELECT x FROM shared").fetchall() == [(1,)]
+        first.close()
+    with pytest.raises(duckdb.ConnectionException):
+        second.execute("SELECT 1")
+    own, other = scratch_connection(), scratch_connection()
+    try:
+        own.execute("CREATE TABLE shared AS SELECT 1 AS x")
+        with pytest.raises(duckdb.CatalogException):
+            other.execute("SELECT x FROM shared")
+    finally:
+        own.close()
+        other.close()
 
 
 def test_lazy_query(feature_parquet):

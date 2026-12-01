@@ -34,22 +34,25 @@ FEATURE_SCORE_COLUMNS: dict[str, Callable[[str], bool]] = {
 }
 
 
-def _score_values(scores: pa.Array, wanted: Callable[[str], bool]) -> np.ndarray:
-    """The first wanted score of each row of a ``list<score>`` array, NaN where it has none."""
-    values = np.full(len(scores), np.nan)
-    entries = scores.flatten()
-    if len(entries) == 0:
-        return values
-    encoded = pc.call_function("dictionary_encode", [entries.field("score_name")])
-    keep = np.array([wanted(normalize_score_name(name)) for name in encoded.dictionary.to_pylist()], dtype=bool)
-    indices = encoded.indices.fill_null(-1).to_numpy(zero_copy_only=False)
-    chosen = np.flatnonzero(np.append(keep, False)[indices])
+def _score_values(keep: np.ndarray, parents: np.ndarray, numbers: np.ndarray, rows: int) -> np.ndarray:
+    """The first kept score of each row, NaN where it has none; *keep*, *parents* and *numbers* follow the entries."""
+    values = np.full(rows, np.nan)
+    chosen = np.flatnonzero(keep)
     if len(chosen):
-        parents = pc.call_function("list_parent_indices", [scores]).to_numpy()
-        numbers = entries.field("score_value").to_numpy(zero_copy_only=False).astype(np.float64)
         # Reversed so that the first wanted score of a row is the one left in place.
         values[parents[chosen[::-1]]] = numbers[chosen[::-1]]
     return values
+
+
+def _name_flags(dictionary: list, available: dict[str, Callable[[str], bool]]) -> tuple[dict, dict]:
+    """Per typed column, the distinct score names that fill it and the one a filled score is removed under.
+
+    The appended entry stands for a null name.
+    """
+    names = [normalize_score_name(name) for name in dictionary]
+    fills = {name: np.array([bool(wanted(normalized)) for normalized in names] + [False]) for name, wanted in available.items()}
+    matches = {name: np.array([normalized == name for normalized in names] + [False]) for name in available}
+    return fills, matches
 
 
 def fill_score_columns(table: pa.Table, columns: dict[str, Callable[[str], bool]]) -> pa.Table:
@@ -61,34 +64,49 @@ def fill_score_columns(table: pa.Table, columns: dict[str, Callable[[str], bool]
     """
     if "additional_scores" not in table.schema.names or not table.num_rows:
         return table
-    scores = pa.concat_arrays(table.column("additional_scores").chunks)
+    chunks = table.column("additional_scores").chunks
+    scores = chunks[0] if len(chunks) == 1 else pa.concat_arrays(chunks)
     available = {name: wanted for name, wanted in columns.items() if name in table.schema.names}
-    for name, wanted in available.items():
+    entries = scores.flatten()
+    if not available or len(entries) == 0:
+        # No score fills a typed column or matches one.
+        return table
+    encoded = pc.call_function("dictionary_encode", [entries.field("score_name")])
+    fills, matches = _name_flags(encoded.dictionary.to_pylist(), available)
+    relevant = np.logical_or.reduce([*fills.values(), *matches.values()])
+    if not relevant.any():
+        return table
+    # Only the entries under a relevant name are read further, in their order.
+    indices = encoded.indices.fill_null(-1).to_numpy(zero_copy_only=False)
+    chosen = np.flatnonzero(relevant[indices])
+    codes = indices[chosen]
+    parents = pc.call_function("list_parent_indices", [scores]).to_numpy()[chosen]
+    numbers = entries.field("score_value").to_numpy(zero_copy_only=False)[chosen]
+    for name, keep in fills.items():
         index = table.schema.get_field_index(name)
-        derived = _score_values(scores, wanted)
+        derived = _score_values(keep[codes], parents, numbers.astype(np.float64), len(scores))
         typed = pa.array(derived, mask=np.isnan(derived), type=table.schema.field(index).type)
         filled = pc.call_function("coalesce", [table.column(index), typed])
         table = table.set_column(index, table.schema.field(index), filled)
-    entries = scores.flatten()
-    if len(entries) == 0:
-        return table
-    encoded = pc.call_function("dictionary_encode", [entries.field("score_name")])
-    names = np.array([normalize_score_name(name) for name in encoded.dictionary.to_pylist()] + [""])
-    indices = encoded.indices.fill_null(-1).to_numpy(zero_copy_only=False)
-    parents = pc.call_function("list_parent_indices", [scores]).to_numpy()
-    numbers = entries.field("score_value").to_numpy(zero_copy_only=False)
-    drop = np.zeros(len(entries), dtype=bool)
-    for name in available:
+    drop = np.zeros(len(chosen), dtype=bool)
+    for name, match in matches.items():
         values = table.column(name).to_numpy(zero_copy_only=False)
-        drop |= (names == name)[indices] & (numbers == values[parents])
+        drop |= match[codes] & (numbers == values[parents])
     if not drop.any():
         return table
-    counts = np.bincount(parents[~drop], minlength=len(scores))
+    kept = np.ones(len(entries), dtype=bool)
+    kept[chosen[drop]] = False
+    lengths = pc.fill_null(pc.call_function("list_value_length", [scores]), 0).to_numpy()
+    counts = lengths - np.bincount(parents[drop], minlength=len(scores))
     offsets = np.zeros(len(scores) + 1, dtype=scores.offsets.type.to_pandas_dtype())
     np.cumsum(counts, out=offsets[1:])
-    rebuilt = type(scores).from_arrays(offsets, entries.filter(pa.array(~drop)), type=scores.type, mask=scores.is_null())
+    rebuilt = type(scores).from_arrays(offsets, entries.filter(pa.array(kept)), type=scores.type, mask=scores.is_null())
     index = table.schema.get_field_index("additional_scores")
     return table.set_column(index, table.schema.field(index), rebuilt)
+
+
+# Joins the accessions of one membership into a lookup key; a membership holding it is hashed row by row.
+_MEMBER_SEPARATOR = "\x1f"
 
 
 def _members(entry) -> tuple[str, ...]:
@@ -96,16 +114,55 @@ def _members(entry) -> tuple[str, ...]:
     return tuple(member["accession"] if isinstance(member, dict) else member for member in entry)
 
 
+def _row_group_ids(column: pa.ChunkedArray) -> pa.Array:
+    """The group id of each row, read row by row."""
+    ids: dict[tuple[str, ...], int] = {}
+    values = []
+    for entry in column.to_pylist():
+        members = _members(entry) if entry else ()
+        if members and members not in ids:
+            ids[members] = derive_id([sorted(members)])
+        values.append(ids[members] if members else None)
+    return pa.array(values, type=pa.int64())
+
+
+def _distinct_group_ids(column: pa.ChunkedArray) -> pa.Array | None:
+    """The group id of each row, hashed once per distinct membership; None when an accession is null or holds the separator."""
+    ids: dict[str, int] = {}
+    parts = []
+    for chunk in column.chunks:
+        members = pc.list_flatten(chunk)
+        if pa.types.is_struct(members.type):
+            if members.null_count:
+                return None
+            members = pc.struct_field(members, "accession")
+        if members.null_count or pc.any(pc.match_substring(members, _MEMBER_SEPARATOR)).as_py():
+            return None
+        lengths = pc.fill_null(pc.list_value_length(chunk), 0).to_numpy()
+        offsets = np.zeros(len(chunk) + 1, dtype=np.int64)
+        np.cumsum(lengths, out=offsets[1:])
+        encoded = pc.dictionary_encode(
+            pc.binary_join(pa.LargeListArray.from_arrays(pa.array(offsets), members), _MEMBER_SEPARATOR)
+        )
+        for key in encoded.dictionary.to_pylist():
+            if key not in ids:
+                ids[key] = derive_id([sorted(key.split(_MEMBER_SEPARATOR))])
+        # A row without members has no id; its empty key is never looked up.
+        distinct = np.array([ids[key] for key in encoded.dictionary.to_pylist()] + [0], dtype=np.int64)
+        empty = lengths == 0
+        values = distinct[encoded.indices.fill_null(len(distinct) - 1).to_numpy()]
+        values[empty] = 0
+        parts.append(pa.array(values, mask=empty, type=pa.int64()))
+    return pa.concat_arrays(parts) if parts else pa.array([], pa.int64())
+
+
 def fill_group_ids(table: pa.Table) -> pa.Table:
     """Fill ``pg_group_id`` with the hash of the group's sorted membership; null without a membership."""
     index = table.schema.get_field_index("pg_group_id")
     if index < 0 or "pg_accessions" not in table.schema.names:
         return table
-    ids: dict[tuple[str, ...], int] = {}
-    values = []
-    for entry in table.column("pg_accessions").to_pylist():
-        members = _members(entry) if entry else ()
-        if members and members not in ids:
-            ids[members] = derive_id([sorted(members)])
-        values.append(ids[members] if members else None)
-    return table.set_column(index, table.schema.field(index), pa.array(values, type=pa.int64()))
+    column = table.column("pg_accessions")
+    ids = _distinct_group_ids(column)
+    if ids is None:
+        ids = _row_group_ids(column)
+    return table.set_column(index, table.schema.field(index), ids)

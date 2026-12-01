@@ -160,6 +160,25 @@ def test_diagnostics_degrade_without_pg(converted_output):
     assert "protein groups" not in block
 
 
+def test_log_summary_logs_a_summary_computed_beforehand(caplog):
+    """A summary already computed, as a future, is logged as the summary of the folder, and its failure as a warning."""
+    import logging
+    from concurrent.futures import Future
+
+    done = Future()
+    done.set_result({"accession": "PXD000001", "n_features": 3})
+    failed = Future()
+    failed.set_exception(OSError("view vanished"))
+
+    with caplog.at_level(logging.INFO, logger="qpx.converters.summary"):
+        log_conversion_summary("/no/such/folder", summary=done)
+        log_conversion_summary("/no/such/folder", summary=failed)
+
+    assert [record.levelname for record in caplog.records] == ["INFO", "WARNING"]
+    assert caplog.records[0].getMessage() == format_conversion_summary({"accession": "PXD000001", "n_features": 3})
+    assert caplog.records[1].getMessage() == "Could not build conversion summary for /no/such/folder: view vanished"
+
+
 def test_log_summary_never_raises_on_bad_path(caplog):
     """A summary failure is swallowed with a warning, never propagated."""
     import logging

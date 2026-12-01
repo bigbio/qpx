@@ -23,9 +23,13 @@ def emitted_field_names(con, relation: str) -> set[str]:
     """
     columns = {row[0] for row in con.execute(sql_build("DESCRIBE SELECT * FROM $relation", relation=relation)).fetchall()}
     names = set(columns)
-    for column in sorted(columns & set(_NESTED_NAME_QUERIES)):
-        rows = con.execute(sql_build(_NESTED_NAME_QUERIES[column], relation=relation)).fetchall()
-        names.update(row[0] for row in rows if row[0] is not None)
+    # One query: DuckDB runs its parts side by side, where those of a small view each took a few ms one after another.
+    nested = [
+        sql_build("SELECT * FROM ($query)", query=sql_build(_NESTED_NAME_QUERIES[column], relation=relation))
+        for column in sorted(columns & set(_NESTED_NAME_QUERIES))
+    ]
+    if nested:
+        names.update(row[0] for row in con.execute(" UNION ALL ".join(nested)).fetchall() if row[0] is not None)
     return names
 
 

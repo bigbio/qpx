@@ -94,7 +94,7 @@ pip install venn pyopenms
 
 **Problem**: `MemoryError` or system becomes unresponsive with large datasets.
 
-Each converter uses memory differently, and for most of them a larger `--max-memory` makes the peak higher, not lower. See [Memory](guide/convert.md#memory) for what to do with each one.
+`--max-memory` limits the whole command: above it the command stops with an error that gives the memory it held, and every converter but `convert spectronaut` says what its input needs before it writes a view. Each converter uses memory differently; see [Memory](guide/convert.md#memory) for what to do with each one.
 
 ### Invalid file format errors
 
@@ -267,7 +267,7 @@ qpxc convert sdrf \
 
 **Solutions**:
 
-1. Use `--max-memory` to increase DuckDB memory; every command that opens DuckDB takes it, with `--max-cpus` for threads:
+1. Use `--max-memory` to give the command more memory, of which DuckDB gets about half; every command that opens DuckDB takes it, with `--max-cpus` for threads:
 
    ```bash
    qpxc query sql \
