@@ -1946,6 +1946,31 @@ def test_diann_convert_under_a_limit_writes_the_views_it_writes_without(tmp_path
     assert (tmp_path / "limited" / "diann.h5mu").is_file()
 
 
+@pytest.mark.parametrize("suffix", [".tsv", ".parquet"])
+def test_diann_convert_under_a_limit_reads_a_report_without_precursor_ids(tmp_path, process_memory, suffix):
+    """A report without Precursor.Id, which the conversion does not read, converts under --max-memory to the same views."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    report = pd.read_csv(_REPORT, sep="\t").drop(columns=["Precursor.Id"])
+    path = tmp_path / f"report{suffix}"
+    if suffix == ".tsv":
+        report.to_csv(path, sep="\t", index=False)
+    else:
+        report.to_parquet(path, index=False)
+    for name, limit in (("free", []), ("limited", ["--max-memory", "2GB"])):
+        result = CliRunner().invoke(
+            convert,
+            ["diann", "--report-path", str(path), "--sdrf-file", str(_SDRF), "--output-folder", str(tmp_path / name), *limit],
+        )
+        assert result.exit_code == 0, result.output
+    for view in ("feature", "pg", "pepmap"):
+        assert pq.read_table(tmp_path / "limited" / f"diann.{view}.parquet").equals(
+            pq.read_table(tmp_path / "free" / f"diann.{view}.parquet")
+        )
+
+
 def test_diann_convert_without_an_sdrf(tmp_path):
     """A label-free report converts without --sdrf-file to every view but sample and run; a plexDIA one stops."""
     from click.testing import CliRunner

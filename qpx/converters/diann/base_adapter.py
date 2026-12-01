@@ -223,6 +223,29 @@ def _column_chunks(report: str, column: str) -> Iterator[pa.ChunkedArray]:
             yield parquet.read_row_group(group, columns=[column], use_threads=False).column(0)
 
 
+def _precursor_count(report: str) -> int:
+    """The number of precursors in the Parquet *report*.
+
+    Counted from the Precursor.Id values, which the dictionaries of its row groups hold, or in a
+    report without that column from the pairs of modified sequence and charge that the conversion
+    registers precursors by (see BaseConverter._register_precursors), as many and slower to read.
+    """
+    if "Precursor.Id" in pq.read_schema(report).names:
+        ids: set[str] = set()
+        for column in _column_chunks(report, "Precursor.Id"):
+            for chunk in column.chunks:
+                ids.update(chunk.dictionary.to_pylist())
+        return len(ids)
+    key = ["Modified.Sequence", "Precursor.Charge"]
+    pairs: set[tuple[str, int]] = set()
+    with pq.ParquetFile(report, read_dictionary=key[:1]) as parquet:
+        for group in range(parquet.num_row_groups):
+            table = parquet.read_row_group(group, columns=key, use_threads=False)
+            distinct = table.group_by(key, use_threads=False).aggregate([])
+            pairs.update(zip(*(distinct.column(name).to_pylist() for name in key)))
+    return len(pairs)
+
+
 def _largest_batch(runs: collections.Counter, batch_rows: int) -> int:
     """The most report rows a batch of *runs* can hold with *batch_rows* (see BaseDiannAdapter._run_batches).
 
@@ -253,11 +276,11 @@ def fit_to_limit(report: str, limit: MemoryLimit, threads: int) -> tuple[str, in
     column, leaves DuckDB less, for the memory the copy keeps.
     """
     runs: collections.Counter = collections.Counter()
-    precursors: set[str] = set()
+    precursors = 0
 
     def conversion(share: int) -> int:
         batch = _largest_batch(runs, report_batch_rows(f"{share}B"))
-        return _CONVERSION_BYTES + _CONVERSION_BYTES_PER_BATCH_ROW * batch + _CONVERSION_BYTES_PER_PRECURSOR * len(precursors)
+        return _CONVERSION_BYTES + _CONVERSION_BYTES_PER_BATCH_ROW * batch + _CONVERSION_BYTES_PER_PRECURSOR * precursors
 
     def peak(share: int) -> int:
         return share + max(conversion(share), mudata)
@@ -267,13 +290,9 @@ def fit_to_limit(report: str, limit: MemoryLimit, threads: int) -> tuple[str, in
         for column in _column_chunks(report, "Run"):
             values, counts = column.value_counts().flatten()
             runs.update(dict(zip(values.to_pylist(), counts.to_pylist())))
-        for column in _column_chunks(report, "Precursor.Id"):
-            for chunk in column.chunks:
-                precursors.update(chunk.dictionary.to_pylist())
+        precursors = _precursor_count(report)
         mudata = (
-            _MUDATA_BYTES + _MUDATA_BYTES_PER_ROW * runs.total() + _MUDATA_BYTES_PER_PRECURSOR * len(precursors)
-            if limit.mudata
-            else 0
+            _MUDATA_BYTES + _MUDATA_BYTES_PER_ROW * runs.total() + _MUDATA_BYTES_PER_PRECURSOR * precursors if limit.mudata else 0
         )
         limit.require(peak(DUCKDB_FLOOR), without=DUCKDB_FLOOR + conversion(DUCKDB_FLOOR))
     held = limit.held()
