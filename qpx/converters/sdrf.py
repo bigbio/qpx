@@ -82,6 +82,7 @@ _COL_ACQUISITION_DATE = "comment[acquisition date]"
 _COL_GRADIENT = "comment[gradient length]"
 _COL_CHANNEL_ROLE = "comment[channel role]"
 _COL_REFERENCE_CHANNEL = "comment[reference channel]"
+_COL_CARRIER_CHANNEL = "comment[carrier channel]"
 _COL_MIXTURE = "comment[mixture]"
 _LABEL_MOD = re.compile(r"(?i)^(?:label:|dimethyl|mtraq)")
 _DURATION = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(h|hr|hours?|m|min|mins|minutes?|s|sec|seconds?)?")
@@ -100,6 +101,7 @@ _KNOWN_RUN_COMMENT_COLUMNS = {
     _COL_GRADIENT,
     _COL_CHANNEL_ROLE,
     _COL_REFERENCE_CHANNEL,
+    _COL_CARRIER_CHANNEL,
     _COL_MIXTURE,
 }
 
@@ -389,16 +391,23 @@ def _fill_mzml_acquisition_starts(records: list[dict], mzml_dir: str | Path) -> 
 
 
 def _channel_role(row: dict, label: str) -> str | None:
-    """A channel's declared role; a label matching ``comment[reference channel]`` is the reference."""
+    """A channel's declared role; the channels ``comment[reference channel]`` and ``comment[carrier channel]`` name are the
+    reference and the carrier, the others samples."""
     role = row.get(_COL_CHANNEL_ROLE)
     if pd.notna(role) and role:
         return str(role)
-    reference = row.get(_COL_REFERENCE_CHANNEL)
-    if pd.isna(reference) or not reference:
+    named = {
+        name: str(value).strip()
+        for name, value in (("reference", row.get(_COL_REFERENCE_CHANNEL)), ("carrier", row.get(_COL_CARRIER_CHANNEL)))
+        if pd.notna(value) and value
+    }
+    if not named:
         return None
-    text = str(reference).strip()
-    if text.lower() in ("yes", "true") or normalize_label(_extract_nt(text)) == label:
+    if named.get("reference", "").lower() in ("yes", "true"):
         return "reference"
+    for name, text in named.items():
+        if normalize_label(_extract_nt(text)) == label:
+            return name
     return "sample"
 
 

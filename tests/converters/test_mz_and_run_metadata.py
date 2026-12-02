@@ -161,6 +161,28 @@ def test_channel_role_mixture_and_gradient_length(tmp_path):
     assert duckdb.connect().execute(f"SELECT COUNT(*) FROM '{output}'").fetchall() == [(1,)]
 
 
+def test_carrier_channel_role(tmp_path):
+    """The SDRF single-cell template names the carrier channel in comment[carrier channel]."""
+    both = {"comment[carrier channel]": "TMT131C", "comment[reference channel]": "TMT131N"}
+    carrier = {"comment[carrier channel]": "TMT131C"}
+    path = _sdrf(
+        tmp_path / "in.sdrf.tsv",
+        [
+            _base_row("carrier", "a.raw", "TMT131C", **both),
+            _base_row("bridge", "a.raw", "TMT131N", **both),
+            _base_row("cell", "a.raw", "TMT127N", **both),
+            _base_row("carrier_b", "b.raw", "TMT131C", **carrier),
+            _base_row("cell_b", "b.raw", "TMT127N", **carrier),
+        ],
+    )
+    output = tmp_path / "x.run.parquet"
+    SdrfConverter().convert(str(path), run_output=str(output))
+    table = pq.read_table(output)
+    roles = {sample["sample_accession"]: sample["channel_role"] for run in table.to_pylist() for sample in run["samples"]}
+    assert roles == {"carrier": "carrier", "bridge": "reference", "cell": "sample", "carrier_b": "carrier", "cell_b": "sample"}
+    assert "x_sdrf_carrier_channel" not in table.column_names
+
+
 @pytest.mark.parametrize(
     "values, expected",
     [
