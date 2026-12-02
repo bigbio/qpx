@@ -112,9 +112,11 @@ class TestMergeCollisions:
             source.close()
 
         with qpx.open_dataset(str(tmp_path / "merged")) as merged:
-            pg_rows = merged.pg.to_arrow().select(["pg_id", "grouped_runs"]).to_pylist()
+            pg_rows = merged.pg.to_arrow().select(["pg_id", "grouped_runs", "anchor_run"]).to_pylist()
             pg_source = {row["pg_id"]: row["grouped_runs"][0].split(":")[0] for row in pg_rows}
             features = merged.feature.to_arrow().select(["run_file_name", "pg_ids"]).to_pylist()
+        # The writer fills anchor_run from the namespaced runs.
+        assert all(row["anchor_run"] == row["grouped_runs"][0] for row in pg_rows)
         assert {row["run_file_name"].split(":")[0] for row in features} == {"PXD000001", "PXD000002"}
         for row in features:
             assert [pg_source.get(pg_id) for pg_id in row["pg_ids"]] == [row["run_file_name"].split(":")[0]]
