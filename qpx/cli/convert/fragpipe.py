@@ -112,7 +112,7 @@ def _fit_to_limit(options: dict) -> tuple[str | None, int | None]:
 )
 @click.option(
     "--tmt-report",
-    help="TMT-Integrator abundance_protein_*.tsv, added to the pg view as the log2 abundance of each channel",
+    help="TMT-Integrator abundance_protein_*.tsv, added to the pg view as the log2 abundance of each channel; needs --annotation-file",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
 @_output_folder_option
@@ -172,6 +172,8 @@ def convert_fragpipe_cmd(**kwargs):
 
     if not any([psm_file, ion_file, pg_file]):
         raise click.ClickException("No input files provided. Supply at least one of --psm-file, --ion-file, or --pg-file.")
+    if kwargs["tmt_report"] and not kwargs["annotation_file"]:
+        raise click.UsageError("--tmt-report needs --annotation-file, which names the samples of its channels")
 
     output_folder.mkdir(parents=True, exist_ok=True)
 

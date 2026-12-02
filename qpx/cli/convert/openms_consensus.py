@@ -121,7 +121,7 @@ def convert_openms_consensus_cmd(**kwargs):
     metadata = kwargs["metadata"]
 
     if verbose:
-        logging.basicConfig(level=logging.INFO)
+        logging.getLogger().setLevel(logging.DEBUG)
     from qpx.converters.openms_consensus.converter import OpenMSConsensusConverter
 
     try:

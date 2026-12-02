@@ -109,6 +109,10 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
         psm_path = output_folder / f"{prefix}.psm.parquet"
         feature_path = output_folder / f"{prefix}.feature.parquet"
         pg_path = output_folder / f"{prefix}.pg.parquet"
+        if PG in requested and FEATURE not in requested and not feature_path.exists():
+            raise ValueError(
+                f"The pg view is aggregated from {feature_path.name}: request the feature view too, or write it first"
+            )
 
         self._convert_psm_and_feature(requested, psm_dir, psm_path, feature_path, ontology_entries)
         self._convert_pg(
@@ -182,13 +186,6 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
     def _convert_pg(self, requested, feature_path, pg_path, ontology_entries, run_units=None):
         """Run PG adapter using existing feature.parquet."""
         if PG not in requested:
-            return
-        if not feature_path.exists():
-            logger.warning(
-                "PG conversion requires feature.parquet but %s is missing; "
-                "either request 'feature' as well or supply an existing file.",
-                feature_path,
-            )
             return
         with CdapPgAdapter(
             duckdb_memory=self._max_memory,
