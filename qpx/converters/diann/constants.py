@@ -8,7 +8,6 @@ from functools import lru_cache
 from qpx.converters.ptm import (
     build_proforma,
     format_mass_shift,
-    from_proforma,
     modification_tag,
     normalize_peptidoform,
     position_site,
@@ -109,24 +108,3 @@ def occupancy_sites(occupancy: str, sequence: str, mod_masses: tuple[tuple[str, 
             tag = format_mass_shift(mass) if mass is not None else modification_tag(name, *position_site(sequence, position))
             sites.setdefault(tag, {})[position] = float(probability)
     return sites
-
-
-def to_modifications(
-    modified_sequence: str, sequence: str, mod_masses: tuple[tuple[str, float], ...] = ()
-) -> tuple[str, list[dict] | None]:
-    """Parse modifications from a DIA-NN Modified.Sequence string.
-
-    Converts to ProForma first, then delegates to the shared ``from_proforma``
-    parser to produce the QPX modification list.
-
-    Args:
-        modified_sequence: The ``Modified.Sequence`` value from DIA-NN output.
-        sequence: Stripped peptide sequence (no modification annotations).
-        mod_masses: Declared ``(name, mass delta)`` pairs, as for :func:`to_proforma`.
-
-    Returns:
-        Tuple of (peptidoform, modifications) where modifications is a list
-        of modification dicts per QPX schema, or ``None`` if unmodified.
-    """
-    proforma = to_proforma(modified_sequence, mod_masses)
-    return from_proforma(proforma, sequence, meta=None)

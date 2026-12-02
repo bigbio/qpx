@@ -83,11 +83,11 @@ def test_field_def():
 
 
 def test_view_schema_basic():
-    """ViewSchema: arrow schema, iter_fields, field names match, is_optional."""
+    """ViewSchema: arrow schema, field definitions, field names match, is_optional."""
     schema = FeatureSchema.get_arrow_schema()
     assert isinstance(schema, pa.Schema)
 
-    fields = list(FeatureSchema._iter_fields())
+    fields = list(FeatureSchema._fields.items())
     assert len(fields) > 0
     for name, field in fields:
         assert isinstance(name, str)
@@ -95,8 +95,7 @@ def test_view_schema_basic():
 
     # Field names match
     field_names_from_schema = set(schema.names)
-    field_names_from_iter = {name for name, _ in FeatureSchema._iter_fields()}
-    assert field_names_from_schema == field_names_from_iter
+    assert field_names_from_schema == {name for name, _ in fields}
 
     # is_optional
     assert FeatureSchema._is_optional("pg_global_qvalue") is True
