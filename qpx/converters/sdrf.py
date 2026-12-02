@@ -675,19 +675,20 @@ class SdrfConverter(BaseConverter):
         return self._term_cache[key]
 
     def _additional_terms(self, pairs: dict[str, list[tuple[str, str]]]) -> list[dict]:
-        """Build the run's ontology terms; ``properties`` names the plain field each one resolves."""
+        """Build the run's ontology terms; ``properties`` names the plain field each one resolves and the SDRF value.
+
+        A term found by name keeps an SDRF accession it differs from as ``sdrf_accession``:
+        ``NT=data-independent acquisition;AC=PRIDE:0000450`` gives MS:1003215 and PRIDE:0000450.
+        """
         terms = []
         for field, values in pairs.items():
             for name, accession in values:
                 resolved = self._resolve_term(name, accession)
                 if resolved is not None:
-                    terms.append(
-                        {
-                            "accession": resolved[0],
-                            "name": resolved[1],
-                            "properties": [{"key": "field", "value": field}, {"key": "sdrf_value", "value": name}],
-                        }
-                    )
+                    properties = [{"key": "field", "value": field}, {"key": "sdrf_value", "value": name}]
+                    if accession and accession != resolved[0]:
+                        properties.append({"key": "sdrf_accession", "value": accession})
+                    terms.append({"accession": resolved[0], "name": resolved[1], "properties": properties})
         return terms
 
     def run_ontology_entries(self) -> list[dict]:
