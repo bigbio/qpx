@@ -161,7 +161,14 @@ class TestTransformQuantifyCLI:
     def test_quantify_help_shows_ibaq_options(self):
         runner = CliRunner()
         result = runner.invoke(qpx_main, ["transform", "quantify", "--help"])
-        _assert_help(result, "--organism", "--ploidy", "--min-aa", "--sdrf-file")
+        _assert_help(result, "--enzyme", "--min-aa", "--sdrf-file")
+
+    def test_quantify_ignores_the_removed_ruler_options(self):
+        args = ["transform", "quantify", "--organism", "mouse", "--ploidy=3", "--cpc", "100", "--help"]
+        result = CliRunner().invoke(qpx_main, args)
+        assert result.exit_code == 0, result.output
+        for name in ("--organism", "--ploidy", "--cpc"):
+            assert f"WARNING: {name} is deprecated and ignored" in result.stderr
 
     def test_ibaq_validation_does_not_require_directlfq_helper(self, monkeypatch, tmp_path):
         """iBAQ availability must not depend on a DirectLFQ-only helper."""
