@@ -26,17 +26,20 @@ from .postprocess import _finish_conversion
 
 logger = logging.getLogger(__name__)
 
-# At a 256 MiB DuckDB share, PXD066753, PXD014145, PXD001819 (gzipped evidence)
-# and PXD014145 with --include-spectra peaked at 477, 966, 963 and 1394 MB.
-# The estimates (561, 983, 982 and 1458 MB) leave headroom of 15%, 2%, 2% and 4%.
-# Gzipped evidence from PXD001819 is 23.5 MB. Deflating PXD014145 msms.txt
-# gives 101.7 MB; its PSM-only conversion peaked at 755 MB against 776 MB estimated.
+# At a 256 MiB DuckDB share, PXD066753, PXD014145 and PXD001819 (gzipped
+# and plain evidence) peaked at 428, 841, 773 and 785 MB. The estimates
+# (524, 859, 825 and 1167 MB) leave 18%, 2%, 6% and 33% headroom.
+# PXD014145 needs the plain evidence factor even without PSMs, peaking at
+# 814 MB against 859 MB estimated (5% headroom). With --include-spectra,
+# it peaked at 1454 MB against 1488 MB estimated (2% headroom).
+# Its PSM-only conversion peaked at 705 MB against 753 MB estimated (6%),
+# and at 733 MB against 772 MB estimated (5%) with a 101.7 MB gzipped msms.txt.
 _CONVERSION_BYTES = 5_000_000
-_EVIDENCE_BYTES_PER_BYTE = 9
-_GZ_EVIDENCE_BYTES_PER_BYTE = 23
-_PSM_BYTES_PER_BYTE = 7 / 6
+_EVIDENCE_BYTES_PER_BYTE = 7
+_GZ_EVIDENCE_BYTES_PER_BYTE = 16.5
+_PSM_BYTES_PER_BYTE = 1.4
 _GZ_PSM_BYTES_PER_BYTE = 3.3
-_SPECTRA_BYTES_PER_BYTE = 4.5
+_SPECTRA_BYTES_PER_BYTE = 4.65
 _GZ_SPECTRA_BYTES_PER_BYTE = 11
 
 
