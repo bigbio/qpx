@@ -206,6 +206,11 @@ class TestDiaNNFeatureConversion:
     def test_has_rows(self, feature_table):
         assert feature_table.num_rows > 0, "feature.parquet is empty"
 
+    def test_rows_sort_by_protein_within_a_batch_of_runs(self, feature_table):
+        """The fixture's runs make one batch, so its rows sort by protein first."""
+        proteins = feature_table.column("anchor_protein").to_pylist()
+        assert proteins == sorted(proteins, key=lambda protein: (protein is None, protein or ""))
+
     def test_sequence_values_are_nonempty(self, feature_table):
         sequences = feature_table.column("sequence").to_pylist()
         for seq in sequences:
@@ -2164,6 +2169,7 @@ def test_feature_batches_are_sorted_as_sql_orders_them():
     rows = 600
     table = pa.table(
         {
+            "anchor_protein": [rng.choice(["P1", "P10", "Q9", None]) for _ in range(rows)],
             "peptidoform": [
                 rng.choice(["PEPTIDEK", "PEPTIDE[+79.966]K", "peptidek", "P\u00c9PTIDEK", "Z", None]) for _ in range(rows)
             ],
