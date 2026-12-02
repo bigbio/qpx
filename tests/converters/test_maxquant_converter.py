@@ -73,8 +73,8 @@ _EVIDENCE_HEADER = (
 )
 
 
-# Without a memory cap the dedup joins the kept rows back by rowid; with one, or with an evidence column named
-# rowid, which hides DuckDB's, it windows every evidence column.
+# Without a memory cap the dedup joins the kept rows back by rowid, which an evidence column named rowid, not loaded,
+# cannot hide; with one, it windows every evidence column.
 @pytest.mark.parametrize(("duckdb_memory", "rowid_column"), [(None, False), ("1GB", False), (None, True)])
 def test_feature_dedup_collapses_identity_equal_rows(tmp_path, duckdb_memory, rowid_column):
     """Bug #248 (H): rows sharing the feature identity composite must collapse.

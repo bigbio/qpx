@@ -44,7 +44,7 @@ from qpx.converters.maxquant.constants import (
     localization_sites,
     to_proforma,
 )
-from qpx.converters.maxquant.evidence_fields import identification_type
+from qpx.converters.maxquant.evidence_fields import LOADED_EVIDENCE_COLUMN, identification_type
 from qpx.converters.maxquant.intensities import intensity_columns, label_quantities, lfq_quantities, reporter_quantities
 from qpx.converters.maxquant.protein_fields import group_ids
 from qpx.converters.maxquant.silac import identified_states, multiplet_labels, ratio_letters
@@ -76,7 +76,7 @@ _EVIDENCE_DEDUP_SQL = """
 # back by rowid, so DuckDB does not hold every evidence column twice for the window and the sort. The join's
 # hash table and the sort do not fit the small share --max-memory can give each table, where the window over
 # every column above spills. A connection the caller passes may have a cap, and one the adapter opens takes the
-# command's (see duckdb_defaults); an evidence column named rowid hides DuckDB's.
+# command's (see duckdb_defaults).
 _EVIDENCE_KEY_DEDUP_SQL = """
             WITH kept AS (
                 SELECT rowid AS __kept_row$evidence_ids
@@ -372,11 +372,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             else ""
         )
         return sql_build(
-            (
-                _EVIDENCE_KEY_DEDUP_SQL
-                if self._key_dedup and "rowid" not in {column.lower() for column in actual_cols}
-                else _EVIDENCE_DEDUP_SQL
-            ),
+            _EVIDENCE_KEY_DEDUP_SQL if self._key_dedup else _EVIDENCE_DEDUP_SQL,
             evidence_ids=evidence_ids,
             kept_ids=f", kept.{_EVIDENCE_IDS}" if evidence_ids else "",
             partition_by=partition_by,
@@ -388,9 +384,13 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
     # ------------------------------------------------------------------
 
     def _load_evidence(self, path: str) -> None:
-        """Load evidence.txt into DuckDB."""
+        """Load the evidence.txt columns the features read into DuckDB; the others are neither parsed nor held."""
         self._conn.execute(
-            "CREATE TABLE evidence AS SELECT * FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
+            sql_build(
+                "CREATE TABLE evidence AS SELECT COLUMNS(lambda c: $loaded) "
+                "FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
+                loaded=LOADED_EVIDENCE_COLUMN,
+            ),
             [path],
         )
         count = self._conn.execute("SELECT COUNT(*) FROM evidence").fetchall()[0][0]
