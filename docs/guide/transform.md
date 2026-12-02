@@ -175,7 +175,7 @@ to write an annotated copy and leave the source dataset untouched.
 ### Best Practices {#gene-map-best-practices}
 
 - Use the same FASTA the search used, so every identified protein can be mapped
-- Gene names come from the `GN=` field of the FASTA headers; entries without it stay unmapped
+- Gene names come from the `GN=` field of the FASTA headers; entries without it stay unmapped, as do those with `GN=unknown`, which quantms contaminant databases write for a protein without a gene
 - Enable verbose mode for debugging
 
 ---
