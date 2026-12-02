@@ -275,8 +275,8 @@ class _DatasetQueryMixin:
         The features whose computed softlink (:meth:`link_feature_pg`) is
         empty — no pg row shares their canonical membership, run and a carried
         label. A linked feature can still lack a quantity, since the matched pg
-        row may have a null ``intensity``. Minimal by design; their share is
-        reported by ``qpxc validate --semantic`` (:meth:`feature_link_diagnostics`).
+        row may have a null ``intensity``. Minimal by design; :meth:`feature_link_diagnostics`
+        counts them, and ``qpxc validate --semantic`` warns when they are many.
         """
         self._require_feature_pg("features_without_pg_link")
         self._register_feature_pg_link_view()

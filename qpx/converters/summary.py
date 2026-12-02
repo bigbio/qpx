@@ -3,9 +3,10 @@
 Emitted at the end of every ``qpxc convert <tool>`` run so the operator sees, at
 a glance, what the conversion produced: row counts for the PSM / feature / pg
 views and the number of distinct peptidoforms (and, when cheap, proteins and
-genes). The share of features that link to a pg row is left to
-``qpxc validate --semantic`` (:meth:`qpx.dataset.Dataset.feature_link_diagnostics`):
-the softlink join it takes was most of the summary's time.
+genes). The counts of features that link to pg rows and PSMs are left to
+:meth:`qpx.dataset.Dataset.feature_link_diagnostics`, from which ``qpxc validate
+--semantic`` warns when few features link to a pg row: the softlink join they
+take was most of the summary's time.
 
 Everything is computed with DuckDB ``COUNT`` / ``COUNT(DISTINCT ...)`` over the
 registered views (fast, and identical on the local and S3 read paths); whole
