@@ -7,7 +7,9 @@ import pandas as pd
 import pytest
 from click.testing import CliRunner
 
-from qpx.cli.main import qpx_main
+from qpx.cli.main import _empty_caches, qpx_main
+from qpx.converters.cdap.base_adapter import CdapBaseAdapter
+from qpx.converters.ptm import _from_proforma_cached
 
 # ---------------------------------------------------------------------------
 # Convert
@@ -641,3 +643,13 @@ class TestRenamedOptions:
         result = CliRunner().invoke(qpx_main, ["convert", "sdrf", "--compression", "zstd", "--help"])
         _assert_help(result, "--sdrf-file")
         assert "WARNING: --compression is deprecated and ignored" in result.stderr
+
+
+def test_exiting_empties_the_caches_of_functions_and_static_methods():
+    """The caches emptied as qpxc exits include a static method's, which its class holds."""
+    parse_protein_text = vars(CdapBaseAdapter)["_parse_protein_text"].__func__
+    parse_protein_text("P12345")
+    _from_proforma_cached("PEPTIDE", "PEPTIDE")
+    _empty_caches()
+    assert parse_protein_text.cache_info().currsize == 0
+    assert _from_proforma_cached.cache_info().currsize == 0
