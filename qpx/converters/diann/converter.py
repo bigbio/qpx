@@ -20,6 +20,7 @@ from qpx.core.engine import create_connection
 from qpx.core.files import decompressed_sizes
 from qpx.core.memory import active_limit, hold_less_freed_memory
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
+from qpx.writers.run_batches import sort_run_batches
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,12 @@ class DiaNNConverter(BaseOrchestrator):
             self._ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=PG))
             cols = adapter.get_table_columns("report")
             self._resolved_mappings_by_view[PG] = resolve_columns(get_field_mappings("diann", "pg"), cols)
+        # The adapter writes a few dozen runs at a time, fewer rows than a row group: a
+        # protein query would read every group. Batches of runs sorted by protein serve
+        # both protein and run queries (see RUN_BATCH). A report without rows gives no file.
+        pg_path = output_folder / f"{prefix}.pg.parquet"
+        if pg_path.is_file():
+            sort_run_batches(pg_path, "anchor_run", ("anchor_protein", "anchor_run", "label", "pg_id"))
         self._written_views.append(PG)
         logger.info("DIA-NN PG conversion complete")
 

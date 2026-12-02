@@ -309,8 +309,14 @@ Sorts a dataset's views for publishing, and writes them in row groups with a pag
 qpxc transform relayout --dataset ./qpx_output --output-folder ./qpx_sorted
 
 # One view, by chosen columns
-qpxc transform relayout --dataset ./qpx_output --in-place \\
+qpxc transform relayout --dataset ./qpx_output --in-place \
     --view psm --sort-by run_file_name,scan
+
+# feature and pg by protein alone, instead of by batches of runs and then protein
+qpxc transform relayout --dataset ./qpx_output --in-place \
+    --view feature --sort-by anchor_protein,peptidoform,charge,run_file_name
+qpxc transform relayout --dataset ./qpx_output --in-place \
+    --view pg --sort-by anchor_protein,grouped_runs,label
 ```
 
 The ids of a sorted feature, pg or psm view are numbered 1, 2, 3, … in the new row order, and the columns that hold them follow. relayout keeps the physical layout of name-value columns and rounds measured values to the precision of the measurement; see [Physical Layout](../spec/serialization.md#physical-layout). If the dataset records integrity, its checksums are refreshed for the rewritten files, and its h5mu is built again when feature or pg is sorted.

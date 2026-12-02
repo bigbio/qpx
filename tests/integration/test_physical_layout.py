@@ -11,6 +11,7 @@ from click.testing import CliRunner
 from qpx.cli.main import qpx_main
 from qpx.dataset import Dataset
 from qpx.transforms.mantissa import round_table
+from qpx.transforms.relayout import DEFAULT_SORT_KEYS, relayout_dataset
 from qpx.writers import encoding
 from qpx.writers.encoding import ROW_GROUP_BYTES, ROW_GROUP_ROWS, SampledParquetWriter, parquet_write_options, row_group_rows
 from qpx.writers.feature import FeatureWriter
@@ -18,6 +19,7 @@ from qpx.writers.fragment import FragmentWriter
 from qpx.writers.ontology import OntologyWriter
 from qpx.writers.pg import PgWriter
 from qpx.writers.psm import PsmWriter
+from qpx.writers.run_batches import sort_run_batches
 from qpx.writers.xic import XicWriter
 from tests.conftest import make_feature_record, make_pg_record, make_psm_record, make_xic_record
 
@@ -145,6 +147,45 @@ def test_relayout_sorts_rows_renumbers_ids_and_refreshes_integrity(tmp_path):
         assert not any(dataset.verify_integrity().values())
 
 
+def _pg_in_run_order(folder, runs, proteins):
+    """A pg view of every protein in every run, written run after run as a converter writes it."""
+    folder.mkdir()
+    with PgWriter(folder / "rb.pg.parquet") as writer:
+        writer.write_batch([make_pg_record(anchor_protein=protein, run_file_name=run) for run in runs for protein in proteins])
+    return folder / "rb.pg.parquet"
+
+
+def test_run_batches_sort_proteins_within_batches_of_runs(tmp_path):
+    """Runs in name order make batches of eight row groups; rows sort by protein within one, and relayout keeps the order."""
+    runs, proteins = [f"run_{index:02d}" for index in range(10)], ["P3", "P1", "P2"]
+    path = _pg_in_run_order(tmp_path / "converted", runs, proteins)
+    before = pq.read_table(path)
+    volatile = (b"ARROW:schema", b"uuid", b"creation_date")
+    footer = {key: value for key, value in pq.read_metadata(path).metadata.items() if key not in volatile}
+
+    sort_run_batches(path, "anchor_run", ("anchor_protein", "anchor_run", "label", "pg_id"), row_group_size=1)
+
+    after = pq.read_table(path)
+    # Three rows a run and eight a batch: a run belongs to the batch its first row falls in.
+    batch = {run: 3 * index // 8 for index, run in enumerate(runs)}
+    keys = [(batch[row["anchor_run"]], row["anchor_protein"], row["anchor_run"]) for row in after.to_pylist()]
+    assert keys == sorted(keys)
+    assert len({key[0] for key in keys}) == 4
+    assert sorted(map(repr, after.to_pylist())) == sorted(map(repr, before.to_pylist()))
+    assert footer.items() <= pq.read_metadata(path).metadata.items()
+
+    # relayout cuts the same batches from the converter's order and from the writer's.
+    for source in (path.parent, _pg_in_run_order(tmp_path / "unsorted", runs, proteins).parent):
+        staging = tmp_path / f"staged_{source.name}"
+        staging.mkdir()
+        relayout_dataset(source, "rb", staging, {"pg": DEFAULT_SORT_KEYS["pg"]}, row_group_size=1)
+        relayouted = pq.ParquetFile(staging / "rb.pg.parquet")
+        order = relayouted.read(columns=["anchor_run", "anchor_protein"]).to_pylist()
+        assert order == after.select(["anchor_run", "anchor_protein"]).to_pylist()
+        assert relayouted.schema_arrow.metadata[b"qpx.sort_order"] == b"run_batch,anchor_protein,grouped_runs,label"
+        assert not relayouted.metadata.row_group(0).sorting_columns
+
+
 def test_relayout_row_groups_may_exceed_the_writers_default(tmp_path, monkeypatch):
     """--row-group-size is honoured above the default rows per group, made small here."""
     monkeypatch.setattr(encoding, "ROW_GROUP_ROWS", 20)
@@ -218,6 +259,34 @@ def _relayout(source, target, *arguments):
         catch_exceptions=False,
     )
     assert result.exit_code == 0, result.output
+
+
+def test_relayout_sorts_features_within_run_batches(tmp_path):
+    """Relayout groups feature rows into batches by run_file_name."""
+    source = tmp_path / "features"
+    source.mkdir()
+    runs = [f"run_{index:02d}" for index in range(10)]
+    peptides = ["CCCK", "AAAK", "VVVK"]
+    with FeatureWriter(source / "rb.feature.parquet") as writer:
+        writer.write_batch(
+            [
+                make_feature_record(sequence=peptide, peptidoform=peptide, run_file_name=run)
+                for run in reversed(runs)
+                for peptide in peptides
+            ]
+        )
+
+    target = tmp_path / "sorted"
+    sort_by = "run_batch,peptidoform,run_file_name"
+    _relayout(source, target, "--view", "feature", "--sort-by", sort_by, "--row-group-size", "1")
+
+    relayouted = pq.ParquetFile(target / "rb.feature.parquet")
+    assert relayouted.schema_arrow.metadata[b"qpx.sort_order"] == sort_by.encode()
+    # Three rows per run, with each run assigned to the eight-row batch where it starts.
+    batches = (runs[:3], runs[3:6], runs[6:8], runs[8:])
+    assert relayouted.read(columns=["run_file_name", "peptidoform"]).to_pylist() == [
+        {"run_file_name": run, "peptidoform": peptide} for batch in batches for peptide in sorted(peptides) for run in batch
+    ]
 
 
 def test_relayout_renumbers_ids_and_the_references_to_them(tmp_path):

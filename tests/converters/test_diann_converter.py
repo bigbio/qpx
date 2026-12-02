@@ -355,6 +355,13 @@ class TestDiaNNPgConversion:
         errors = PgSchema.validate(pg_table)
         assert not errors, f"Schema validation errors: {errors}"
 
+    def test_rows_sort_by_protein_within_a_batch_of_runs(self, pg_table):
+        """The fixture's runs make one batch, so its rows sort by protein, then run, label and id."""
+        rows = pg_table.select(["anchor_protein", "anchor_run", "grouped_runs", "label", "pg_id"]).to_pylist()
+        assert [row["anchor_run"] for row in rows] == [row["grouped_runs"][0] for row in rows]
+        keys = [(row["anchor_protein"], row["anchor_run"], row["label"], row["pg_id"]) for row in rows]
+        assert keys == sorted(keys)
+
 
 def test_plexdia_pg_preserves_each_channel_quantity(tmp_path):
     """Protein-group aggregation must not discard all but the first channel."""
