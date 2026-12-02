@@ -33,6 +33,8 @@ _INTEGER_ENCODINGS = (_DICTIONARY, _PLAIN, "DELTA_BINARY_PACKED")
 _OTHER_ENCODINGS = (_DICTIONARY, _PLAIN)
 # Strings keep the dictionary readers group and filter on unless PLAIN is more than 20% smaller.
 _STRING_PLAIN_RATIO = 0.8
+# Columns tried with one encoding share a trial write up to this many bytes, a wider one having its own.
+_TRIAL_BYTES = 1024 * 1024
 
 
 def _leaf_types(schema: pa.Schema) -> dict[str, pa.DataType]:
@@ -67,7 +69,7 @@ def _candidates(dtype: pa.DataType) -> tuple[str, ...]:
 
 
 def _leaf_sizes(sample: pa.Table, encoding: str, leaves: list[str], options: dict) -> dict[str, int]:
-    """Compressed bytes of each of *leaves*, of the one column *sample*, written as one row group with *encoding* on them."""
+    """Compressed bytes of each of *leaves* in *sample*, written as one row group with *encoding* on them."""
     trial = {**options, "write_page_index": False, "use_dictionary": encoding == _DICTIONARY}
     if encoding not in (_DICTIONARY, _PLAIN):
         trial["column_encoding"] = dict.fromkeys(leaves, encoding)
@@ -77,9 +79,10 @@ def _leaf_sizes(sample: pa.Table, encoding: str, leaves: list[str], options: dic
         trial["write_statistics"] = leaves
         if "compression_level" in options:
             trial["compression_level"] = dict.fromkeys(leaves, options["compression_level"])
-    sink = pa.BufferOutputStream()
-    pq.write_table(sample, sink, row_group_size=sample.num_rows, **trial)
-    row_group = pq.read_metadata(pa.BufferReader(sink.getvalue())).row_group(0)
+    metadata = []
+    with pa.MockOutputStream() as sink:
+        pq.write_table(sample, sink, row_group_size=sample.num_rows, metadata_collector=metadata, **trial)
+    row_group = metadata[0].row_group(0)
     release_freed_memory()
     written = {
         row_group.column(i).path_in_schema: row_group.column(i).total_compressed_size for i in range(row_group.num_columns)
@@ -87,23 +90,43 @@ def _leaf_sizes(sample: pa.Table, encoding: str, leaves: list[str], options: dic
     return {leaf: written[leaf] for leaf in leaves}
 
 
+def _trial_groups(sample: pa.Table, tried: dict[str, dict[str, list[str]]]) -> list[tuple[int, str, list[str], list[str]]]:
+    """Group small columns tested with the same encoding and start the largest writes first."""
+    column_sizes = {name: sample.column(name).nbytes for name in sample.column_names}
+    groups = []
+    for encoding, columns in tried.items():
+        size, names, leaves = 0, [], []
+        for name, paths in columns.items():
+            column_size = column_sizes[name]
+            if names and size + column_size > _TRIAL_BYTES:
+                groups.append((size, encoding, names, leaves))
+                size, names, leaves = 0, [], []
+            size += column_size
+            names.append(name)
+            leaves.extend(paths)
+        if names:
+            groups.append((size, encoding, names, leaves))
+    return sorted(groups, key=lambda group: group[0], reverse=True)
+
+
 def _smallest_encodings(schema: pa.Schema, sample: pa.Table, options: dict) -> dict[str, str]:
     """The encoding of each leaf of *schema* that measures smallest on *sample*.
 
-    A column chunk is encoded on its own, so each top-level column is tried
-    alone, the trials on as many threads as row groups are encoded on: more
-    threads gain no time, and each keeps an allocator arena of its own.
+    A column chunk is encoded on its own, so the columns tried with one
+    encoding share trial writes, the trials on as many threads as row groups
+    are encoded on: more threads gain no time, and each keeps an allocator
+    arena of its own.
     """
     types = _leaf_types(schema)
-    tried: dict[tuple[str, str], list[str]] = {}
+    tried: dict[str, dict[str, list[str]]] = {}
     for leaf, dtype in types.items():
         for encoding in _candidates(dtype):
-            tried.setdefault((encoding, leaf.split(".", 1)[0]), []).append(leaf)
+            tried.setdefault(encoding, {}).setdefault(leaf.split(".", 1)[0], []).append(leaf)
     sizes: dict[str, dict[str, int]] = {}
     with ThreadPoolExecutor(max_workers=encoding_threads()) as pool:
         trials = [
-            (encoding, pool.submit(_leaf_sizes, sample.select([column]), encoding, leaves, options))
-            for (encoding, column), leaves in tried.items()
+            (encoding, pool.submit(_leaf_sizes, sample.select(columns), encoding, leaves, options))
+            for _, encoding, columns, leaves in _trial_groups(sample, tried)
         ]
         for encoding, trial in trials:
             sizes.setdefault(encoding, {}).update(trial.result())
