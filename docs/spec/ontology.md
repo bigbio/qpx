@@ -112,7 +112,7 @@ Sample metadata fields map to biological ontologies. These mappings are critical
 
     | QPX field | bionty registry | Example validation |
     |---|---|---|
-    | `organism` | `bt.Organism` | `bt.Organism.from_source(name="Homo sapiens")` |
+    | `organism` | `bt.Organism` | `bt.Organism.from_source(scientific_name="Homo sapiens")` |
     | `organism_part` | `bt.Tissue` | `bt.Tissue.from_source(name="heart")` |
     | `disease` | `bt.Disease` | `bt.Disease.from_source(name="breast cancer")` |
     | `cell_line` | `bt.CellLine` | `bt.CellLine.from_source(name="HeLa")` |
@@ -364,11 +364,11 @@ When building AnnData objects from QPX Parquet files, the `.obs` columns inherit
 
 ### lamindb / bionty
 
-[lamindb](https://lamin.ai/) uses [bionty](https://lamin.ai/docs/bionty) registries to validate biological entities. QPX's sample metadata fields map directly to bionty registries:
+[lamindb](https://lamin.ai/) uses [bionty](https://lamin.ai/docs/bionty) registries to validate biological entities. QPX's sample metadata fields map to these registries:
 
 | QPX field | bionty registry | Ontology source | Example |
 |---|---|---|---|
-| `organism` | `bt.Organism` | NCBI Taxonomy | `Homo sapiens` → NCBITaxon:9606 |
+| `organism` | `bt.Organism` (by `scientific_name`) | NCBI Taxonomy | `Homo sapiens` → NCBITaxon:9606 |
 | `organism_part` | `bt.Tissue` | UBERON | `heart` → UBERON:0000948 |
 | `disease` | `bt.Disease` | MONDO | `breast cancer` → MONDO:0007254 |
 | `cell_type` | `bt.CellType` | Cell Ontology | `T cell` → CL:0000084 |
@@ -376,43 +376,34 @@ When building AnnData objects from QPX Parquet files, the `.obs` columns inherit
 | `sex` | --- | PATO | `female` → PATO:0000383 |
 | `developmental_stage` | `bt.DevelopmentalStage` | HsapDv | --- |
 
-This means QPX datasets can be registered in lamindb with validated, ontology-backed annotations:
+A name matches only where it equals a name or synonym in the registry's source. So each of these fields has an `_accession` column beside it with the accessions the SDRF gives (see [Ontology accessions](sample.md#ontology-accessions)), which match exactly, though only in a registry whose source holds their ontology: an EFO disease id is not in the MONDO source of `bt.Disease`. The SDRF of PXD030304 gives the Cellosaurus ids of its 949 cell lines, and all 942 distinct ids matched; it gives no disease ids, and of its 201 disease names 169 matched a MONDO name or synonym and 32 did not.
 
 ```python
-import lamindb as ln
 import bionty as bt
-import anndata as ad
+import lamindb as ln
+import pyarrow.parquet as pq
 
-# Read QPX AnnData
-adata = ad.read_h5ad("PXD014414.ae.h5ad")
+samples = pq.read_table("PXD030304.sample.parquet").to_pandas()
 
-# Validate against bionty registries
-bt.Organism.from_source(name="Homo sapiens")
-bt.Tissue.from_source(name="heart")
-bt.Disease.from_source(name="breast cancer")
+# By accession where the SDRF gives one, by name or synonym where it does not;
+# bt.Disease.inspect(names, field="name") lists the names that match nothing.
+ids = samples["cell_line_accession"].dropna().str.split("; ").explode().unique()
+cell_lines = bt.CellLine.from_values(ids, field="ontology_id")
+diseases = bt.Disease.from_values(samples["disease"].dropna().unique(), field="name")
+organisms = bt.Organism.from_values(samples["organism"].unique(), field="scientific_name")
+for records in (cell_lines, diseases, organisms):
+    ln.save(records)
 
-# Register as a lamindb artifact with validated metadata
-artifact = ln.Artifact.from_anndata(adata, description="PXD014414 absolute expression")
-artifact.save()
+# Register a view and link it to the terms
+artifact = ln.Artifact("PXD030304.sample.parquet", key="PXD030304/sample.parquet").save()
+artifact.cell_lines.add(*cell_lines)
+artifact.diseases.add(*diseases)
+artifact.organisms.add(*organisms)
 ```
 
 ### Parquet views and lamindb
 
-The Parquet data views (`psm`, `feature`, `pg`, `mz`) can also be registered as lamindb artifacts. The ontology mapping allows lamindb to understand what each field represents:
-
-```python
-import lamindb as ln
-
-# Register Parquet files as artifacts
-artifact = ln.Artifact("PXD014414.feature.parquet", description="PXD014414 features")
-artifact.save()
-
-# Link to biological context via validated sample metadata
-artifact.organisms.add(bt.Organism.from_source(name="Homo sapiens"))
-artifact.tissues.add(bt.Tissue.from_source(name="heart"))
-```
-
-The key benefit: because QPX defines clear ontology mappings for sample metadata, lamindb can automatically validate and link QPX datasets to the correct biological entities in its registry. No manual curation of field semantics is needed.
+The Parquet data views (`psm`, `feature`, `pg`, `mz`) are registered the same way, as `ln.Artifact("PXD030304.pg.parquet", key="PXD030304/pg.parquet")`, and linked to the terms of their samples; `ln.Artifact.from_anndata()` registers the AnnData files. A sample field without accessions still needs its unmatched names curated.
 
 ---
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from functools import cached_property
+from itertools import zip_longest
 from pathlib import Path
 
 from qpx.converters.base import BaseConverter
@@ -66,6 +67,7 @@ _COL_ORGANISM = "characteristics[organism]"
 _COL_ORGANISM_PART = "characteristics[organism part]"
 _COL_DISEASE = "characteristics[disease]"
 _COL_CELL_LINE = "characteristics[cell line]"
+_COL_CELLOSAURUS = "characteristics[cellosaurus accession]"
 _COL_CELL_TYPE = "characteristics[cell type]"
 _COL_SEX = "characteristics[sex]"
 _COL_AGE = "characteristics[age]"
@@ -106,6 +108,15 @@ _REQUIRED_SAMPLE_FIELDS = {
     "organism": _COL_ORGANISM,
     "organism_part": _COL_ORGANISM_PART,
 }
+_OPTIONAL_SAMPLE_TERMS = {
+    "disease": _COL_DISEASE,
+    "cell_line": _COL_CELL_LINE,
+    "cell_type": _COL_CELL_TYPE,
+    "sex": _COL_SEX,
+    "developmental_stage": _COL_DEV_STAGE,
+    "ancestry": _COL_ANCESTRY,
+}
+_SAMPLE_TERM_FIELDS = _REQUIRED_SAMPLE_FIELDS.keys() | _OPTIONAL_SAMPLE_TERMS.keys()
 
 # Run fields whose SDRF values are ontology terms
 _RUN_TERM_COLUMNS = {
@@ -185,6 +196,43 @@ def _merge_characteristic_values(group: pd.DataFrame, columns: list[str]) -> str
     return _join_values(meaningful or vals)
 
 
+def _sample_term(value: str, cellosaurus: str | None) -> tuple[str | None, str | None]:
+    """Read the name and accession from one SDRF cell and its separate Cellosaurus column."""
+    name = str(value) if pd.notna(value) else None
+    keys = parse_sdrf_kv(name) if name is not None else {}
+    accession = keys.get("AC")
+    if _is_sentinel(accession):
+        accession = str(cellosaurus).strip() if pd.notna(cellosaurus) else None
+    return keys.get("NT", name), None if _is_sentinel(accession) else accession
+
+
+def _sample_term_values(
+    group: pd.DataFrame,
+    columns: list[str],
+    cellosaurus_columns: list[str] | None = None,
+    *,
+    omit_sentinels: bool = False,
+) -> tuple[str | None, str | None]:
+    """Join complete term pairs in SDRF row order, omitting incomplete accession strings."""
+    values = group[columns].to_numpy()
+    if cellosaurus_columns:
+        accessions = group[cellosaurus_columns].to_numpy()
+        # Repeated headers correspond by position within each SDRF row.
+        pairs = dict.fromkeys(
+            _sample_term(value, accession) for row, ids in zip(values, accessions) for value, accession in zip_longest(row, ids)
+        )
+    else:
+        pairs = dict.fromkeys(_sample_term(value, None) for value in pd.unique(values.ravel()))
+    pairs.pop((None, None), None)
+    terms = list(pairs)
+    if omit_sentinels:
+        terms = [term for term in terms if not _is_sentinel(term[0])] or terms
+    names = [name for name, _ in terms if name is not None]
+    ids = [ac for _, ac in terms]
+    complete = len(names) in (0, len(terms)) and all(ids)
+    return _join_values(names), _join_values(ids) if complete else None
+
+
 def _add_unique_run_label(
     seen_labels: dict[str, tuple[str, str]],
     run_file: str,
@@ -206,13 +254,8 @@ def _sample_characteristic_maps(sdrf_df: pd.DataFrame, skip_empty_properties: bo
     """Resolve standard and extra sample characteristic columns."""
     # Optional fields — only written when SDRF has meaningful values
     _optional_fields = {
-        "disease": _COL_DISEASE,
-        "cell_line": _COL_CELL_LINE,
-        "cell_type": _COL_CELL_TYPE,
-        "sex": _COL_SEX,
+        **_OPTIONAL_SAMPLE_TERMS,
         "age": _COL_AGE,
-        "developmental_stage": _COL_DEV_STAGE,
-        "ancestry": _COL_ANCESTRY,
         "individual": _COL_INDIVIDUAL,
     }
 
@@ -234,6 +277,7 @@ def _sample_characteristic_maps(sdrf_df: pd.DataFrame, skip_empty_properties: bo
         | {
             "characteristics[sample description",
             _COL_BIO_REP,
+            _COL_CELLOSAURUS,
         }
     )
     extra_char_cols = [
@@ -247,6 +291,36 @@ def _sample_characteristic_maps(sdrf_df: pd.DataFrame, skip_empty_properties: bo
         if col.startswith("factor value["):
             extra_col_map.setdefault(f"factor_{_normalize_char_name(col)}", []).append(col)
     return char_map, extra_col_map
+
+
+def _sample_characteristics(
+    group: pd.DataFrame, char_map: dict[str, str], extra_col_map: dict[str, list[str]], cellosaurus_columns: list[str]
+) -> dict[str, str | None]:
+    """Build the characteristics and any complete accession columns for one sample."""
+    record = {}
+    for name, pattern in char_map.items():
+        if name in _SAMPLE_TERM_FIELDS:
+            columns = [column for column in group.columns if pattern in column]
+            fallback = cellosaurus_columns if name == "cell_line" else None
+            value, accession = _sample_term_values(group, columns, fallback)
+            record[name] = value
+            if accession is not None:
+                record[f"{name}_accession"] = accession
+        else:
+            record[name] = _join_values(_collect_column_values(group, pattern))
+    if cellosaurus_columns and "cell_line" not in char_map:
+        _, accession = _sample_term_values(group, [], cellosaurus_columns)
+        if accession is not None:
+            record["cell_line_accession"] = accession
+    for name, columns in extra_col_map.items():
+        if columns[0].startswith("characteristics["):
+            value, accession = _sample_term_values(group, columns, omit_sentinels=True)
+            record[name] = value
+            if accession is not None:
+                record[f"{name}_accession"] = accession
+        else:
+            record[name] = _merge_characteristic_values(group, columns)
+    return record
 
 
 def _run_samples(group: pd.DataFrame, run_file: str) -> list[dict]:
@@ -441,35 +515,31 @@ class SdrfConverter(BaseConverter):
         """
 
         char_map, extra_col_map = _sample_characteristic_maps(sdrf_df, skip_empty_properties)
-        extra_column_names = sorted(extra_col_map)
+        cellosaurus_columns = [column for column in sdrf_df.columns if _COL_CELLOSAURUS in column]
+        desc_col = "characteristics[sample description"
+        keep_description = not (skip_empty_properties and _all_sentinels(sdrf_df, desc_col))
 
         sample_groups = sdrf_df.groupby(_COL_SOURCE_NAME)
 
         records: list[dict] = []
         for sample_name, group in sample_groups:
-            rec: dict = {"sample_accession": str(sample_name)}
-
-            # Standard fields -> scalar strings
-            for field_name, col_pattern in char_map.items():
-                vals = _collect_column_values(group, col_pattern)
-                rec[field_name] = _join_values(vals)
+            rec = {
+                "sample_accession": str(sample_name),
+                **_sample_characteristics(group, char_map, extra_col_map, cellosaurus_columns),
+            }
             blank = [field for field in _REQUIRED_SAMPLE_FIELDS if not rec[field]]
             for field_name in blank:
                 self.logger.warning("Sample %s has no %s in the SDRF; writing 'not available'", sample_name, field_name)
                 rec[field_name] = "not available"
 
             # Free-text description
-            desc_col = "characteristics[sample description"
-            if not (skip_empty_properties and _all_sentinels(sdrf_df, desc_col)):
-                desc_vals = _collect_column_values(group, desc_col)
-                rec["sample_description"] = _join_values(desc_vals)
-
-            # Extra characteristics -> individual columns
-            for norm_name, sdrf_cols in extra_col_map.items():
-                rec[norm_name] = _merge_characteristic_values(group, sdrf_cols)
-
+            if keep_description:
+                rec["sample_description"] = _join_values(_collect_column_values(group, desc_col))
             records.append(rec)
 
+        extra_ids = {f"{name}_accession" for name in extra_col_map}
+        written_fields = {name for record in records for name in record}
+        extra_column_names = sorted(extra_col_map.keys() | (extra_ids & written_fields))
         with SampleWriter(
             output_path,
             creator=creator,

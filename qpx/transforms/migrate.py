@@ -17,6 +17,7 @@ import pyarrow.parquet as pq
 from qpx.converters.channel_labels import normalize_label
 from qpx.converters.ontology_util import dedupe_ontology_entries, reconcile_ontology_entries, refresh_ontology_entries
 from qpx.converters.ptm import _add_nterm_dash, _unimod_title_of, name_to_unimod, normalize_peptidoform
+from qpx.converters.sdrf import _is_sentinel
 from qpx.converters.utils import canonical_accession
 from qpx.core.engine import create_connection
 from qpx.core.scores import field_ontology_entries
@@ -274,6 +275,28 @@ def _mz_row(record: dict) -> dict:
     return {**record, "scan": [scan] if isinstance(scan, int) else scan}
 
 
+# The SDRF converter kept characteristics[cellosaurus accession] as an extra sample column.
+_CELLOSAURUS = "cellosaurus_accession"
+
+
+def _sample_row(record: dict) -> dict:
+    """The old ``cellosaurus_accession`` becomes ``cell_line_accession``, one accession per ``cell_line`` name.
+
+    A sample whose cell line was spelled two ways in its SDRF rows has one accession for
+    both names, which the converter now repeats; other counts that differ give none.
+    """
+    row = dict(record)
+    accession = row.pop(_CELLOSAURUS, None)
+    if _is_sentinel(accession) or row.get("cell_line_accession") is not None:
+        return row
+    names, ids = (row.get("cell_line") or "").split("; "), accession.split("; ")
+    if len(ids) == 1:
+        ids *= len(names)
+    if len(ids) == len(names):
+        row["cell_line_accession"] = "; ".join(ids)
+    return row
+
+
 _ROW_MIGRATIONS = {
     "feature": lambda record: [_identity_row(record)],
     "psm": lambda record: [_psm_row(record)],
@@ -281,6 +304,7 @@ _ROW_MIGRATIONS = {
     "run": lambda record: [_run_row(record)],
     "dataset": lambda record: [_dataset_row(record)],
     "mz": lambda record: [_mz_row(record)],
+    "sample": lambda record: [_sample_row(record)],
 }
 
 
@@ -330,7 +354,7 @@ def _extra_column_options(writer_class, source: Path) -> dict:
     """The writer option keeping the source columns outside the schema, such as the SDRF characteristics of a sample."""
     schema = writer_class.view_schema()
     known = set(schema.get_arrow_schema().names)
-    extra = [name for name in pq.read_schema(source).names if name not in known]
+    extra = [name for name in pq.read_schema(source).names if name not in known and name != _CELLOSAURUS]
     refused = schema.undeclared_columns(extra)
     kept = [name for name in extra if name not in refused]
     if not kept:

@@ -697,6 +697,27 @@ def test_sdrf_characteristics_and_msnet_consensus_support_are_kept(old_dataset, 
     assert scores == [{"score_name": "consensus_support", "score_value": 0.75, "higher_better": None}]
 
 
+def test_the_cellosaurus_column_becomes_the_cell_line_accession(old_dataset, tmp_path):
+    """One accession per cell line name: a name spelled two ways repeats it, other counts that differ give none."""
+    cell_lines = [
+        ("HeLa", "CVCL_0030"),
+        ("SNB-19; SNB19", "CVCL_0535"),
+        ("A; B; C", "CVCL_0001; CVCL_0002"),
+        ("HeLa", "not available"),
+    ]
+    rows = [
+        {**make_sample_record(f"S{index}"), "cell_line": name, "cellosaurus_accession": accession}
+        for index, (name, accession) in enumerate(cell_lines)
+    ]
+    _write(old_dataset / "old.sample.parquet", rows)
+    out = tmp_path / "new"
+    migrate_dataset(old_dataset, out)
+
+    table = pq.read_table(out / "old.sample.parquet")
+    assert "cellosaurus_accession" not in table.column_names
+    assert table.column("cell_line_accession").to_pylist() == ["CVCL_0030", "CVCL_0535; CVCL_0535", None, None]
+
+
 def test_an_msnet_psm_convert_msnet_never_read_takes_its_columns(tmp_path):
     """The MSNet layout scripts/convert_msnet.py reads, without a footer, becomes what it writes."""
     folder = tmp_path / "msnet"
