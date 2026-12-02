@@ -410,11 +410,15 @@ def _term_pairs(group: pd.DataFrame, column: str) -> list[tuple[str, str]]:
 
 
 def _extra_run_comment_columns(columns) -> dict[str, list[str]]:
-    """``x_sdrf_<name>`` for each unmapped ``comment[...]`` column, with the SDRF columns that fill it."""
+    """``x_sdrf_<name>`` for each unmapped ``comment[...]`` column, with the SDRF columns that fill it.
+
+    A repeated header, such as one ``comment[sdrf template]`` per template, arrives numbered by pandas
+    (``comment[sdrf template].1``) and fills the same column.
+    """
     extra: dict[str, list[str]] = {}
     for column in columns:
-        match = re.fullmatch(r"comment\[(.+)\]", column)
-        if not match or column in _KNOWN_RUN_COMMENT_COLUMNS or column.startswith(_COL_MOD_PARAM):
+        match = re.fullmatch(r"comment\[(.+)\](?:\.\d+)?", column)
+        if not match or f"comment[{match.group(1)}]" in _KNOWN_RUN_COMMENT_COLUMNS or column.startswith(_COL_MOD_PARAM):
             continue
         name = _normalize_char_name(f"characteristics[{match.group(1)}]")
         if name:

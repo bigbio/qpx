@@ -69,6 +69,17 @@ def test_unrecognized_comment_columns_are_kept_per_run(tmp_path):
     ]
 
 
+def test_repeated_comment_columns_fill_one_run_column(tmp_path):
+    """Every repeated unmapped comment column is kept, as SDRF declares one template per column."""
+    rows, _ = _convert_sdrf(
+        tmp_path,
+        ["source name", "comment[data file]", "comment[label]", "comment[sdrf template]", "comment[sdrf template]"],
+        [["S1", "run_01.raw", "label free sample", "NT=ms-proteomics;VV=v1.1.0", "NT=dia-acquisition;VV=v1.1.0"]],
+    )
+
+    assert rows[0]["x_sdrf_sdrf_template"] == "NT=ms-proteomics;VV=v1.1.0; NT=dia-acquisition;VV=v1.1.0"
+
+
 def test_zero_padded_source_names_are_preserved_in_sample_and_run_outputs(tmp_path):
     """Source names remain distinct text identifiers, while biological replicates are integers."""
     sdrf = tmp_path / "zero_padded.sdrf.tsv"
