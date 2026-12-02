@@ -1,9 +1,48 @@
-"""Evidence-table fields recording how MaxQuant identified and isolated a feature, and msms.txt peak annotations."""
+"""The evidence.txt columns loaded, the fields recording how MaxQuant identified a feature, and msms.txt peak annotations."""
 
 import re
 from typing import Optional
 
+from qpx.converters.mappings import get_field_mappings
+from qpx.converters.maxquant.constants import MQ_LABEL_LETTERS
 from qpx.converters.utils import safe_float
+
+# The evidence.txt columns the features read, besides the reporter intensities and site probabilities; a column read
+# must be listed here, as the others are not loaded. The ratio columns of every pair of SILAC labels are kept, as the
+# labels come from the ratio columns present (ratio_letters).
+_EVIDENCE_COLUMNS = frozenset(
+    (
+        *(column for columns in get_field_mappings("maxquant", "feature").values() for column in columns),
+        "Type",
+        "id",
+        "Experiment",
+        "Proteins",
+        "Protein group IDs",
+        "Labeling State",
+        "PIF",
+        "CCS",
+        "Match score",
+        "Match q-value",
+        "Match time difference",
+        "Match m/z difference",
+        "LFQ intensity",
+        "MS/MS count",
+        *(f"Intensity {letter}" for letter in MQ_LABEL_LETTERS),
+        *(
+            f"Ratio {letter}/{denominator}{suffix}"
+            for letter in MQ_LABEL_LETTERS
+            for denominator in MQ_LABEL_LETTERS
+            for suffix in ("", " normalized")
+        ),
+    )
+)
+# The evidence.txt columns loaded: those listed, in any letter case, as DuckDB binds a column name the SQL reads
+# (identified_states' "Labeling State", say) in any case; every reporter intensity column, as their number sizes the
+# plex; and every site probability column.
+LOADED_EVIDENCE_COLUMN = (
+    "lower(c) IN (" + ", ".join(f"'{name.lower()}'" for name in sorted(_EVIDENCE_COLUMNS)) + ") "
+    "OR starts_with(c, 'Reporter intensity') OR ends_with(c, ' Probabilities')"
+)
 
 _SECONDS_PER_MINUTE = 60.0
 # MaxQuant's ``Type`` column. A MULTI-MATCH-MSMS row was fragmented too, but its
