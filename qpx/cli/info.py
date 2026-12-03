@@ -327,7 +327,7 @@ def info_metadata_cmd(
         with qpx.open_dataset(dataset_path) as ds:
             for name in sorted(ds.available_structures):
                 click.echo(f"=== {name} ===")
-                for path in _parquet_files(ds._structures[name]):
+                for path in _parquet_files(getattr(ds, "dataset_meta" if name == "dataset" else name)):
                     _show_parquet_metadata(path)
                     click.echo()
         return
