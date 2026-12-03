@@ -208,6 +208,15 @@ def _sample_term(value: str, cellosaurus: str | None) -> tuple[str | None, str |
     return keys.get("NT", name), None if _is_sentinel(accession) else accession
 
 
+def _merged_terms(pairs) -> list[tuple[str | None, str | None]]:
+    """Make a name given with an accession in one row and without it in another one term."""
+    known = {}
+    for name, accession in pairs:
+        if accession:
+            known.setdefault(name, accession)
+    return list(dict.fromkeys((name, accession or known.get(name)) for name, accession in pairs))
+
+
 def _sample_term_values(
     group: pd.DataFrame,
     columns: list[str],
@@ -226,7 +235,7 @@ def _sample_term_values(
     else:
         pairs = dict.fromkeys(_sample_term(value, None) for value in pd.unique(values.ravel()))
     pairs.pop((None, None), None)
-    terms = list(pairs)
+    terms = _merged_terms(pairs)
     if omit_sentinels:
         terms = [term for term in terms if not _is_sentinel(term[0])] or terms
     names = [name for name, _ in terms if name is not None]

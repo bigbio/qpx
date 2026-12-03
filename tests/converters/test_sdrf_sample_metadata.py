@@ -95,3 +95,12 @@ def test_sample_accessions_keep_pairs_and_skip_missing_ids(tmp_path):
     assert second["treatment_accession"] is None
     assert table.column("organism_part_accession").null_count == table.num_rows
     assert table.column("disease_accession").null_count == table.num_rows
+
+
+def test_a_cell_line_without_an_accession_in_some_rows_keeps_it_from_the_others(tmp_path):
+    header = ["source name", "characteristics[cell line]", "characteristics[cellosaurus accession]"]
+    rows = [["S1", "A", "not available"], ["S1", "B", "CVCL_000B"], ["S1", "A", "CVCL_000A"]]
+    row = _convert_sdrf(tmp_path, header, rows).to_pylist()[0]
+
+    assert row["cell_line"] == "A; B"
+    assert row["cell_line_accession"] == "CVCL_000A; CVCL_000B"
