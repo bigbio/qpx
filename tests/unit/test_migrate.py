@@ -698,11 +698,12 @@ def test_sdrf_characteristics_and_msnet_consensus_support_are_kept(old_dataset, 
 
 
 def test_the_cellosaurus_column_becomes_the_cell_line_accession(old_dataset, tmp_path):
-    """One accession per cell line name: a name spelled two ways repeats it, other counts that differ give none."""
+    """Only a sample with one cell line keeps its accession: the old column does not pair accessions with names."""
     cell_lines = [
         ("HeLa", "CVCL_0030"),
-        ("SNB-19; SNB19", "CVCL_0535"),
-        ("A; B; C", "CVCL_0001; CVCL_0002"),
+        (None, "CVCL_0092"),
+        ("HeLa; MCF-7", "CVCL_0030"),
+        ("A; B", "CVCL_0001; CVCL_0002"),
         ("HeLa", "not available"),
     ]
     rows = [
@@ -715,7 +716,7 @@ def test_the_cellosaurus_column_becomes_the_cell_line_accession(old_dataset, tmp
 
     table = pq.read_table(out / "old.sample.parquet")
     assert "cellosaurus_accession" not in table.column_names
-    assert table.column("cell_line_accession").to_pylist() == ["CVCL_0030", "CVCL_0535; CVCL_0535", None, None]
+    assert table.column("cell_line_accession").to_pylist() == ["CVCL_0030", "CVCL_0092", None, None, None]
 
 
 def test_an_msnet_psm_convert_msnet_never_read_takes_its_columns(tmp_path):

@@ -280,20 +280,17 @@ _CELLOSAURUS = "cellosaurus_accession"
 
 
 def _sample_row(record: dict) -> dict:
-    """The old ``cellosaurus_accession`` becomes ``cell_line_accession``, one accession per ``cell_line`` name.
+    """The old ``cellosaurus_accession`` becomes ``cell_line_accession`` for a sample with one cell line.
 
-    A sample whose cell line was spelled two ways in its SDRF rows has one accession for
-    both names, which the converter now repeats; other counts that differ give none.
+    The old converter collected the accessions apart from the ``cell_line`` names and dropped
+    missing ones, so with several names it cannot tell which accession belongs to which name.
     """
     row = dict(record)
     accession = row.pop(_CELLOSAURUS, None)
     if _is_sentinel(accession) or row.get("cell_line_accession") is not None:
         return row
-    names, ids = (row.get("cell_line") or "").split("; "), accession.split("; ")
-    if len(ids) == 1:
-        ids *= len(names)
-    if len(ids) == len(names):
-        row["cell_line_accession"] = "; ".join(ids)
+    if "; " not in (row.get("cell_line") or "") and "; " not in accession:
+        row["cell_line_accession"] = accession
     return row
 
 
