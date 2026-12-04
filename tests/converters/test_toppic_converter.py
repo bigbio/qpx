@@ -266,9 +266,7 @@ def test_conversion_writes_both_views(tmp_path):
     assert {row["precursor_mass_qscore"] for row in prsm_table.to_pylist()} == {None}
     assert {row["proteoform_mass_source"] for row in prsm_table.to_pylist()} == {None}
     assert {row["charge_array"] for row in prsm_table.to_pylist()} == {None}
-    assert pq.read_schema(out / "run.prsm.parquet").metadata[b"identity_composite"] == (
-        b"run_file_name,scan,peptidoform,charge"
-    )
+    assert pq.read_schema(out / "run.prsm.parquet").metadata[b"identity_composite"] == (b"run_file_name,scan,peptidoform,charge")
     assert pq.read_schema(out / "run.proteoform_composition.parquet").metadata[b"identity_composite"] == (
         b"protein_accession,sequence,protein_start,protein_end,modification_signature,grouped_runs,label"
     )
@@ -643,7 +641,9 @@ def test_reference_proteoform_intensity_takes_priority(tmp_path, reported):
     reference = _write(tmp_path, "reference.xml", xml)
     ToppicConverter().convert(prsm, tmp_path, "run", proteoform_path=reference)
     expected = reported if reported >= 0 else 7665410533.87
-    assert pq.read_table(tmp_path / "run.proteoform_composition.parquet").column("intensity").to_pylist() == pytest.approx([expected])
+    assert pq.read_table(tmp_path / "run.proteoform_composition.parquet").column("intensity").to_pylist() == pytest.approx(
+        [expected]
+    )
 
 
 def test_run_view_includes_reference_proteoforms_without_passing_prsms(tmp_path):

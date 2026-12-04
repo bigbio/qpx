@@ -171,8 +171,12 @@ def test_proteoform_composition_identity_ignores_localisation_ranges(tmp_path):
     for name, record in (("localised", localised), ("ambiguous", ambiguous)):
         with ProteoformCompositionWriter(tmp_path / f"{name}.proteoform_composition.parquet") as writer:
             writer.write_batch([record])
-    localised_id = pq.read_table(tmp_path / "localised.proteoform_composition.parquet").column("proteoform_composition_id")[0].as_py()
-    ambiguous_id = pq.read_table(tmp_path / "ambiguous.proteoform_composition.parquet").column("proteoform_composition_id")[0].as_py()
+    localised_id = (
+        pq.read_table(tmp_path / "localised.proteoform_composition.parquet").column("proteoform_composition_id")[0].as_py()
+    )
+    ambiguous_id = (
+        pq.read_table(tmp_path / "ambiguous.proteoform_composition.parquet").column("proteoform_composition_id")[0].as_py()
+    )
     assert localised_id == ambiguous_id == pid
 
 
@@ -361,9 +365,7 @@ def test_undetermined_termini_must_not_link(tmp_path):
     import qpx
 
     with PrsmWriter(tmp_path / "exp.prsm.parquet") as writer:
-        writer.write_batch(
-            [_prsm(11, termini_determined=False, protein_start=None, protein_end=None, mass_shifts=None)]
-        )
+        writer.write_batch([_prsm(11, termini_determined=False, protein_start=None, protein_end=None, mass_shifts=None)])
     ds = qpx.open_dataset(str(tmp_path))
     try:
         issues = ds.validate(["prsm"], strict=True)["prsm"].issues
