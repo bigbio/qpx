@@ -213,7 +213,8 @@ def _sorted(source: Path, sort_by: tuple[str, ...], *, remaps, renumber, mantiss
     states the keys before the first one; ``qpx.sort_order`` states them all.
     """
     schema = pq.read_schema(source)
-    if RUN_BATCH in sort_by and pq.read_metadata(source).num_rows <= batch_rows:
+    # A view of one batch is sorted by the other keys alone, when there are others.
+    if RUN_BATCH in sort_by and len(sort_by) > 1 and pq.read_metadata(source).num_rows <= batch_rows:
         sort_by = tuple(column for column in sort_by if column != RUN_BATCH)
     _require_sortable(source, schema, sort_by)
     flat = _flat_keys(sort_by, schema)

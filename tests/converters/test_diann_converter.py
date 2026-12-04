@@ -2015,6 +2015,23 @@ def test_diann_convert_under_a_limit_reads_an_empty_report(tmp_path, process_mem
     assert written[0] == written[1]
 
 
+def test_diann_convert_of_an_empty_report_leaves_no_earlier_pg(tmp_path):
+    """A report without rows writes no pg view, and one an earlier conversion left in the folder goes."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    empty = tmp_path / "report.tsv"
+    pd.read_csv(_REPORT, sep="\t", nrows=0).to_csv(empty, sep="\t", index=False)
+    out = tmp_path / "out"
+    for report in (_REPORT, empty):
+        result = CliRunner().invoke(
+            convert, ["diann", "--report-path", str(report), "--sdrf-file", str(_SDRF), "--output-folder", str(out)]
+        )
+        assert result.exit_code == 0, result.output
+    assert not (out / "diann.pg.parquet").exists()
+
+
 def test_diann_convert_without_an_sdrf(tmp_path):
     """A label-free report converts without --sdrf-file to every view but sample and run; a plexDIA one stops."""
     from click.testing import CliRunner

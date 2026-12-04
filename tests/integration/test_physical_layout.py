@@ -16,6 +16,7 @@ from qpx.writers import encoding
 from qpx.writers.encoding import ROW_GROUP_BYTES, ROW_GROUP_ROWS, SampledParquetWriter, parquet_write_options, row_group_rows
 from qpx.writers.feature import FeatureWriter
 from qpx.writers.fragment import FragmentWriter
+from qpx.writers.mz import MzWriter
 from qpx.writers.ontology import OntologyWriter
 from qpx.writers.pg import PgWriter
 from qpx.writers.psm import PsmWriter
@@ -186,6 +187,41 @@ def test_run_batches_sort_proteins_within_batches_of_runs(tmp_path):
         assert not relayouted.metadata.row_group(0).sorting_columns
 
 
+def test_run_batches_under_little_memory_hold_a_run_each(tmp_path):
+    """With little memory for the sort, rows written protein after protein make a batch and row groups per run."""
+    runs, proteins = [f"run_{index:02d}" for index in range(5)], ["P3", "P1", "P2"]
+    path = tmp_path / "rb.pg.parquet"
+    with PgWriter(path) as writer:
+        writer.write_batch([make_pg_record(anchor_protein=protein, run_file_name=run) for protein in proteins for run in runs])
+
+    sort_run_batches(path, "anchor_run", ("anchor_protein", "anchor_run", "label", "pg_id"), memory=1)
+
+    after = pq.ParquetFile(path)
+    rows = after.read(columns=["anchor_run", "anchor_protein"]).to_pylist()
+    assert rows == [{"anchor_run": run, "anchor_protein": protein} for run in runs for protein in sorted(proteins)]
+    assert after.metadata.num_row_groups == len(runs)
+
+
+def test_a_run_batch_sort_that_stops_leaves_the_view_and_nothing_beside_it(tmp_path, monkeypatch):
+    """A sort stopped while it writes, as --max-memory stops one, leaves the view as it was and no parts beside it."""
+    path = tmp_path / "rb.pg.parquet"
+    with PgWriter(path) as writer:
+        writer.write_batch(
+            [make_pg_record(anchor_protein=protein, run_file_name=run) for protein in ("P2", "P1") for run in ("a", "b")]
+        )
+    before = path.read_bytes()
+
+    def stop(*_args, **_kwargs):
+        raise MemoryError("stopped")
+
+    monkeypatch.setattr(SampledParquetWriter, "write_table", stop)
+    with pytest.raises(MemoryError):
+        sort_run_batches(path, "anchor_run", ("anchor_protein", "anchor_run", "label", "pg_id"))
+
+    assert path.read_bytes() == before
+    assert [entry.name for entry in tmp_path.iterdir()] == [path.name]
+
+
 def test_relayout_row_groups_may_exceed_the_writers_default(tmp_path, monkeypatch):
     """--row-group-size is honoured above the default rows per group, made small here."""
     monkeypatch.setattr(encoding, "ROW_GROUP_ROWS", 20)
@@ -287,6 +323,34 @@ def test_relayout_sorts_features_within_run_batches(tmp_path):
     assert relayouted.read(columns=["run_file_name", "peptidoform"]).to_pylist() == [
         {"run_file_name": run, "peptidoform": peptide} for batch in batches for peptide in sorted(peptides) for run in batch
     ]
+
+
+def test_relayout_sorts_a_view_of_one_batch_by_the_run_batch_alone(tmp_path):
+    """--sort-by run_batch alone sorts mz, whose ids are not renumbered, and the footer states the run batch."""
+    source = tmp_path / "spectra"
+    source.mkdir()
+    spectra = [
+        {
+            "id": f"spectrum_{scan}",
+            "run_file_name": run,
+            "scan": [scan],
+            "ms_level": 2,
+            "centroid": True,
+            "scan_start_time": 1.0,
+            "total_ion_current": 10.0,
+            "mz": [100.0],
+            "intensity": [5.0],
+        }
+        for scan, run in enumerate(["run_b", "run_a", "run_b"])
+    ]
+    with MzWriter(source / "rb.mz.parquet") as writer:
+        writer.write_batch(spectra)
+
+    _relayout(source, tmp_path / "sorted", "--view", "mz", "--sort-by", "run_batch")
+
+    relayouted = pq.ParquetFile(tmp_path / "sorted" / "rb.mz.parquet")
+    assert relayouted.schema_arrow.metadata[b"qpx.sort_order"] == b"run_batch"
+    assert sorted(relayouted.read(columns=["id"]).column(0).to_pylist()) == ["spectrum_0", "spectrum_1", "spectrum_2"]
 
 
 def test_relayout_renumbers_ids_and_the_references_to_them(tmp_path):
