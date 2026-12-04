@@ -144,11 +144,17 @@ def prsm_record(prsm: ToppicPrsm, pid: int) -> dict:
     }
 
 
-def _cluster_key(prsm: ToppicPrsm) -> tuple[str, int]:
+# A cluster belongs to one run: the run is the quantification unit, and the
+# composition id hashes it, so a cluster id that repeats across runs must not
+# merge them into one id.
+_ClusterKey = tuple[str, str, int]
+
+
+def _cluster_key(prsm: ToppicPrsm) -> _ClusterKey:
     cluster_id = prsm.proteoform.proteo_cluster_id
     if cluster_id is not None:
-        return ("cluster", cluster_id)
-    return ("composition", proteoform_composition_id(prsm.proteoform, prsm.run_file_name))
+        return ("cluster", prsm.run_file_name, cluster_id)
+    return ("composition", prsm.run_file_name, proteoform_composition_id(prsm.proteoform, prsm.run_file_name))
 
 
 @dataclass(slots=True)
@@ -225,7 +231,7 @@ def _passes_qvalue(qvalue: float | None, cutoff: float | None) -> bool:
     return cutoff is None or (qvalue is not None and qvalue <= cutoff)
 
 
-def _read_clusters(path: str | Path, run_file_name: str | None, max_qvalue: float | None) -> dict[tuple[str, int], _Cluster]:
+def _read_clusters(path: str | Path, run_file_name: str | None, max_qvalue: float | None) -> dict[_ClusterKey, _Cluster]:
     """Choose representatives in file order, taking the best e-value when a cluster repeats."""
     clusters = {}
     for element in iter_prsms(path):
@@ -239,7 +245,7 @@ def _read_clusters(path: str | Path, run_file_name: str | None, max_qvalue: floa
     return clusters
 
 
-def _summarize(clusters: dict[tuple[str, int], _Cluster], from_reference: bool) -> dict[int, _ProteoformSummary]:
+def _summarize(clusters: dict[_ClusterKey, _Cluster], from_reference: bool) -> dict[int, _ProteoformSummary]:
     """Combine distinct TopPIC clusters that share a representative composition."""
     summaries = {}
     for cluster in clusters.values():
@@ -351,7 +357,7 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
         self,
         prsm_path: str | Path,
         path: Path,
-        clusters: dict[tuple[str, int], _Cluster],
+        clusters: dict[_ClusterKey, _Cluster],
         run_file_name: str | None,
         max_qvalue: float | None,
         peaks: MzmlPeaks | None,
@@ -372,7 +378,7 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
                 if cluster is None and key[0] == "composition":
                     if by_composition is None:
                         by_composition = {entry.proteoform_composition_id: entry for entry in clusters.values()}
-                    cluster = by_composition.get(key[1])
+                    cluster = by_composition.get(key[2])
                 if cluster is None:
                     continue
                 record = prsm_record(prsm, cluster.proteoform_composition_id)

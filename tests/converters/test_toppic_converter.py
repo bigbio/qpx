@@ -551,6 +551,31 @@ def test_compositions_of_disjoint_runs_are_separate_units(tmp_path):
     assert len({row["proteoform_composition_id"] for row in rows}) == 2
 
 
+def test_one_cluster_across_two_runs_links_each_prsm_to_its_unit(tmp_path):
+    """A cluster id that repeats in two runs is two units; every PrSM reference resolves."""
+    import qpx
+
+    first, second = PRSM_XML.split("<prsm>")[1:3]
+    second = second.replace("run01_ms2", "run02_ms2")
+    xml = _write(tmp_path, "reference.xml", f"<prsm_list><prsm>{first}<prsm>{second}</prsm_list>")
+    out = tmp_path / "out"
+    ToppicConverter().convert(xml, out, "run", proteoform_path=xml)
+
+    td = pq.read_table(out / "run.proteoform_composition.parquet").to_pylist()
+    rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
+    assert sorted(row["grouped_runs"] for row in td) == [["run01"], ["run02"]]
+    by_unit = {row["grouped_runs"][0]: row["proteoform_composition_id"] for row in td}
+    assert {row["run_file_name"]: row["proteoform_composition_id"] for row in rows} == by_unit
+
+    ds = qpx.open_dataset(str(out))
+    try:
+        results = ds.validate(["prsm", "proteoform_composition"], strict=True)
+    finally:
+        ds.close()
+    assert not results["prsm"].issues
+    assert not results["proteoform_composition"].issues
+
+
 def test_localization_ptm_supplies_the_modification():
     """A PTM can be named by the localization annotation."""
     xml = _prsm_xml([("M.PKR(K)[Phospho]AE.", 1, 6, "NME", [(3, 4, 79.9663, "No PTM", -1)])])
