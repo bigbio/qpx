@@ -161,7 +161,16 @@ class IdentityMixin:
         return table
 
     def identified_table(self, table: pa.Table) -> pa.Table:
-        """*table* with its id column filled as this writer would write it."""
+        """*table* with its id column filled as this writer would write it.
+
+        A table that lacks nullable columns of the schema besides the id, such as one read from a file of an
+        earlier specification, is aligned to the schema first, so the columns derived from the others are filled.
+        A table without a required column is left for validation to reject.
+        """
+        names = set(table.schema.names) | {self._id_field}
+        missing = [field for field in self._relaxed_id_schema() if field.name not in names]
+        if missing and all(field.nullable for field in missing):
+            table = self.align_table_to_schema(table)
         return self._fill_identity_table(table)
 
     def _fill_identity_table(self, table: pa.Table) -> pa.Table:

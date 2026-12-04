@@ -339,7 +339,9 @@ class BaseWriter(IdentityMixin):
 
         For views with a derived identity, the id column is stamped
         (derived from the identity_composite) before validation, so callers may
-        pass tables whose id column is absent or null.
+        pass tables whose id column is absent or null. A table that lacks other
+        columns of the schema, such as one read from a file of an earlier
+        specification, is aligned to the schema first.
         """
         return self._guard(self._write_table, table)
 
@@ -349,7 +351,7 @@ class BaseWriter(IdentityMixin):
             # Written as given: derivation and validation see a null list, so it feeds no typed column.
             field = self.arrow_schema.field(name)
             table = table.set_column(table.schema.get_field_index(name), field, pa.nulls(table.num_rows, field.type))
-        table = self._fill_identity_table(table)
+        table = self.identified_table(table)
         result = self._schema_class.validate_full(table, strict=False)
         if result.errors:
             raise ValueError("Schema validation failed:\n" + "\n".join(issue.message for issue in result.errors))
@@ -596,7 +598,7 @@ class BaseWriter(IdentityMixin):
         Lets a producer know a row's id before writing, for instance to fill
         ``psm.feature_id``. Pass the composite the file will declare.
         """
-        return cls("unused", identity_composite=identity_composite, override_provided_ids=False).identified_table(table)
+        return cls("unused", identity_composite=identity_composite, override_provided_ids=False)._fill_identity_table(table)
 
     @classmethod
     def write_partitioned(
