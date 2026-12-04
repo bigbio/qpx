@@ -395,6 +395,17 @@ def _base_row(**overrides):
     return row
 
 
+def test_cdap_psms_that_all_fail_the_feature_filters_give_no_feature_or_pg(tmp_path):
+    """AmbiguousMatch PSMs make no feature, so no protein group is quantified; the psm view is still written."""
+    _write_psm(tmp_path / "psm", "run_a.psm", [_base_row(AmbiguousMatch="1")])
+
+    CdapConverter().convert(tmp_path / "psm", tmp_path / "out", output_prefix="c")
+
+    written = {path.name for path in (tmp_path / "out").iterdir()}
+    assert "c.psm.parquet" in written
+    assert not {"c.feature.parquet", "c.pg.parquet"} & written
+
+
 def test_cdap_feature_representative_from_single_psm(tmp_path):
     """Representative scan/mz/rt must all come from ONE best PSM (#250).
 

@@ -187,6 +187,10 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
         """Run PG adapter using existing feature.parquet."""
         if PG not in requested:
             return
+        if not feature_path.exists():
+            # No PSM passed the feature filters, such as AmbiguousMatch: no protein group is quantified.
+            logger.warning("No features were written, so the pg view is not written either")
+            return
         with CdapPgAdapter(
             duckdb_memory=self._max_memory,
             duckdb_threads=self._max_cpus,
