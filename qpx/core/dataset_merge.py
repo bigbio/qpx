@@ -27,6 +27,8 @@ ON_COLLISION = ("error", "namespace", "dedupe-identical")
 SOURCE_COLUMN = SOURCE_DATASET_COLUMN
 _BATCH_ROWS = 100_000
 _METADATA_VIEWS = ("dataset", "ontology", "provenance", "pepmap", "protein")
+# Writers rebuild these columns from grouped_runs and pg_accessions.
+_REBUILT_COLUMNS = {"pg": {"anchor_run", "pg_group_id"}, "feature": {"pg_group_id"}}
 _RUN_VIEWS = {
     "feature": "run_file_name",
     "psm": "run_file_name",
@@ -100,7 +102,12 @@ class _Merge:
 
     def _columns(self, name: str, index: int) -> list[str]:
         """The columns of a source's view."""
-        return [row[0] for row in self._conn.execute(sql_build("DESCRIBE $view", view=_quoted(f"{name}_{index}"))).fetchall()]
+        return list(self._column_types(name, index))
+
+    def _column_types(self, name: str, index: int) -> dict[str, str]:
+        """The columns and DuckDB types of a source's view."""
+        rows = self._conn.execute(sql_build("DESCRIBE $view", view=_quoted(f"{name}_{index}"))).fetchall()
+        return {row[0]: row[1] for row in rows}
 
     def _writer_class(self, name: str):
         return self._datasets[0].writer_for(name)[0]
@@ -209,7 +216,7 @@ class _Merge:
         key = self._key_sql(name)
         seen = _quoted(f"merge_seen_{name}")
         source = _quoted(f"{name}_{index}")
-        values = self._shared_values(name, index)
+        values = self._comparison_values(name, index)
         if first:
             create_seen = "CREATE OR REPLACE TEMP TABLE $seen AS SELECT $key, hash($values) AS row_hash FROM $source"
             self._conn.execute(sql_build(create_seen, seen=seen, key=key, values=values, source=source))
@@ -254,13 +261,31 @@ class _Merge:
                 )
         return rows
 
-    def _shared_values(self, name: str, index: int) -> str:
-        """The columns of a source's view that every source has, which tell whether two rows of a key are identical.
+    def _comparison_columns(self, name: str) -> dict[str, str]:
+        """The columns of every source of view *name*, with their types, in one order; not those the writers rebuild."""
+        rebuilt = _REBUILT_COLUMNS.get(name, ())
+        columns: dict[str, str] = {}
+        for index in self._sources(name):
+            for column, dtype in self._column_types(name, index).items():
+                if column not in rebuilt:
+                    columns.setdefault(column, dtype)
+        return columns
 
-        A column some source lacks, such as ``anchor_run`` of a file older than specification 1.4, is no difference.
+    def _comparison_values(self, name: str, index: int) -> str:
+        """The values of a source's rows that tell whether two rows of a key are identical, as SQL.
+
+        Every source gives the columns of all sources, in one order: a column it lacks is null there, and the columns
+        the writers rebuild are left out.
         """
-        shared = set.intersection(*(set(self._columns(name, other)) for other in self._sources(name)))
-        return ", ".join(_quoted(column) for column in self._columns(name, index) if column in shared)
+        present = set(self._columns(name, index))
+        parts = []
+        for column, dtype in self._comparison_columns(name).items():
+            value = _quoted(column) if column in present else f"CAST(NULL AS {dtype})"
+            parts.append(value)
+            # DuckDB hashes a null list like an empty one and a null struct like one of null fields: add the null flag.
+            if dtype.endswith("]") or dtype.startswith("STRUCT("):
+                parts.append(f"{value} IS NULL")
+        return ", ".join(parts)
 
     def _record_seen(self, name: str, index: int) -> None:
         """Remember the keys and row hashes of a written source."""
@@ -271,7 +296,7 @@ class _Merge:
                 "ANTI JOIN $seen s ON $match",
                 seen=_quoted(f"merge_seen_{name}"),
                 key=key,
-                values=self._shared_values(name, index),
+                values=self._comparison_values(name, index),
                 source=_quoted(f"{name}_{index}"),
                 match=self._key_match(name, "a", "s"),
             )

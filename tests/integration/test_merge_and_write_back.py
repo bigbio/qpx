@@ -222,11 +222,11 @@ class TestMergeCollisions:
         assert {(sample["channel_role"], sample["mixture"]) for sample in samples} == {("reference", "plex1")}
 
     def test_dedupe_identical_ignores_a_column_a_source_lacks(self, dataset_dir, tmp_path):
-        """A pg file older than specification 1.4 has no anchor_run; its rows are still copies of the others'."""
+        """The writer rebuilds anchor_run, and an absent intensity list compares equal to a null list."""
         names = (("one", "PXD000001"), ("two", "PXD000002"), ("three", "PXD000003"))
         sources = [_copy(dataset_dir, tmp_path, *copy) for copy in names]
         path = sources[1] / "exp.pg.parquet"
-        pq.write_table(pq.read_table(path).drop_columns(["anchor_run"]), path)
+        pq.write_table(pq.read_table(path).drop_columns(["anchor_run", "additional_intensities"]), path)
         output = tmp_path / "merged"
         datasets = [qpx.open_dataset(str(source)) for source in sources]
         with qpx.DatasetCollection(datasets) as collection:
@@ -284,6 +284,48 @@ class TestMergeCollisions:
         with qpx.DatasetCollection([first, second]) as collection:
             with pytest.raises(ValueError, match="not identical"):
                 collection.merge(tmp_path / "merged", on_collision="dedupe-identical")
+
+    @pytest.mark.parametrize(
+        "scores", [[{"score_name": "diann_cscore", "score_value": 0.5, "higher_better": True}], []], ids=["nonempty", "empty"]
+    )
+    def test_dedupe_identical_checks_differences_even_if_a_third_source_lacks_the_column(self, dataset_dir, tmp_path, scores):
+        """Two copies that disagree on a column raise, though a third lacks it; an empty list is not a null one."""
+        names = (("one", "PXD000001"), ("two", "PXD000002"), ("three", "PXD000003"))
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in names]
+        path = sources[1] / "exp.feature.parquet"
+        table = pq.read_table(path)
+        field = table.schema.field("additional_scores")
+        values = table.column(field.name).to_pylist()
+        values[0] = scores
+        pq.write_table(table.set_column(table.schema.get_field_index(field.name), field, pa.array(values, type=field.type)), path)
+        path = sources[2] / "exp.feature.parquet"
+        pq.write_table(pq.read_table(path).drop_columns([field.name]), path)
+
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.open_dataset(str(sources[2])) as third,
+            qpx.DatasetCollection([first, second, third]) as collection,
+            pytest.raises(ValueError, match="differ"),
+        ):
+            collection.merge(tmp_path / "merged", structures=["feature"], on_collision="dedupe-identical")
+
+    def test_dedupe_identical_checks_values_in_extra_sample_columns(self, dataset_dir, tmp_path):
+        """A column one copy lacks is null there, so a value the other copy has in it is a difference."""
+        first_path = _copy(dataset_dir, tmp_path, "one", "PXD000001")
+        second_path = _copy(dataset_dir, tmp_path, "two", "PXD000002")
+        path = second_path / "exp.sample.parquet"
+        table = pq.read_table(path).append_column("treatment", pa.array(["treated", None], type=pa.string()))
+        pq.write_table(table, path)
+        pq.write_table(table.drop_columns(["treatment"]), first_path / path.name)
+
+        with (
+            qpx.open_dataset(str(first_path)) as first,
+            qpx.open_dataset(str(second_path)) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+            pytest.raises(ValueError, match="differ"),
+        ):
+            collection.merge(tmp_path / "merged", structures=["sample"], on_collision="dedupe-identical")
 
     def test_dedupe_identical_refuses_two_analyses_of_one_run(self, dataset_dir, tmp_path):
         other = _copy(dataset_dir, tmp_path, "other", "PXD000002")
