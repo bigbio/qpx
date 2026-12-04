@@ -69,6 +69,20 @@ _TOP_DOWN_SHAPE_SQL = {
         "have a mass shift outside the proteoform or with a reversed range",
         ("mass_shifts", "sequence"),
     ),
+    "termini_flag_inconsistent": (
+        "termini_determined",
+        "SELECT count(*) FROM ($query) WHERE "
+        "((protein_start IS NULL OR protein_end IS NULL) AND coalesce(termini_determined, true)) "
+        "OR (protein_start IS NOT NULL AND protein_end IS NOT NULL AND termini_determined = false)",
+        "mark termini as determined that are not, or determine both and say they are not",
+        ("termini_determined", "protein_start", "protein_end"),
+    ),
+    "undetermined_termini_linked": (
+        "proteoform_composition_id",
+        "SELECT count(*) FROM ($query) WHERE termini_determined = false AND proteoform_composition_id IS NOT NULL",
+        "link to a proteoform composition although a terminus is undetermined",
+        ("termini_determined", "proteoform_composition_id"),
+    ),
 }
 
 
@@ -263,8 +277,8 @@ class _DatasetValidationMixin:
             self._check_grouped_runs_sample_mapping(results["pg"], strict=strict)
             self._cross_view_issues(results["pg"], "fraction order", partial(fraction_order_issues, self._engine), strict)
         # A top-down proteoform names the runs its quantity spans, like pg.
-        if "td_proteoform" in present:
-            self._check_grouped_runs_referential(results["td_proteoform"], view="td_proteoform", strict=strict)
+        if "proteoform_composition" in present:
+            self._check_grouped_runs_referential(results["proteoform_composition"], view="proteoform_composition", strict=strict)
         # feature, psm and mz rows each name the run they were measured in, and
         # each feature label must name exactly one sample of that run.
         for view in _RUN_KEYED_VIEWS:
@@ -313,8 +327,8 @@ class _DatasetValidationMixin:
                 self._check_pg_link(view, results[view], strict=strict)
 
         # prsm.proteoform_id is the top-down PrSM -> proteoform reference: every
-        # populated id must resolve to a td_proteoform row.
-        if {"prsm", "td_proteoform"} <= present:
+        # populated id must resolve to a proteoform_composition row.
+        if {"prsm", "proteoform_composition"} <= present:
             self._cross_view_issues(
                 results["prsm"], "proteoform link", partial(prsm_proteoform_link_issues, self._engine, severity), strict
             )

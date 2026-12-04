@@ -193,7 +193,7 @@ class BaseStructure:
         referential += duplicate_composite_issues(self._engine, query, view, schema.names, footers, severity)
         if view.view_name == "pg":
             referential += self._pg_view_issues(query, set(schema.names), severity)
-        if view.view_name in ("prsm", "td_proteoform"):
+        if view.view_name in ("prsm", "proteoform_composition"):
             from qpx.core.dataset_validation import top_down_shape_issues
 
             referential += top_down_shape_issues(self._engine, query, view.view_name, set(schema.names), severity)

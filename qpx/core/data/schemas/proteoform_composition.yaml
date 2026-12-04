@@ -1,16 +1,16 @@
-name: td_proteoform
-file_type: td_proteoform_file
-primary_key: [proteoform_id]
-identity_composite: [protein_accession, sequence, protein_start, protein_end, modification_signature]
-doc: "Top-down proteoforms: one row per intact proteoform (a protein's termini and modification combination) per quantification unit (grouped runs × label), with the proteoform-level q-value, the number of supporting PrSMs and the summed intensity"
+name: proteoform_composition
+file_type: proteoform_composition_file
+primary_key: [proteoform_composition_id]
+identity_composite: [protein_accession, sequence, protein_start, protein_end, modification_signature, grouped_runs, label]
+doc: "Top-down proteoform compositions: one row per intact proteoform composition (a protein's termini and modification combination) per quantification unit (grouped runs × label), with the proteoform-level q-value, the number of supporting PrSMs and the summed intensity"
 
 fields:
   # Identity
-  proteoform_id:
+  proteoform_composition_id:
     type: int64
     required: true
     nullable: false
-    doc: "Opaque identity of the proteoform (int64), supplied by the producer or derived from the identity_composite declared in the footer; the primary key of this view, and the value prsm.proteoform_id carries."
+    doc: "Opaque identity of the proteoform composition (int64), supplied by the producer or derived from the identity_composite declared in the footer; the primary key of this view, and the value prsm.proteoform_composition_id carries."
 
   # Proteoform
   sequence:
@@ -75,7 +75,7 @@ fields:
   psm_count:
     type: int32
     nullable: true
-    doc: "PrSMs at their cutoff that support the proteoform (one per prsm row; a spectrum with several identification hypotheses counts each)"
+    doc: "PrSMs at their cutoff that support the proteoform (one per prsm row; a spectrum with several identification hypotheses counts each). A spectrum that supports two positional isomers counts once per isomer, so the count is of supporting rows, not distinct spectra."
   is_decoy:
     type: bool
     required: true
@@ -85,16 +85,16 @@ fields:
   grouped_runs:
     type: "list<string>"
     required: true
-    doc: "Runs grouped into this quantification unit (as in pg)"
+    doc: "Runs grouped into this quantification unit (as in pg); part of the identity, so one proteoform quantified in disjoint run groups is one row per group"
   label:
     type: string
     nullable: true
-    doc: "Channel/label of this quantification; null for label-free output. Not part of the identity: QPX keeps one row per proteoform, and labeled top-down data is not yet supported (a labeled producer would need label in the identity and in prsm.proteoform_id)."
+    doc: "Channel/label of this quantification; null for label-free output. Part of the identity, as in pg and proteoform: a labeled producer writes one row per channel, and prsm.proteoform_composition_id names the row of its run's channel."
   intensity:
     type: float32
     minimum: 0
     nullable: true
-    doc: "Intensity of the proteoform: the sum of the intensities of the distinct LC-MS features its PrSMs belong to, deduplicated by the producer's feature id (TopPIC sample_feature_inte). Null when no PrSM of the proteoform names a feature; producers that report a proteoform-level abundance in newer XML may state it instead."
+    doc: "Intensity of the proteoform: the sum of the intensities of the distinct LC-MS features its PrSMs belong to, deduplicated by the producer's feature id (TopPIC sample_feature_inte). Null when no PrSM of the proteoform names a feature; producers that report a proteoform-level abundance in newer XML may state it instead. The intensity of a feature is not summed again across the rows of co-isolated positional isomers."
 
   # Scores and metadata
   proteo_cluster_id:

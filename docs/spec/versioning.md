@@ -55,18 +55,26 @@ This version defines all core serialized views (PSM, Feature, PG, MZ), the top-d
 ### Changelog
 
 - **1.4** (backward-compatible): adds the [prsm](prsm.md) and
-  [td_proteoform](td-proteoform.md) views for top-down proteomics, and the
+  [proteoform_composition](proteoform-composition.md) views for top-down proteomics, and the
   `alteration` and `mass_shift` shared struct types they use. A `prsm` row
-  reports one proteoform-spectrum match; a `td_proteoform` row reports one
+  reports one proteoform-spectrum match; a `proteoform_composition` row reports one
   intact proteoform per quantification unit, with a proteoform-level q-value.
-  `prsm.proteoform_id` names the `td_proteoform` row, derived from the
-  proteoform's composition (protein, termini and modifications),
-  so localisation ranges — in `mass_shifts` — do not split a proteoform.
-  `prsm` also carries the precursor m/z (`observed_mz`, `calculated_mz`) and
-  `pass_threshold`, so a top-down mzIdentML file maps onto it without losing the
-  spectrum's measurement, and the optional `mz_array`/`intensity_array` of the
-  spectrum (declared by the `spectrum_content` footer). Nothing is removed or
-  retyped, so 1.3 files are valid 1.4 files.
+  `prsm.proteoform_composition_id` names the `proteoform_composition` row of the
+  PrSM's run and label, derived from the proteoform's composition (protein,
+  termini and modifications) and quantification unit (`grouped_runs`, `label`),
+  so localisation ranges — in `mass_shifts` — do not split a proteoform while
+  disjoint run groups and channels stay one row per unit. A `prsm` row's own
+  identity is its run, scan, `peptidoform` and charge, as `psm`, so co-isolated
+  positional isomers are separate rows. `prsm` also carries the precursor m/z
+  (`observed_mz`, `calculated_mz`), the deconvoluted mass and its confidence
+  (`precursor_mass_qscore`, `precursor_snr`, `proteoform_mass_source`), the
+  five-level `proteoform_level`, `modification_candidates`, and
+  `termini_determined` with nullable termini (`protein_start`/`protein_end`,
+  `precursor_mass`); `mass_shift.fragment_count` states the fragment support of
+  a localisation. The optional `mz_array`/`intensity_array` of the spectrum
+  (declared by the `spectrum_content` footer) and the optional
+  `charge_array`/`ion_type_array` of its annotated fragments stay available.
+  Nothing is removed or retyped, so 1.3 files are valid 1.4 files.
 - **1.3** (backward-incompatible for identities):
     - **Canonical peptidoform.** Every producer writes the
       [canonical form](peptidoform.md#canonical-form): fixed modifications and

@@ -135,7 +135,7 @@ nav:
           - Modification Sites: spec/site.md
           - Proteoforms: spec/proteoform.md
           - PrSM (top-down): spec/prsm.md
-          - Top-Down Proteoforms: spec/td-proteoform.md
+          - Top-Down Proteoform Compositions: spec/proteoform-composition.md
           - Crosslinks (proposed): spec/crosslink.md
           - Proteins: spec/protein.md
           - Fragments: spec/fragment.md

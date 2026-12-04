@@ -32,12 +32,12 @@ This page lists which QPX data views each converter produces and explains the so
 
 Top-down results are written to different views; `psm`, `feature`, `pg` and `pepmap` are not produced, because an intact proteoform has no digest.
 
-| Converter | prsm | td_proteoform | run | Dataset | Provenance | Peaks |
+| Converter | prsm | proteoform_composition | run | Dataset | Provenance | Peaks |
 | --------- | :--: | :-----------: | :-: | :-----: | :--------: | :---: |
 | **TopPIC** (`convert toppic`) | Yes | Yes (from the proteoform file, else aggregated) | Yes (no sample channels) | Yes | Yes | `mz_array`/`intensity_array` with `--mzml-dir` |
 | **mzIdentML** (`convert mzidentml --top-down`) | Yes | Yes (aggregated) | Yes (no sample channels) | Yes | Yes | With `--include-spectra [--mzml-dir]` |
 
-The run view carries no sample channels: add them with `qpxc convert sdrf` or from PDC metadata. `td_proteoform.intensity` is the sum of the proteoform's distinct feature intensities (TopPIC), so it is null for mzIdentML, which has no quantification.
+The run view carries no sample channels: add them with `qpxc convert sdrf` or from PDC metadata. `proteoform_composition.intensity` is the sum of the proteoform's distinct feature intensities (TopPIC), so it is null for mzIdentML, which has no quantification.
 
 ## Field population: DIA-NN and OpenMS consensusXML
 

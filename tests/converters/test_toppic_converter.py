@@ -220,14 +220,14 @@ def test_conversion_writes_both_views(tmp_path):
     ToppicConverter().convert(prsm, out, "run")
 
     prsm_table = pq.read_table(out / "run.prsm.parquet")
-    td_table = pq.read_table(out / "run.td_proteoform.parquet")
+    td_table = pq.read_table(out / "run.proteoform_composition.parquet")
     assert prsm_table.num_rows == 3
     assert td_table.num_rows == 2
 
     # The two spectra of one proteoform share its id, whatever range each localises.
     by_scan = {row["scan"][0]: row for row in prsm_table.to_pylist()}
-    assert by_scan[42]["proteoform_id"] == by_scan[43]["proteoform_id"]
-    assert by_scan[42]["proteoform_id"] != by_scan[44]["proteoform_id"]
+    assert by_scan[42]["proteoform_composition_id"] == by_scan[43]["proteoform_composition_id"]
+    assert by_scan[42]["proteoform_composition_id"] != by_scan[44]["proteoform_composition_id"]
 
     # The run is the base name of the spectrum file, and the accession is bare.
     assert {row["run_file_name"] for row in prsm_table.to_pylist()} == {"run01"}
@@ -252,11 +252,26 @@ def test_conversion_writes_both_views(tmp_path):
     assert by_scan[44]["peptidoform"] == "[UNIMOD:1]-PKRKAE"
 
     # The proteoform view aggregates the PrSMs.
-    td = {row["proteoform_id"]: row for row in td_table.to_pylist()}
-    merged = td[by_scan[42]["proteoform_id"]]
+    td = {row["proteoform_composition_id"]: row for row in td_table.to_pylist()}
+    merged = td[by_scan[42]["proteoform_composition_id"]]
     assert merged["psm_count"] == 2
     assert merged["intensity"] == pytest.approx(7665410533.87, rel=1e-6)
     assert merged["grouped_runs"] == ["run01"]
+    assert merged["label"] is None
+
+    # TopPIC determines its termini and reports no level, precursor confidence or
+    # fragment charge; a PrSM is identified by its spectrum and peptidoform.
+    assert {row["termini_determined"] for row in prsm_table.to_pylist()} == {True}
+    assert {row["proteoform_level"] for row in prsm_table.to_pylist()} == {None}
+    assert {row["precursor_mass_qscore"] for row in prsm_table.to_pylist()} == {None}
+    assert {row["proteoform_mass_source"] for row in prsm_table.to_pylist()} == {None}
+    assert {row["charge_array"] for row in prsm_table.to_pylist()} == {None}
+    assert pq.read_schema(out / "run.prsm.parquet").metadata[b"identity_composite"] == (
+        b"run_file_name,scan,peptidoform,charge"
+    )
+    assert pq.read_schema(out / "run.proteoform_composition.parquet").metadata[b"identity_composite"] == (
+        b"protein_accession,sequence,protein_start,protein_end,modification_signature,grouped_runs,label"
+    )
 
 
 def test_proteoform_file_restricts_the_prsm_view(tmp_path):
@@ -267,7 +282,7 @@ def test_proteoform_file_restricts_the_prsm_view(tmp_path):
     ToppicConverter().convert(prsm, out, "run", proteoform_path=proteoform)
 
     assert pq.read_table(out / "run.prsm.parquet").num_rows == 2
-    td = pq.read_table(out / "run.td_proteoform.parquet")
+    td = pq.read_table(out / "run.proteoform_composition.parquet")
     assert td.num_rows == 1
     assert td.column("psm_count").to_pylist() == [2]
 
@@ -280,7 +295,7 @@ def test_max_qvalue_filters_prsms(tmp_path):
 
     prsm_table = pq.read_table(out / "run.prsm.parquet")
     assert sorted(row["prsm_id"] for row in prsm_table.to_pylist()) == [1]
-    td = pq.read_table(out / "run.td_proteoform.parquet")
+    td = pq.read_table(out / "run.proteoform_composition.parquet")
     assert td.num_rows == 1  # the second proteoform has no PrSM left
 
 
@@ -296,7 +311,7 @@ def test_cli_converts(tmp_path, resources):
     )
     assert result.exit_code == 0, result.output
     assert (out / "run.prsm.parquet").is_file()
-    assert (out / "run.td_proteoform.parquet").is_file()
+    assert (out / "run.proteoform_composition.parquet").is_file()
     assert (out / "run.dataset.parquet").is_file()
 
 
@@ -414,10 +429,10 @@ def test_modifications_without_an_accession_stay_distinct(tmp_path):
     out = tmp_path / "out"
     ToppicConverter().convert(prsm, out, "run")
     prsm_table = pq.read_table(out / "run.prsm.parquet")
-    td_table = pq.read_table(out / "run.td_proteoform.parquet")
+    td_table = pq.read_table(out / "run.proteoform_composition.parquet")
     assert prsm_table.num_rows == 2
     assert td_table.num_rows == 2
-    assert len({row["proteoform_id"] for row in prsm_table.to_pylist()}) == 2
+    assert len({row["proteoform_composition_id"] for row in prsm_table.to_pylist()}) == 2
     assert {row["modification_signature"] for row in prsm_table.to_pylist()} == {"+15.9949", "+42.0106"}
 
 
@@ -456,7 +471,7 @@ def test_qvalue_cutoff_excludes_unset_values(tmp_path, missing_q, level):
     out = tmp_path / "out"
     ToppicConverter().convert(prsm, out, "run", proteoform_path=reference, max_qvalue=0.01)
     assert pq.read_table(out / "run.prsm.parquet").column("prsm_id").to_pylist() == [1, 2]
-    assert pq.read_table(out / "run.td_proteoform.parquet").num_rows == 1
+    assert pq.read_table(out / "run.proteoform_composition.parquet").num_rows == 1
 
 
 @pytest.mark.parametrize("reference_supplied", [False, True])
@@ -474,10 +489,10 @@ def test_prsms_follow_their_cluster_representative(tmp_path, reference_supplied)
     out = tmp_path / "out"
     ToppicConverter().convert(prsm, out, "run", proteoform_path=reference)
     rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
-    (td,) = pq.read_table(out / "run.td_proteoform.parquet").to_pylist()
+    (td,) = pq.read_table(out / "run.proteoform_composition.parquet").to_pylist()
     assert [row["modification_signature"] for row in rows] == ["+15.9949", "+15.9951"]
     assert [row["peptidoform"] for row in rows] == ["PKRK[+15.9949]AE", "PKRK[+15.9951]AE"]
-    assert {row["proteoform_id"] for row in rows} == {td["proteoform_id"]}
+    assert {row["proteoform_composition_id"] for row in rows} == {td["proteoform_composition_id"]}
     assert td["modification_signature"] == ("+15.9949" if reference_supplied else "+15.9951")
     assert td["psm_count"] == 2
 
@@ -491,10 +506,10 @@ def test_unclustered_prsm_matches_reference_by_composition(tmp_path):
     reference = _write(tmp_path, "proteoform.xml", PROTEOFORM_XML)
     ToppicConverter().convert(prsm, tmp_path, "run", proteoform_path=reference)
     (row,) = pq.read_table(tmp_path / "run.prsm.parquet").to_pylist()
-    (td,) = pq.read_table(tmp_path / "run.td_proteoform.parquet").to_pylist()
+    (td,) = pq.read_table(tmp_path / "run.proteoform_composition.parquet").to_pylist()
     assert row["prsm_id"] == 1
     assert row["proteo_cluster_id"] is None
-    assert row["proteoform_id"] == td["proteoform_id"]
+    assert row["proteoform_composition_id"] == td["proteoform_composition_id"]
 
 
 @pytest.mark.parametrize("dropped", [("sample_feature_id", "sample_feature_inte"), ("sample_feature_inte",)])
@@ -504,25 +519,38 @@ def test_identification_only_xml_has_no_intensity(tmp_path, dropped):
     for tag in dropped:
         report = re.sub(rf"<{tag}>[^<]*</{tag}>", "", report)
     ToppicConverter().convert(_write(tmp_path, "prsm.xml", report), tmp_path, "run")
-    assert set(pq.read_table(tmp_path / "run.td_proteoform.parquet").column("intensity").to_pylist()) == {None}
+    assert set(pq.read_table(tmp_path / "run.proteoform_composition.parquet").column("intensity").to_pylist()) == {None}
     assert set(pq.read_table(tmp_path / "run.prsm.parquet").column("intensity").to_pylist()) == {None}
 
 
 def test_clusters_with_the_same_composition_merge_quantification(tmp_path):
-    """Two producer clusters can share one QPX composition and contribute both totals."""
+    """Two producer clusters of one run can share one QPX composition and contribute both totals."""
     first, second = PRSM_XML.split("<prsm>")[1:3]
     first = first.replace("</proteoform>", "<proteo_inte>60</proteo_inte></proteoform>")
-    second = second.replace("<proteo_cluster_id>33", "<proteo_cluster_id>34").replace("run01_ms2", "run02_ms2")
+    second = second.replace("<proteo_cluster_id>33", "<proteo_cluster_id>34")
     second = second.replace("</proteoform>", "<proteo_inte>40</proteo_inte></proteoform>")
     xml = _write(tmp_path, "reference.xml", f"<prsm_list><prsm>{first}<prsm>{second}</prsm_list>")
     ToppicConverter().convert(xml, tmp_path, "run", proteoform_path=xml)
-    (td,) = pq.read_table(tmp_path / "run.td_proteoform.parquet").to_pylist()
+    (td,) = pq.read_table(tmp_path / "run.proteoform_composition.parquet").to_pylist()
     rows = pq.read_table(tmp_path / "run.prsm.parquet").to_pylist()
     assert {row["proteo_cluster_id"] for row in rows} == {33, 34}
-    assert {row["proteoform_id"] for row in rows} == {td["proteoform_id"]}
-    assert td["grouped_runs"] == ["run01", "run02"]
+    assert {row["proteoform_composition_id"] for row in rows} == {td["proteoform_composition_id"]}
+    assert td["grouped_runs"] == ["run01"]
     assert td["psm_count"] == 2
     assert td["intensity"] == 100
+
+
+def test_compositions_of_disjoint_runs_are_separate_units(tmp_path):
+    """grouped_runs is identity, so the same composition in two runs is one row per unit."""
+    first, second = PRSM_XML.split("<prsm>")[1:3]
+    second = second.replace("<proteo_cluster_id>33", "<proteo_cluster_id>34").replace("run01_ms2", "run02_ms2")
+    xml = _write(tmp_path, "reference.xml", f"<prsm_list><prsm>{first}<prsm>{second}</prsm_list>")
+    ToppicConverter().convert(xml, tmp_path, "run", proteoform_path=xml)
+    td = pq.read_table(tmp_path / "run.proteoform_composition.parquet").to_pylist()
+    assert sorted(row["grouped_runs"] for row in td) == [["run01"], ["run02"]]
+    assert len({row["proteoform_composition_id"] for row in td}) == 2
+    rows = pq.read_table(tmp_path / "run.prsm.parquet").to_pylist()
+    assert len({row["proteoform_composition_id"] for row in rows}) == 2
 
 
 def test_localization_ptm_supplies_the_modification():
@@ -549,7 +577,7 @@ def test_truncated_proteoform_reads_n_terminal_modification(tmp_path, reported_m
     xml = xml.replace("M.[Acetyl]-PKRKAE.</proteo_match_seq>", f"M.[Acetyl]-PKRKAE.</proteo_match_seq>{trunc_mod}")
     ToppicConverter().convert(_write(tmp_path, "prsm.xml", xml), tmp_path, "run")
     bare, acetyl = pq.read_table(tmp_path / "run.prsm.parquet").to_pylist()
-    assert bare["proteoform_id"] != acetyl["proteoform_id"]
+    assert bare["proteoform_composition_id"] != acetyl["proteoform_composition_id"]
     assert acetyl["peptidoform"] == "[UNIMOD:1]-PKRKAE"
     assert acetyl["modification_signature"] == "N:UNIMOD:1"
     assert acetyl["modifications"] == [{"name": "Acetyl", "accession": "UNIMOD:1", "positions": []}]
@@ -563,7 +591,7 @@ def test_run_override_allows_prsms_without_file_name(tmp_path):
     xml = _write(tmp_path, "prsm.xml", text)
     ToppicConverter().convert(xml, tmp_path, "run", run_file_name="override", proteoform_path=xml)
     assert pq.read_table(tmp_path / "run.prsm.parquet").column("run_file_name").to_pylist() == ["override"]
-    assert pq.read_table(tmp_path / "run.td_proteoform.parquet").column("grouped_runs").to_pylist() == [["override"]]
+    assert pq.read_table(tmp_path / "run.proteoform_composition.parquet").column("grouped_runs").to_pylist() == [["override"]]
 
 
 @pytest.mark.parametrize("scan_text", ["42 43", "42"])
@@ -615,7 +643,7 @@ def test_reference_proteoform_intensity_takes_priority(tmp_path, reported):
     reference = _write(tmp_path, "reference.xml", xml)
     ToppicConverter().convert(prsm, tmp_path, "run", proteoform_path=reference)
     expected = reported if reported >= 0 else 7665410533.87
-    assert pq.read_table(tmp_path / "run.td_proteoform.parquet").column("intensity").to_pylist() == pytest.approx([expected])
+    assert pq.read_table(tmp_path / "run.proteoform_composition.parquet").column("intensity").to_pylist() == pytest.approx([expected])
 
 
 def test_run_view_includes_reference_proteoforms_without_passing_prsms(tmp_path):
@@ -627,7 +655,7 @@ def test_run_view_includes_reference_proteoforms_without_passing_prsms(tmp_path)
     out = tmp_path / "out"
     ToppicConverter().convert(prsm, out, "run", proteoform_path=reference, max_qvalue=0.002)
     assert pq.read_table(out / "run.prsm.parquet").column("prsm_id").to_pylist() == [1]
-    assert pq.read_table(out / "run.td_proteoform.parquet").column("grouped_runs").to_pylist() == [["run01"], ["run02"]]
+    assert pq.read_table(out / "run.proteoform_composition.parquet").column("grouped_runs").to_pylist() == [["run01"], ["run02"]]
     assert pq.read_table(out / "run.run.parquet").column("run_file_name").to_pylist() == ["run01", "run02"]
     result = CliRunner().invoke(qpx_main, ["validate", "--dataset", str(out), "--conformance"])
     assert result.exit_code == 0, result.output

@@ -11,15 +11,15 @@ class Prsm(BaseStructure):
     """Proteoform-spectrum matches (PrSMs) from top-down identification searches.
 
     One row per spectrum matched to an intact proteoform. Rows of one proteoform
-    share ``proteoform_id``; the proteoform itself (sequence, termini and
-    modification combination) is a row of the ``td_proteoform`` view.
+    share ``proteoform_composition_id``; the proteoform itself (sequence, termini and
+    modification combination) is a row of the ``proteoform_composition`` view.
     """
 
     _schema_class = PrsmSchema
 
-    def by_proteoform(self, proteoform_id: int) -> "Prsm":
+    def by_proteoform_composition(self, proteoform_composition_id: int) -> "Prsm":
         """Every spectrum of one proteoform."""
-        return self.filter(f"proteoform_id = {int(proteoform_id)}")
+        return self.filter(f"proteoform_composition_id = {int(proteoform_composition_id)}")
 
     def by_protein(self, protein: str) -> "Prsm":
         """Filter PrSMs by protein accession (searches within the array)."""

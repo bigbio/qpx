@@ -4,7 +4,7 @@ Writes two views:
 
 * ``prsm.parquet`` — one row per proteoform-spectrum match (the ``*_prsm.xml``
   file, one ``prsm`` element per spectrum).
-* ``td_proteoform.parquet`` — one row per representative composition. Each
+* ``proteoform_composition.parquet`` — one row per representative composition. Each
   TopPIC cluster uses the PrSM in the ``*_proteoform.xml`` file when supplied,
   or its lowest-e-value PrSM otherwise.
 
@@ -26,16 +26,16 @@ from qpx.converters.base import BaseConverter
 from qpx.converters.mzml_spectra import MzmlPeaks
 from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
 from qpx.converters.toppic.reader import ProteoformAnnotation, ToppicPrsm, iter_prsms, parse_prsm
-from qpx.core.data import TdProteoformSchema
+from qpx.core.data import ProteoformCompositionSchema
 from qpx.core.data.identity import derive_composite_id
 from qpx.core.engine import set_command_resources
 from qpx.core.memory import DUCKDB_FLOOR, active_limit, megabytes
 from qpx.core.threads import command_cpus
-from qpx.writers import PrsmWriter, RunWriter, TdProteoformWriter
+from qpx.writers import ProteoformCompositionWriter, PrsmWriter, RunWriter
 
 logger = logging.getLogger(__name__)
 
-PROTEOFORM_COMPOSITE = TdProteoformSchema.identity_composite
+PROTEOFORM_COMPOSITE = ProteoformCompositionSchema.identity_composite
 
 _BATCH = 10_000
 
@@ -64,20 +64,22 @@ def _fit_to_limit(prsm_path: str | Path, proteoform_path: str | Path | None) -> 
         logger.info("Under --max-memory %s, DuckDB gets %s on %d threads for TopPIC", limit.text, megabytes(share), threads)
 
 
-def _proteoform_row(annotation: ProteoformAnnotation) -> dict:
-    """The identity-bearing columns of a proteoform, shared by both views."""
+def _proteoform_row(annotation: ProteoformAnnotation, run_file_name: str) -> dict:
+    """The identity-bearing columns of a proteoform composition, shared by both views."""
     return {
         "protein_accession": annotation.protein_accession,
         "sequence": annotation.sequence,
         "protein_start": annotation.start,
         "protein_end": annotation.end,
         "modification_signature": annotation.signature,
+        "grouped_runs": [run_file_name],
+        "label": None,
     }
 
 
-def proteoform_id(annotation: ProteoformAnnotation) -> int:
-    """The opaque id of a proteoform, derived from its composition (see the schema)."""
-    return derive_composite_id(_proteoform_row(annotation), PROTEOFORM_COMPOSITE)
+def proteoform_composition_id(annotation: ProteoformAnnotation, run_file_name: str) -> int:
+    """The opaque id of a proteoform composition, derived from its composition and run (see the schema)."""
+    return derive_composite_id(_proteoform_row(annotation, run_file_name), PROTEOFORM_COMPOSITE)
 
 
 def _mass_error_ppm(prsm: ToppicPrsm) -> float | None:
@@ -94,7 +96,7 @@ def prsm_record(prsm: ToppicPrsm, pid: int) -> dict:
     annotation = prsm.proteoform
     return {
         "prsm_id": prsm.prsm_id,
-        "proteoform_id": pid,
+        "proteoform_composition_id": pid,
         "run_file_name": prsm.run_file_name,
         "scan": [prsm.scan],
         "spectrum_id": prsm.spectrum_id,
@@ -102,17 +104,23 @@ def prsm_record(prsm: ToppicPrsm, pid: int) -> dict:
         "sequence": annotation.sequence,
         "peptidoform": annotation.peptidoform,
         "modifications": annotation.modifications or None,
+        "modification_candidates": None,
+        "proteoform_level": None,
         "modification_signature": annotation.signature,
         "charge": None,
         "observed_mz": None,
         "calculated_mz": None,
         "precursor_mass": prsm.precursor_mass,
+        "precursor_mass_qscore": None,
+        "precursor_snr": None,
         "adjusted_precursor_mass": prsm.adjusted_precursor_mass,
         "proteoform_mass": annotation.proteoform_mass,
+        "proteoform_mass_source": None,
         "mass_error_ppm": _mass_error_ppm(prsm),
         "protein_accessions": [annotation.protein_accession],
         "protein_start": annotation.start,
         "protein_end": annotation.end,
+        "termini_determined": True,
         "prev_amino_acid": annotation.prev_amino_acid,
         "next_amino_acid": annotation.next_amino_acid,
         "n_terminal_form": annotation.n_terminal_form,
@@ -136,9 +144,11 @@ def prsm_record(prsm: ToppicPrsm, pid: int) -> dict:
     }
 
 
-def _cluster_key(annotation: ProteoformAnnotation) -> tuple[str, int]:
-    cluster_id = annotation.proteo_cluster_id
-    return ("cluster", cluster_id) if cluster_id is not None else ("composition", proteoform_id(annotation))
+def _cluster_key(prsm: ToppicPrsm) -> tuple[str, int]:
+    cluster_id = prsm.proteoform.proteo_cluster_id
+    if cluster_id is not None:
+        return ("cluster", cluster_id)
+    return ("composition", proteoform_composition_id(prsm.proteoform, prsm.run_file_name))
 
 
 @dataclass(slots=True)
@@ -146,7 +156,7 @@ class _Cluster:
     """The representative and the retained PrSMs of one TopPIC cluster."""
 
     representative: ToppicPrsm
-    proteoform_id: int
+    proteoform_composition_id: int
     psm_count: int = 0
     runs: set[str] = field(default_factory=set)
     features: dict[int, float] = field(default_factory=dict)
@@ -222,10 +232,10 @@ def _read_clusters(path: str | Path, run_file_name: str | None, max_qvalue: floa
         prsm = parse_prsm(element, run_file_name)
         if not _passes_qvalue(prsm.proteoform_qvalue, max_qvalue):
             continue
-        key = _cluster_key(prsm.proteoform)
+        key = _cluster_key(prsm)
         current = clusters.get(key)
         if current is None or _better_evalue(prsm, current.representative):
-            clusters[key] = _Cluster(prsm, proteoform_id(prsm.proteoform))
+            clusters[key] = _Cluster(prsm, proteoform_composition_id(prsm.proteoform, prsm.run_file_name))
     return clusters
 
 
@@ -235,7 +245,7 @@ def _summarize(clusters: dict[tuple[str, int], _Cluster], from_reference: bool) 
     for cluster in clusters.values():
         if not cluster.psm_count and not from_reference:
             continue
-        pid = cluster.proteoform_id
+        pid = cluster.proteoform_composition_id
         if pid not in summaries:
             summaries[pid] = _ProteoformSummary(cluster.representative)
         summaries[pid].add(cluster, from_reference)
@@ -289,7 +299,7 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
             peaks.clear()
         summaries = _summarize(clusters, from_reference)
         del clusters
-        self._write_proteoforms(output_folder / f"{output_prefix}.td_proteoform.parquet", summaries)
+        self._write_proteoforms(output_folder / f"{output_prefix}.proteoform_composition.parquet", summaries)
         self._write_runs(output_folder, output_prefix, summaries)
 
         provenance = [
@@ -302,7 +312,7 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
                     {"key": "prsm_file", "value": str(prsm_path)},
                     *([{"key": "proteoform_file", "value": str(proteoform_path)}] if proteoform_path is not None else []),
                 ],
-                output_views=["prsm", "td_proteoform"],
+                output_views=["prsm", "proteoform_composition"],
                 step_order=1,
             )
         ]
@@ -357,15 +367,15 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
                 tool_version = tool_version or prsm.version
                 if not _passes_qvalue(prsm.qvalue, max_qvalue):
                     continue
-                key = _cluster_key(prsm.proteoform)
+                key = _cluster_key(prsm)
                 cluster = clusters.get(key)
                 if cluster is None and key[0] == "composition":
                     if by_composition is None:
-                        by_composition = {entry.proteoform_id: entry for entry in clusters.values()}
+                        by_composition = {entry.proteoform_composition_id: entry for entry in clusters.values()}
                     cluster = by_composition.get(key[1])
                 if cluster is None:
                     continue
-                record = prsm_record(prsm, cluster.proteoform_id)
+                record = prsm_record(prsm, cluster.proteoform_composition_id)
                 if peaks is not None and not prsm.combined_spectrum:
                     record["mz_array"], record["intensity_array"] = peaks.arrays(record["run_file_name"], prsm.scan)
                 cluster.add(prsm)
@@ -386,23 +396,23 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
     # ------------------------------------------------------------------
 
     def _write_proteoforms(self, path: Path, summaries: dict[int, _ProteoformSummary]) -> None:
-        """Write one ``td_proteoform`` row per representative composition."""
+        """Write one ``proteoform_composition`` row per representative composition."""
         records = (self._proteoform_record(summary) for summary in summaries.values())
-        with TdProteoformWriter(path, creator="toppic") as writer:
+        with ProteoformCompositionWriter(path, creator="toppic") as writer:
             while batch := list(islice(records, _BATCH)):
                 writer.write_batch(batch)
         logger.info("Wrote %d proteoforms to %s", len(summaries), path)
 
     @staticmethod
     def _proteoform_record(summary: _ProteoformSummary) -> dict:
-        """A ``td_proteoform`` row of the representative and its aggregated evidence.
+        """A ``proteoform_composition`` row of the representative and its aggregated evidence.
 
-        ``proteoform_id`` is left null: the writer derives it from the composite, so
+        ``proteoform_composition_id`` is left null: the writer derives it from the composite, so
         its footer records a derived identity and ``--check-identity`` can verify it.
         """
         annotation = summary.representative.proteoform
         return {
-            "proteoform_id": None,
+            "proteoform_composition_id": None,
             "sequence": annotation.sequence,
             "peptidoform": annotation.peptidoform,
             "modifications": annotation.modifications or None,

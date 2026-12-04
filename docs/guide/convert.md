@@ -687,7 +687,7 @@ qpxc convert mzidentml \
     --output-prefix run
 ```
 
-`--top-down` writes the [prsm](../spec/prsm.md) and [td_proteoform](../spec/td-proteoform.md) views instead of `psm`, `pg` and `pepmap`: the intact proteoform is a `Peptide` whose `PeptideSequence` is the whole proteoform, and its protein and termini are the `PeptideEvidence`'s `dBSequence_ref` and `start`/`end`. The neutral masses are derived as `(m/z - proton) * charge`, and the PrSMs of one composition are aggregated into one `td_proteoform` row. A file without `--top-down` is converted as bottom-up; with `--top-down`, a file that does not look like a top-down result gets a warning.
+`--top-down` writes the [prsm](../spec/prsm.md) and [proteoform_composition](../spec/proteoform-composition.md) views instead of `psm`, `pg` and `pepmap`: the intact proteoform is a `Peptide` whose `PeptideSequence` is the whole proteoform, and its protein and termini are the `PeptideEvidence`'s `dBSequence_ref` and `start`/`end`. The neutral masses are derived as `(m/z - proton) * charge`, and the PrSMs of one composition are aggregated into one `proteoform_composition` row. A `PeptideEvidence` that states no terminus leaves `protein_start`/`protein_end` null and `termini_determined` false, so that PrSM links to no composition row. A file without `--top-down` is converted as bottom-up; with `--top-down`, a file that does not look like a top-down result gets a warning.
 
 With `--include-spectra` (and `--mzml-dir` when the `SpectraData@location` values are not readable as they are), each PrSM also gets the `mz_array` and `intensity_array` of its scan:
 
@@ -745,13 +745,13 @@ The converter supports multiple native ID formats for scan number extraction:
 
 ### Description {#toppic-description}
 
-Converts TopPIC top-down results to the QPX top-down views. `--prsm-path` reads `*_prsm.xml` (or `*_prsm_cutoff.xml`) into `{PREFIX}.prsm.parquet`, one row per proteoform-spectrum match. `--proteoform-path` reads `*_proteoform.xml` (or `*_proteoform_cutoff.xml`) into `{PREFIX}.td_proteoform.parquet`, one row per proteoform.
+Converts TopPIC top-down results to the QPX top-down views. `--prsm-path` reads `*_prsm.xml` (or `*_prsm_cutoff.xml`) into `{PREFIX}.prsm.parquet`, one row per proteoform-spectrum match. `--proteoform-path` reads `*_proteoform.xml` (or `*_proteoform_cutoff.xml`) into `{PREFIX}.proteoform_composition.parquet`, one row per proteoform.
 
-TopPIC groups its PrSMs into proteoform clusters (`proteo_cluster_id`), refining an unknown mass shift per spectrum, so the spectra of one cluster can differ in a shift's last digits. Every PrSM of a cluster gets the `proteoform_id` of the cluster's representative: its entry in the proteoform file, or without one the cluster's PrSM with the smallest E-value. The `td_proteoform` row takes the representative's composition; each `prsm` row keeps its own. A PrSM without a cluster id is its own proteoform.
+TopPIC groups its PrSMs into proteoform clusters (`proteo_cluster_id`), refining an unknown mass shift per spectrum, so the spectra of one cluster can differ in a shift's last digits. Every PrSM of a cluster gets the `proteoform_composition_id` of the cluster's representative: its entry in the proteoform file, or without one the cluster's PrSM with the smallest E-value. The `proteoform_composition` row takes the representative's composition; each `prsm` row keeps its own. A PrSM without a cluster id is its own proteoform.
 
-The proteoform file is the producer's **cutoff** result: when it is given, the PrSMs of the clusters it does not report are left out, so every `prsm` row resolves to a `td_proteoform` row, and the row's `intensity` is the file's `proteo_inte`. Without it, the proteoform view is aggregated from the PrSMs.
+The proteoform file is the producer's **cutoff** result: when it is given, the PrSMs of the clusters it does not report are left out, so every `prsm` row resolves to a `proteoform_composition` row, and the row's `intensity` is the file's `proteo_inte`. Without it, the proteoform view is aggregated from the PrSMs.
 
-See [PrSM](../spec/prsm.md) and [Top-Down Proteoforms](../spec/td-proteoform.md) for the views.
+See [PrSM](../spec/prsm.md) and [Top-Down Proteoforms](../spec/proteoform-composition.md) for the views.
 
 ### Parameters {#toppic-parameters}
 
@@ -796,7 +796,7 @@ qpxc convert toppic \
 ### Output Files {#toppic-output}
 
 - `{PREFIX}.prsm.parquet` — proteoform-spectrum matches
-- `{PREFIX}.td_proteoform.parquet` — proteoforms with their proteoform-level q-value and quantity
+- `{PREFIX}.proteoform_composition.parquet` — proteoforms with their proteoform-level q-value and quantity
 - `{PREFIX}.run.parquet` — a minimal run view (no sample channels; add them with `qpxc convert sdrf`)
 - `{PREFIX}.dataset.parquet`, `{PREFIX}.provenance.parquet` — metadata
 

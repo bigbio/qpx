@@ -38,10 +38,19 @@ _RUN_VIEWS = {
     "pg": "unnest(grouped_runs)",
     "site": "unnest(grouped_runs)",
     "proteoform": "unnest(grouped_runs)",
-    "td_proteoform": "unnest(grouped_runs)",
+    "proteoform_composition": "unnest(grouped_runs)",
 }
 # Namespacing: every id and every name that links rows of one source to each other.
-_NAMESPACED_IDS = ("feature_id", "psm_id", "pg_id", "site_id", "proteoform_id", "prsm_id", "best_psm_id")
+_NAMESPACED_IDS = (
+    "feature_id",
+    "psm_id",
+    "pg_id",
+    "site_id",
+    "proteoform_id",
+    "proteoform_composition_id",
+    "prsm_id",
+    "best_psm_id",
+)
 _NAMESPACED_ID_LISTS = ("psm_ids", "pg_ids", "feature_ids")
 _NAMESPACED_NAMES = (
     "run_file_name",

@@ -60,7 +60,7 @@ def convert_toppic_cmd(**kwargs):
     """Convert TopPIC results to a QPX dataset.
 
     Writes the top-down views: ``prsm`` (one row per proteoform-spectrum match)
-    and ``td_proteoform`` (one row per proteoform), with the dataset, provenance
+    and ``proteoform_composition`` (one row per proteoform), with the dataset, provenance
     and run metadata.
 
     \b

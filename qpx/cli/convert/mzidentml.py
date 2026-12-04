@@ -51,7 +51,7 @@ from .postprocess import _finish_conversion
 )
 @click.option(
     "--top-down",
-    help="Top-down results: write the prsm and td_proteoform views instead of psm, pg and pepmap",
+    help="Top-down results: write the prsm and proteoform_composition views instead of psm, pg and pepmap",
     is_flag=True,
     default=False,
 )

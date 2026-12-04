@@ -163,8 +163,8 @@ The join keys, spelled out:
 | `psm` / `feature` | `pepmap` | shared `peptidoform` |
 | `site` / `proteoform` | `pg` | optional producer hardlink `pg_id = pg.pg_id`, checked by strict validation (a proteoform links to the pg row of its label and runs, a site to the null-label row of its runs) |
 | `site` / `proteoform` | `psm` | optional producer hardlink `best_psm_id = psm.psm_id`, checked by strict validation when the psm view is present |
-| `prsm` | `td_proteoform` | `prsm.proteoform_id = td_proteoform.proteoform_id` (top-down): the id is derived from the proteoform's composition, so localisation ranges do not break the link; checked by strict validation when both views are present |
-| `prsm` / `td_proteoform` | `run` | `run_file_name = run.run_file_name` (for a top-down proteoform: any file in `grouped_runs`) |
+| `prsm` | `proteoform_composition` | `prsm.proteoform_composition_id = proteoform_composition.proteoform_composition_id` (top-down): the id is derived from the proteoform's composition and its quantification unit (`grouped_runs`, `label`), so localisation ranges do not break the link and a PrSM links to the row of its own run and label; checked by strict validation when both views are present. Null when the spectrum leaves a terminus undetermined. |
+| `prsm` / `proteoform_composition` | `run` | `run_file_name = run.run_file_name` (for a top-down proteoform: any file in `grouped_runs`) |
 | `mz` ↔ `psm`/`feature` | — | `run_file_name + scan` |
 
 ## Quantification units: fractions → one grouped_runs → one quantity per label
@@ -326,6 +326,6 @@ The fields of a struct type follow the same rule: a field that `types.yaml` does
 - [Proteins](protein.md) — name, organism and sequence of each protein the dataset names.
 - [Proteoforms](proteoform.md) — canonical, isoform, variant and chain members of protein families.
 - [PrSM](prsm.md) — top-down proteoform-spectrum matches.
-- [Top-Down Proteoforms](td-proteoform.md) — intact proteoforms quantified per run and label.
+- [Top-Down Proteoforms](proteoform-composition.md) — intact proteoforms quantified per run and label.
 - [API Views](views.md) — on-demand summaries derived by joining these views.
 - [Versioning](versioning.md) — the 1.1 flatten + primary-key changelog.

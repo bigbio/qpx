@@ -1,4 +1,4 @@
-"""Top-down mzIdentML conversion tests: SII/Peptide/PeptideEvidence to prsm and td_proteoform."""
+"""Top-down mzIdentML conversion tests: SII/Peptide/PeptideEvidence to prsm and proteoform_composition."""
 
 from __future__ import annotations
 
@@ -159,11 +159,22 @@ def _convert(tmp_path, text, **kwargs):
     return out
 
 
+def test_a_peptide_evidence_without_termini_leaves_the_composition_null(tmp_path):
+    """Unknown termini make the PrSM unlinked rather than a made-up span."""
+    text = MZID.replace('start="2" end="7" ', "")
+    out = _convert(tmp_path, text)
+    rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
+    assert {row["termini_determined"] for row in rows} == {False}
+    assert {row["protein_start"] for row in rows} == {None}
+    assert {row["proteoform_composition_id"] for row in rows} == {None}
+    assert not (out / "run.proteoform_composition.parquet").exists()
+
+
 def test_prsm_and_proteoform_views(tmp_path):
     """Two spectra of one proteoform become two PrSMs and one proteoform."""
     out = _convert(tmp_path, MZID)
     prsm = pq.read_table(out / "run.prsm.parquet")
-    td = pq.read_table(out / "run.td_proteoform.parquet")
+    td = pq.read_table(out / "run.proteoform_composition.parquet")
     assert prsm.num_rows == 2
     assert td.num_rows == 1
 
@@ -196,7 +207,7 @@ def test_prsm_and_proteoform_views(tmp_path):
     assert row["rt"] == pytest.approx(300.0)
 
     # Both spectra share the proteoform.
-    assert len({entry["proteoform_id"] for entry in prsm.to_pylist()}) == 1
+    assert len({entry["proteoform_composition_id"] for entry in prsm.to_pylist()}) == 1
     proteoform = td.to_pylist()[0]
     assert proteoform["psm_count"] == 2
     assert proteoform["grouped_runs"] == ["run01"]
@@ -253,7 +264,7 @@ def test_cli_top_down(tmp_path):
     )
     assert result.exit_code == 0, result.output
     assert (out / "run.prsm.parquet").is_file()
-    assert (out / "run.td_proteoform.parquet").is_file()
+    assert (out / "run.proteoform_composition.parquet").is_file()
     assert (out / "run.dataset.parquet").is_file()
     assert not (out / "run.psm.parquet").exists()
 
@@ -364,7 +375,7 @@ def test_every_peptide_evidence_is_kept(tmp_path):
     rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
     row = next(entry for entry in rows if entry["scan"] == [42])
     assert row["protein_accessions"] == ["P02313", "P99999"]
-    td = pq.read_table(out / "run.td_proteoform.parquet")
+    td = pq.read_table(out / "run.proteoform_composition.parquet")
     assert td.num_rows == 1  # both spectra map to the same proteoform
     assert td.column("protein_accession").to_pylist() == ["P02313"]
 
@@ -394,7 +405,7 @@ def test_a_target_and_a_decoy_protein_make_a_target_proteoform(tmp_path, refs):
     """The PrSM and its proteoform take the target protein, its termini and form, whatever the evidence order."""
     out = _convert(tmp_path, _with_decoy_evidence(MZID, refs))
     prsm = pq.read_table(out / "run.prsm.parquet").to_pylist()[0]
-    td = pq.read_table(out / "run.td_proteoform.parquet").to_pylist()
+    td = pq.read_table(out / "run.proteoform_composition.parquet").to_pylist()
     assert prsm["protein_accessions"] == ["DECOY_P02313", "P02313"]
     assert (prsm["is_decoy"], prsm["protein_start"], prsm["n_terminal_form"]) == (False, 2, "NME")
     assert [(row["protein_accession"], row["is_decoy"], row["protein_start"], row["n_terminal_form"]) for row in td] == [
@@ -421,7 +432,7 @@ def test_a_located_substitution_is_applied_to_the_sequence(tmp_path):
     assert row["sequence"] == "PKRKVE"
     assert row["peptidoform"] == "PKRK[UNIMOD:36]VE"
     assert {"cv_name": "mzid_substitution", "cv_value": "A5V"} in row["cv_params"]
-    assert pq.read_table(out / "run.td_proteoform.parquet").column("sequence").to_pylist() == ["PKRKVE"]
+    assert pq.read_table(out / "run.proteoform_composition.parquet").column("sequence").to_pylist() == ["PKRKVE"]
     assert _validation_issues(out, semantic=True, check_identity=True) == set()
 
 
@@ -436,7 +447,7 @@ def test_an_unlocated_substitution_is_part_of_the_composition(tmp_path):
     assert row["peptidoform"] == "[+28.0313]?PKRK[UNIMOD:36]AE"
     assert row["modification_signature"] == "A->V;UNIMOD:36"
     assert {"cv_name": "mzid_unlocated_substitution", "cv_value": "A->V"} in row["cv_params"]
-    assert row["proteoform_id"] != plain["proteoform_id"]
+    assert row["proteoform_composition_id"] != plain["proteoform_composition_id"]
     assert _validation_issues(out, semantic=True, check_identity=True) == set()
 
 
@@ -503,13 +514,13 @@ def test_an_mgf_location_is_not_read_as_mzml(tmp_path):
 
 
 def test_a_migrated_dataset_keeps_its_proteoform_links(tmp_path):
-    """qpxc migrate keeps prsm.proteoform_id, which names a td_proteoform row it does not renumber."""
+    """qpxc migrate keeps prsm.proteoform_composition_id, which names a proteoform_composition row it does not renumber."""
     from qpx.transforms.migrate import migrate_dataset
 
     out = _convert(tmp_path, MZID)
-    before = pq.read_table(out / "run.prsm.parquet").column("proteoform_id").to_pylist()
+    before = pq.read_table(out / "run.prsm.parquet").column("proteoform_composition_id").to_pylist()
     migrate_dataset(out, tmp_path / "migrated")
-    assert pq.read_table(tmp_path / "migrated" / "run.prsm.parquet").column("proteoform_id").to_pylist() == before
+    assert pq.read_table(tmp_path / "migrated" / "run.prsm.parquet").column("proteoform_composition_id").to_pylist() == before
     assert _validation_issues(tmp_path / "migrated") == set()
 
 
@@ -527,7 +538,7 @@ def test_a_namespaced_merge_of_one_proteoform_in_two_datasets(tmp_path):
         source.close()
     merged = next((tmp_path / "merged").glob("*.prsm.parquet"))
     assert pq.ParquetFile(merged).metadata.metadata[b"scan_format"] == b"scan"
-    assert pq.read_table(next((tmp_path / "merged").glob("*.td_proteoform.parquet"))).num_rows == 2
+    assert pq.read_table(next((tmp_path / "merged").glob("*.proteoform_composition.parquet"))).num_rows == 2
     assert _validation_issues(tmp_path / "merged") == set()
 
 

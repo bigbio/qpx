@@ -9,7 +9,7 @@ measured and theoretical m/z.
 
 That object model maps onto [prsm](../docs/spec/prsm.md) almost field for field.
 This module reads it into ``prsm.parquet`` and aggregates the PrSMs of one
-composition into ``td_proteoform.parquet``. It does not write ``pg`` or
+composition into ``proteoform_composition.parquet``. It does not write ``pg`` or
 ``pepmap``: a top-down experiment has no digest.
 
 mzIdentML cannot carry everything a top-down result states, and the gaps are
@@ -50,16 +50,16 @@ from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
 from qpx.converters.ptm import AA_MASS, PROTON_MASS, build_proforma, canonical_mod_tag, unimod_mass
 from qpx.converters.utils import canonical_accession
 from qpx.core.cv_terms import CV_PSM_QVALUE_ACCESSIONS
-from qpx.core.data import TdProteoformSchema
+from qpx.core.data import ProteoformCompositionSchema
 from qpx.core.data.identity import derive_composite_id, derive_id
 from qpx.core.files import run_file_stem
-from qpx.writers import PrsmWriter, RunWriter, TdProteoformWriter
+from qpx.writers import ProteoformCompositionWriter, PrsmWriter, RunWriter
 
 logger = logging.getLogger(__name__)
 
-# The proteoform's identity, as the td_proteoform schema declares it: composition
+# The proteoform's identity, as the proteoform_composition schema declares it: composition
 # only, so the spectra of one proteoform share the id whatever each localises.
-PROTEOFORM_COMPOSITE = TdProteoformSchema.identity_composite
+PROTEOFORM_COMPOSITE = ProteoformCompositionSchema.identity_composite
 # N-terminal acetylation is the N-terminal form, not a modification of a residue.
 _ACETYL_TAG = "UNIMOD:1"
 _BATCH = 10_000
@@ -126,7 +126,7 @@ class _EvidenceContext:
 
 @dataclass
 class _Summary:
-    """What the PrSMs of one proteoform establish, for its ``td_proteoform`` row."""
+    """What the PrSMs of one proteoform establish, for its ``proteoform_composition`` row."""
 
     annotation: _Annotation
     context: _EvidenceContext
@@ -365,8 +365,10 @@ def _annotation(
     )
 
 
-def _proteoform_id(annotation: _Annotation, protein_accession: str, start: int, end: int) -> int:
-    """The opaque id of a proteoform, derived from its composition (see the schema)."""
+def _proteoform_composition_id(
+    annotation: _Annotation, protein_accession: str, start: int, end: int, grouped_runs: list[str], label: str | None
+) -> int:
+    """The opaque id of a proteoform composition, derived from its composition and quantification unit."""
     return derive_composite_id(
         {
             "protein_accession": protein_accession,
@@ -374,6 +376,8 @@ def _proteoform_id(annotation: _Annotation, protein_accession: str, start: int, 
             "protein_start": start,
             "protein_end": end,
             "modification_signature": annotation.signature,
+            "grouped_runs": grouped_runs,
+            "label": label,
         },
         PROTEOFORM_COMPOSITE,
     )
@@ -466,13 +470,18 @@ def _prsm_record(
     representative = _representative(peptide_evidence)
     start, end = _span(representative, len(sequence))
     annotation = _annotation(sequence, modifications, substitutions, start, representative.pre)
-    start = start if start is not None else 1
-    end = end if end is not None else len(sequence)
-    proteoform_id = _proteoform_id(annotation, representative.accession, start, end)
     charge = sii["charge"] or None
     observed = sii["exp_mz"] or None
     calculated = sii["calc_mz"]
     run_file_name = runs.get(result["spectra_data_ref"], ("unknown", ""))[0]
+    # Both termini must be known for a composition to exist; one unknown end is
+    # derived from the other and the sequence length (see _span).
+    termini_determined = start is not None and end is not None
+    proteoform_composition_id = (
+        _proteoform_composition_id(annotation, representative.accession, start, end, [run_file_name], None)
+        if termini_determined
+        else None
+    )
     precursor_mass = (observed - PROTON_MASS) * charge if observed and charge else None
     proteoform_mass = (calculated - PROTON_MASS) * charge if calculated and charge else None
     additional_scores = _extract_scores(sii["cv_params"])
@@ -481,7 +490,7 @@ def _prsm_record(
         # The SII id is unique per spectrum, so two charge hypotheses of one
         # proteoform get distinct PrSM ids (the bottom-up converter does the same).
         "prsm_id": derive_id([run_file_name, sii["id"]]) if sii["id"] else None,
-        "proteoform_id": proteoform_id,
+        "proteoform_composition_id": proteoform_composition_id,
         "run_file_name": run_file_name,
         "scan": result["scan"],
         "spectrum_id": None,
@@ -489,17 +498,23 @@ def _prsm_record(
         "sequence": sequence,
         "peptidoform": annotation.peptidoform,
         "modifications": annotation.modifications or None,
+        "modification_candidates": None,
+        "proteoform_level": None,
         "modification_signature": annotation.signature,
         "charge": charge,
         "observed_mz": observed,
         "calculated_mz": calculated,
         "precursor_mass": precursor_mass,
+        "precursor_mass_qscore": None,
+        "precursor_snr": None,
         "adjusted_precursor_mass": None,
         "proteoform_mass": proteoform_mass,
+        "proteoform_mass_source": "precursor" if proteoform_mass is not None else None,
         "mass_error_ppm": None,
         "protein_accessions": sorted({entry.accession for entry in peptide_evidence}),
         "protein_start": start,
         "protein_end": end,
+        "termini_determined": termini_determined,
         "prev_amino_acid": representative.pre,
         "next_amino_acid": representative.post,
         "n_terminal_form": annotation.n_terminal_form,
@@ -530,15 +545,15 @@ def _prsm_record(
 
 
 def _td_record(summary: _Summary) -> dict:
-    """The ``td_proteoform`` row of one proteoform.
+    """The ``proteoform_composition`` row of one proteoform.
 
-    ``proteoform_id`` is left null: the writer derives it from the composite, so
+    ``proteoform_composition_id`` is left null: the writer derives it from the composite, so
     its footer records a derived identity and ``--check-identity`` can verify it.
     """
     annotation = summary.annotation
     context = summary.context
     return {
-        "proteoform_id": None,
+        "proteoform_composition_id": None,
         "sequence": annotation.sequence,
         "peptidoform": annotation.peptidoform,
         "modifications": annotation.modifications or None,
@@ -595,7 +610,7 @@ def looks_top_down(document: MzidDocument) -> bool:
 
 
 class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
-    """Convert a top-down mzIdentML file to the QPX ``prsm`` and ``td_proteoform`` views."""
+    """Convert a top-down mzIdentML file to the QPX ``prsm`` and ``proteoform_composition`` views."""
 
     def convert(
         self,
@@ -608,7 +623,7 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
         mzml_dir: str | Path | None = None,
         project_accession: str | None = None,
     ) -> Path:
-        """Write ``prsm.parquet`` and ``td_proteoform.parquet`` from *mzid_path*.
+        """Write ``prsm.parquet`` and ``proteoform_composition.parquet`` from *mzid_path*.
 
         Args:
             mzid_path: Top-down mzIdentML 1.2/1.3 file (optionally gzipped).
@@ -642,7 +657,7 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
                 tool_name=software_name or "mzidentml",
                 tool_version=software_version or __version__,
                 parameters=[{"key": "mzidentml_file", "value": str(mzid_path)}],
-                output_views=["prsm", "td_proteoform"],
+                output_views=["prsm", "proteoform_composition"],
                 step_order=1,
             )
         ]
@@ -734,10 +749,16 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
 
     @staticmethod
     def _add_summary(summaries: dict[int, _Summary], record: dict) -> None:
-        """Add the record to its proteoform's summary, creating the summary once from the record's own annotation."""
-        summary = summaries.get(record["proteoform_id"])
+        """Add the record to its proteoform's summary, creating the summary once from the record's own annotation.
+
+        A record whose termini are undetermined has no composition, so it links
+        to no ``proteoform_composition`` row and is left out of the summaries.
+        """
+        if record["proteoform_composition_id"] is None:
+            return
+        summary = summaries.get(record["proteoform_composition_id"])
         if summary is None:
-            summary = summaries[record["proteoform_id"]] = _Summary(
+            summary = summaries[record["proteoform_composition_id"]] = _Summary(
                 annotation=record["_annotation"],
                 context=_EvidenceContext(
                     protein_accession=record["_protein_accession"],
@@ -752,10 +773,10 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
 
     @staticmethod
     def _write_proteoforms(summaries: dict[int, _Summary], output_folder: Path, output_prefix: str) -> None:
-        """Write ``td_proteoform.parquet`` from the PrSM summaries."""
-        path = output_folder / f"{output_prefix}.td_proteoform.parquet"
+        """Write ``proteoform_composition.parquet`` from the PrSM summaries."""
+        path = output_folder / f"{output_prefix}.proteoform_composition.parquet"
         records = [_td_record(summary) for summary in summaries.values()]
-        with TdProteoformWriter(path, creator="mzidentml") as writer:
+        with ProteoformCompositionWriter(path, creator="mzidentml") as writer:
             for start in range(0, len(records), _BATCH):
                 writer.write_batch(records[start : start + _BATCH])
         logger.info("Wrote %d proteoforms to %s", len(records), path)

@@ -114,7 +114,7 @@ The Protein Group view captures protein-level quantification and inference resul
 
 ## Top-Down Field Mappings
 
-The top-down views ([PrSM](prsm.md), [Top-Down Proteoform](td-proteoform.md)) read two producers:
+The top-down views ([PrSM](prsm.md), [Top-Down Proteoform](proteoform-composition.md)) read two producers:
 
 - **TopPIC / TopMG** result XML. Both files use the same `prsm_list`/`prsm`/`proteoform` layout; the proteoform file reports one representative PrSM per proteoform.
 - **Top-down mzIdentML** 1.2/1.3 (`qpxc convert mzidentml --top-down`). An intact proteoform is a `Peptide` whose `PeptideSequence` is the whole proteoform, with a `PeptideEvidence` naming the protein and the 1-based `start`/`end`.
@@ -150,7 +150,7 @@ The top-down views ([PrSM](prsm.md), [Top-Down Proteoform](td-proteoform.md)) re
 | `sample_feature_id` / `intensity` | `sample_feature_id` / `sample_feature_inte` (else `frac_feature_*`) | — | mzIdentML has no quantification |
 | `proteo_cluster_id` / `prot_id` | `proteo_cluster_id` / `prot_id` | — | Producer-specific; TopPIC's cluster groups PrSMs into a proteoform |
 | `psm_count` | — | — | Count of the PrSMs of the proteoform |
-| `td_proteoform.intensity` | the proteoform file's `proteo_inte`, else the sum over the distinct features of the PrSMs | — | mzIdentML has no quantification |
+| `proteoform_composition.intensity` | the proteoform file's `proteo_inte`, else the sum over the distinct features of the PrSMs | — | mzIdentML has no quantification |
 | `grouped_runs` | `file_name` | `SpectraData@location` | The runs the PrSMs come from |
 | `additional_scores` | `frac_feature_score`, `match_peak_num`, `match_fragment_num`, `norm_match_fragment_num`, `match_exp_frag_num`, `match_theo_frag_num`, `norm_match_theo_frag_num`, `extreme_value/*`, `rescore` | every numeric `SpectrumIdentificationItem/cvParam`, plus `rank` | --- |
 

@@ -1,7 +1,7 @@
 name: prsm
 file_type: prsm_file
 primary_key: [prsm_id]
-identity_composite: [run_file_name, scan, proteoform_id, charge]
+identity_composite: [run_file_name, scan, peptidoform, charge]
 doc: "Proteoform-spectrum matches (PrSMs) of top-down proteomics: one row per spectrum matched to an intact proteoform (its sequence, termini and modifications), with the precursor mass, the identification scores, the PrSM- and proteoform-level q-values and the intensity of the LC-MS feature the spectrum belongs to"
 
 fields:
@@ -11,10 +11,10 @@ fields:
     required: true
     nullable: false
     doc: "Opaque identity of the PrSM (int64), supplied by the producer or derived from the identity_composite declared in the footer; the primary key of this view."
-  proteoform_id:
+  proteoform_composition_id:
     type: int64
-    required: true
-    doc: "The proteoform this spectrum matches (td_proteoform.proteoform_id). Several spectra and features support one proteoform; the id is derived from the proteoform's own identity_composite, so a prsm row links to its td_proteoform row without a join on the sequence."
+    nullable: true
+    doc: "The proteoform composition this spectrum matches (proteoform_composition.proteoform_composition_id). Several spectra and features support one composition; the id is derived from the composition's own identity_composite, so a prsm row links to its proteoform_composition row without a join on the sequence. Null when the spectrum does not determine the proteoform's termini, so no composition exists (see termini_determined)."
   run_file_name:
     type: string
     required: true
@@ -46,6 +46,15 @@ fields:
   modifications:
     type: "list<modification>"
     doc: "The modifications of the matched proteoform, as a composition: one entry per modification occurrence, sorted, with an empty positions list. The localisation the spectrum supports is in mass_shifts (a residue or a range of residues)."
+  modification_candidates:
+    type: "list<modification_candidate>"
+    optional: true
+    nullable: true
+    doc: "Every modification the evidence considers, the ones the peptidoform places (assigned) and the ones they compete with, each with its marginal probability given this spectrum. Candidates that share an alternative_group are mutually exclusive explanations of one event (acetyl or trimethyl on one Lys; one phosphate on S4 or T5) and their probabilities sum to at most 1; a candidate without a group can co-occur with others (a SILAC label and an acetyl on one Lys). This is the same column as psm.modification_candidates; mass_shifts keeps the range the producer reports. Null when the producer reports no alternatives."
+  proteoform_level:
+    type: string
+    nullable: true
+    doc: "Level of the proteoform characterization on the five-level scale of Smith et al. 2019, as the producer labels it (open vocabulary, e.g. 1, 2A, 2B); null when the producer neither reports nor implies one. The level distinguishes identifications whose columns otherwise look alike, such as a fully characterized proteoform and one whose localization is incomplete. Use the same spelling across a dataset."
   modification_signature:
     type: string
     required: true
@@ -67,7 +76,16 @@ fields:
   precursor_mass:
     type: float64
     required: true
-    doc: "Deconvoluted precursor mass (Da) of the spectrum (TopPIC ori_prec_mass), as the producer reported it, or (observed_mz - proton) * charge from a m/z"
+    nullable: true
+    doc: "Deconvoluted precursor mass (Da) of the spectrum (TopPIC ori_prec_mass), as the producer reported it, or (observed_mz - proton) * charge from a m/z. Null when the producer cannot determine it reliably, as for a large, low-abundance or co-isolated proteoform; the fragments can identify the spectrum without it."
+  precursor_mass_qscore:
+    type: float64
+    nullable: true
+    doc: "Confidence the producer assigns to the deconvoluted precursor mass, in [0, 1] or the producer's own normalized scale (state the scale in provenance); null when the producer reports none. Deconvolution errors such as an off-by-one-Dalton isotope error are a main source of wrong proteoform masses."
+  precursor_snr:
+    type: float64
+    nullable: true
+    doc: "Signal-to-noise ratio of the precursor the producer reports; null when the producer reports none"
   adjusted_precursor_mass:
     type: float64
     nullable: true
@@ -76,6 +94,10 @@ fields:
     type: float64
     nullable: true
     doc: "Theoretical monoisotopic mass (Da) of the annotated proteoform, including its named modifications and mass shifts; null when the producer does not compute it"
+  proteoform_mass_source:
+    type: string
+    nullable: true
+    doc: "How the observed proteoform mass was determined: precursor (the deconvoluted precursor mass) or complementary_fragment_pairs (from pairs of complementary fragment ions). An open vocabulary: producers name their own methods. Null when the producer does not say."
   mass_error_ppm:
     type: float64
     nullable: true
@@ -88,12 +110,16 @@ fields:
     doc: "Bare accessions of the protein the proteoform comes from (see the accession rule in pg); a proteoform of unknown protein has no row"
   protein_start:
     type: int32
-    required: true
-    doc: "Position of the proteoform's first residue in the protein (1-based, inclusive)"
+    nullable: true
+    doc: "Position of the proteoform's first residue in the protein (1-based, inclusive); null when the identification leaves the terminus unresolved (see termini_determined)"
   protein_end:
     type: int32
-    required: true
-    doc: "Position of the proteoform's last residue in the protein (1-based, inclusive); protein_end - protein_start + 1 equals len(sequence)"
+    nullable: true
+    doc: "Position of the proteoform's last residue in the protein (1-based, inclusive); protein_end - protein_start + 1 equals len(sequence) when both are known. Null when the identification leaves the terminus unresolved."
+  termini_determined:
+    type: bool
+    nullable: true
+    doc: "Whether the identification resolves both proteoform termini, so protein_start and protein_end are known and the row can link to a proteoform_composition row. False when a terminus is unexplained; null when the producer does not say. protein_start and protein_end are null only when this is false."
   prev_amino_acid:
     type: string
     nullable: true
@@ -178,7 +204,7 @@ fields:
     nullable: true
     doc: "Channel/label of this quantity; null for label-free or identification-only output (see Intensities)"
 
-  # Spectral data (optional; the same arrays as psm, from the spectrum file)
+  # Spectral data (optional; as in psm, from the producer's annotated fragments)
   mz_array:
     type: "list<float32>"
     optional: true
@@ -187,6 +213,16 @@ fields:
     type: "list<float32>"
     optional: true
     doc: "Peak intensities of the spectrum, aligned with mz_array; null unless the converter attached the spectra"
+  charge_array:
+    type: "list<int32>"
+    optional: true
+    nullable: true
+    doc: "Charge of each annotated fragment ion, aligned with ion_type_array and the annotated peaks; null when the producer reports no fragment charges. A deconvoluted spectrum file such as TopPIC's .msalign holds them; an mzML of the precursor scan does not, because deconvolution happened before identification."
+  ion_type_array:
+    type: "list<string>"
+    optional: true
+    nullable: true
+    doc: "Type of each annotated fragment ion, with any neutral loss (e.g. b1, y2, a2, y5-H2O), aligned with charge_array; null when the producer reports no fragment types"
 
   # Scores and metadata
   proteo_cluster_id:

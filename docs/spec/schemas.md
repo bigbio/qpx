@@ -76,10 +76,10 @@ QPX data views have formal schema definitions in YAML format. These schemas defi
     --8<-- "docs/spec/schemas/prsm.yaml"
     ```
 
-=== "Top-Down Proteoforms"
+=== "Top-Down Proteoform Compositions"
 
-    ```yaml title="td_proteoform.yaml"
-    --8<-- "docs/spec/schemas/td_proteoform.yaml"
+    ```yaml title="proteoform_composition.yaml"
+    --8<-- "docs/spec/schemas/proteoform_composition.yaml"
     ```
 
 === "Proteins"

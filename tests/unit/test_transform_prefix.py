@@ -16,7 +16,7 @@ def test_discover_qpx_file_prefix(tmp_path, prefix):
     assert discover_qpx_file_prefix(tmp_path) == prefix
 
 
-@pytest.mark.parametrize("views", [("prsm", "td_proteoform"), ("xic",)])
+@pytest.mark.parametrize("views", [("prsm", "proteoform_composition"), ("xic",)])
 def test_discover_qpx_file_prefix_without_feature_or_pg(tmp_path, views):
     for view in views:
         (tmp_path / f"study.{view}.parquet").touch()
