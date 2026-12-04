@@ -566,13 +566,32 @@ class TestInfoCLI:
 
         schema = runner.invoke(qpx_main, ["info", "schema", "--dataset", str(dataset_dir), "--view", "feature"])
         assert schema.exit_code == 0, schema.output
-        assert re.search(r"run_file_name\s+string", schema.output), schema.output
+        assert re.search(r"\brun_file_name\s+string", schema.output), schema.output
 
         metadata = runner.invoke(qpx_main, ["info", "metadata", "--dataset", str(dataset_dir)])
         assert metadata.exit_code == 0, metadata.output
         parts = sorted((dataset_dir / "feature").rglob("*.parquet"))
         assert len(parts) > 1
         assert all(str(part) in metadata.output for part in parts)
+
+    def test_info_schema_gives_run_names_that_look_numeric_as_strings(self, dataset_dir):
+        """Run names such as '001' partition a view; the schema types them as queries read them, as strings."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from qpx.writers import FeatureWriter
+
+        feature_file = next(dataset_dir.glob("*.feature.parquet"))
+        table = pq.read_table(feature_file)
+        index = table.schema.get_field_index("run_file_name")
+        runs = [name.removeprefix("run_").zfill(3) for name in table.column(index).to_pylist()]
+        table = table.set_column(index, table.schema.field(index), pa.array(runs, pa.string()))
+        feature_file.unlink()
+        FeatureWriter.write_partitioned(table, dataset_dir / "feature", ["run_file_name"])
+
+        schema = CliRunner().invoke(qpx_main, ["info", "schema", "--dataset", str(dataset_dir), "--view", "feature"])
+        assert schema.exit_code == 0, schema.output
+        assert re.search(r"\brun_file_name\s+string", schema.output), schema.output
 
     def test_info_schema_help_renders(self):
         runner = CliRunner()

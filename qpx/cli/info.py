@@ -233,10 +233,14 @@ def info_schema_cmd(
 
 def _show_file_schema(file_path: Path):
     """Read and display the Arrow schema of a Parquet file, or of a Hive-partitioned directory of them."""
+    import pyarrow as pa
     import pyarrow.dataset as pads
     import pyarrow.parquet as pq
 
     schema = pq.ParquetDataset(file_path, partitioning=pads.HivePartitioning.discover()).schema
+    # A run name is a string however it looks, as queries read it (see register_partitioned_parquet).
+    if (index := schema.get_field_index("run_file_name")) >= 0:
+        schema = schema.set(index, schema.field(index).with_type(pa.string()))
     click.echo(f"File: {file_path}")
     click.echo(f"Fields: {len(schema)}")
     click.echo()

@@ -185,10 +185,8 @@ class _Merge:
                 parts.append(f"list_transform({quoted}, lambda value: {prefix} || value) AS {quoted}")
             elif column == "samples":
                 parts.append(
-                    f"list_transform({quoted}, lambda value: struct_pack("
-                    f"sample_accession := {prefix} || value.sample_accession, label := value.label, "
-                    "biological_replicate := value.biological_replicate, "
-                    f"technical_replicate := value.technical_replicate)) AS {quoted}"
+                    f"list_transform({quoted}, lambda value: struct_update(value, "
+                    f"sample_accession := {prefix} || value.sample_accession)) AS {quoted}"
                 )
             else:
                 parts.append(quoted)
@@ -211,15 +209,17 @@ class _Merge:
         key = self._key_sql(name)
         seen = _quoted(f"merge_seen_{name}")
         source = _quoted(f"{name}_{index}")
+        values = self._shared_values(name, index)
         if first:
-            create_seen = "CREATE OR REPLACE TEMP TABLE $seen AS SELECT $key, hash(t) AS row_hash FROM $source t"
-            self._conn.execute(sql_build(create_seen, seen=seen, key=key, source=source))
+            create_seen = "CREATE OR REPLACE TEMP TABLE $seen AS SELECT $key, hash($values) AS row_hash FROM $source"
+            self._conn.execute(sql_build(create_seen, seen=seen, key=key, values=values, source=source))
             return self._rows_sql(name, index)
         different = self._conn.execute(
             sql_build(
-                "SELECT COUNT(*) FROM (SELECT $key, hash(t) AS row_hash FROM $source t) a "
+                "SELECT COUNT(*) FROM (SELECT $key, hash($values) AS row_hash FROM $source) a "
                 "JOIN $seen b ON $match WHERE a.row_hash <> b.row_hash",
                 key=key,
+                values=values,
                 source=source,
                 seen=seen,
                 match=self._key_match(name, "a", "b"),
@@ -254,15 +254,24 @@ class _Merge:
                 )
         return rows
 
+    def _shared_values(self, name: str, index: int) -> str:
+        """The columns of a source's view that every source has, which tell whether two rows of a key are identical.
+
+        A column some source lacks, such as ``anchor_run`` of a file older than specification 1.4, is no difference.
+        """
+        shared = set.intersection(*(set(self._columns(name, other)) for other in self._sources(name)))
+        return ", ".join(_quoted(column) for column in self._columns(name, index) if column in shared)
+
     def _record_seen(self, name: str, index: int) -> None:
         """Remember the keys and row hashes of a written source."""
         key = self._key_sql(name)
         self._conn.execute(
             sql_build(
-                "INSERT INTO $seen SELECT a.* FROM (SELECT $key, hash(t) AS row_hash FROM $source t) a "
+                "INSERT INTO $seen SELECT a.* FROM (SELECT $key, hash($values) AS row_hash FROM $source) a "
                 "ANTI JOIN $seen s ON $match",
                 seen=_quoted(f"merge_seen_{name}"),
                 key=key,
+                values=self._shared_values(name, index),
                 source=_quoted(f"{name}_{index}"),
                 match=self._key_match(name, "a", "s"),
             )

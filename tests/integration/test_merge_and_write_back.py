@@ -9,7 +9,17 @@ import pyarrow.parquet as pq
 import pytest
 
 import qpx
-from qpx.writers import FeatureWriter, FragmentWriter, OntologyWriter, PepMapWriter, PgWriter, PsmWriter, XicExtraction, XicWriter
+from qpx.writers import (
+    FeatureWriter,
+    FragmentWriter,
+    OntologyWriter,
+    PepMapWriter,
+    PgWriter,
+    PsmWriter,
+    RunWriter,
+    XicExtraction,
+    XicWriter,
+)
 from tests.conftest import make_feature_record, make_ontology_record, make_psm_record, make_xic_record
 
 
@@ -187,6 +197,45 @@ class TestMergeCollisions:
             assert merged.pg.count() == first.pg.count()
             assert merged.sample.count() == first.sample.count()
             assert merged.run.count() == first.run.count()
+
+    def test_namespace_keeps_every_field_of_a_run_sample(self, dataset_dir, tmp_path):
+        """Namespacing renames the samples of a run and keeps their other fields, such as channel_role."""
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        for source in sources:
+            runs = pq.read_table(source / "exp.run.parquet").to_pylist()
+            for run in runs:
+                for sample in run["samples"]:
+                    sample.update(channel_role="reference", mixture="plex1")
+            with RunWriter(source / "exp.run.parquet") as writer:
+                writer.write_batch(runs)
+        output = tmp_path / "merged"
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            collection.merge(output, on_collision="namespace")
+
+        runs = pq.read_table(next(output.glob("*.run.parquet"))).to_pylist()
+        samples = [sample for run in runs for sample in run["samples"]]
+        assert len({sample["sample_accession"] for sample in samples}) == 4
+        assert {(sample["channel_role"], sample["mixture"]) for sample in samples} == {("reference", "plex1")}
+
+    def test_dedupe_identical_ignores_a_column_a_source_lacks(self, dataset_dir, tmp_path):
+        """A pg file older than specification 1.4 has no anchor_run; its rows are still copies of the others'."""
+        names = (("one", "PXD000001"), ("two", "PXD000002"), ("three", "PXD000003"))
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in names]
+        path = sources[1] / "exp.pg.parquet"
+        pq.write_table(pq.read_table(path).drop_columns(["anchor_run"]), path)
+        output = tmp_path / "merged"
+        datasets = [qpx.open_dataset(str(source)) for source in sources]
+        with qpx.DatasetCollection(datasets) as collection:
+            collection.merge(output, structures=["pg"], on_collision="dedupe-identical")
+        for dataset in datasets:
+            dataset.close()
+
+        merged = pq.read_table(next(output.glob("*.pg.parquet")))
+        assert merged.num_rows == pq.read_metadata(sources[0] / "exp.pg.parquet").num_rows
 
     def test_dedupe_identical_drops_copied_fragments_whose_key_holds_nulls(self, dataset_dir, tmp_path):
         """A DIA-NN 1.x fragment has a null ion_type in its key; its copy is still the same row."""
