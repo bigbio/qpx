@@ -107,18 +107,20 @@ def _fit_to_limit(options: dict, views: set[str]) -> tuple[str | None, int | Non
 
 def _maxquant_structures(structures, msms_file, evidence_file, protein_groups_file) -> set[str]:
     """Resolve requested MaxQuant views from options or available inputs."""
-    # Determine which structures to produce
+    inputs = {
+        "psm": ("--msms-file", msms_file),
+        "feature": ("--evidence-file", evidence_file),
+        "pg": ("--protein-groups-file", protein_groups_file),
+    }
     if structures:
         requested = set(structures)
+        for view in sorted(requested):
+            option, path = inputs[view]
+            if not path:
+                raise click.UsageError(f"--view {view} needs {option}")
     else:
         # Auto-detect from provided files
-        requested = set()
-        if msms_file:
-            requested.add("psm")
-        if evidence_file:
-            requested.add("feature")
-        if protein_groups_file:
-            requested.add("pg")
+        requested = {view for view, (_, path) in inputs.items() if path}
     if not requested:
         raise click.ClickException(
             "No input files provided. Supply at least one of --msms-file, --evidence-file, or --protein-groups-file."
@@ -152,7 +154,11 @@ def _maxquant_structures(structures, msms_file, evidence_file, protein_groups_fi
 )
 @click.option(
     "--sdrf-file",
-    help="SDRF metadata file (required for feature and PG; its fixed modifications are added to PSM and feature peptidoforms)",
+    help=(
+        "SDRF metadata file: gives the sample and run views, the samples of TMT/iTRAQ reporter channels (without it, "
+        "features carry the MS1 intensity only) and, without --evidence-file, the runs of each pg and site experiment; "
+        "its fixed modifications are added to PSM and feature peptidoforms"
+    ),
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
 @_output_folder_option
@@ -161,6 +167,7 @@ def _maxquant_structures(structures, msms_file, evidence_file, protein_groups_fi
     "--view",
     "structures",
     multiple=True,
+    type=click.Choice(["psm", "feature", "pg"], case_sensitive=False),
     help="View to write: psm, feature or pg; repeatable (default: those the input files allow)",
 )
 @_max_cpus_option

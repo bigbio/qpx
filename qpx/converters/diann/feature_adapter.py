@@ -53,9 +53,12 @@ logger = logging.getLogger(__name__)
 # these columns instead of the schema default.
 _FEATURE_IDENTITY_COMPOSITE = ("peptidoform", "charge", "run_file_name", "is_decoy", "is_library_decoy")
 
-# DuckDB returns a query's rows in no fixed order; a batch is sorted by the feature
-# identity, nulls last as in SQL, and rows sharing one (duplicate keys) by report row.
-_BATCH_ORDER = [(column, "ascending") for column in (*_FEATURE_IDENTITY_COMPOSITE, "_report_row")]
+# DuckDB returns a query's rows in no fixed order; a batch is sorted by protein and then
+# the feature identity, nulls last as in SQL, and rows sharing one (duplicate keys) by
+# report row. A batch of runs holds about BATCH_ROWS report rows, some eight row groups
+# (fewer under --max-memory), so a protein's rows sit in a group or two of each batch, as
+# relayout's run batches put them (see qpx.writers.run_batches.RUN_BATCH).
+_BATCH_ORDER = [(column, "ascending") for column in ("anchor_protein", *_FEATURE_IDENTITY_COMPOSITE, "_report_row")]
 
 
 def _in_batch_order(table: pa.Table) -> pa.Table:

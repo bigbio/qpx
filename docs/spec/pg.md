@@ -38,6 +38,7 @@ retained even when its intensity is null. Fields marked with
 | `gg_qvalue` | Gene group q-value (e.g., DIA-NN GG.Q.Value) | `float64`, null | No |
 | `anchor_protein` | Representative protein of the group (leading protein), as a bare accession; descriptive and not part of the default identity composite | `string` | Yes |
 | `grouped_runs` | The group of raw files aggregated into one quantification unit (fractions aggregated together; single-element for unfractionated/DIA). The sample is resolved downstream via `(any file in grouped_runs, label) -> run.samples[].sample_accession`; part of the default identity composite | `array[string]` | Yes |
+| `anchor_run` | First run of `grouped_runs`, filled by the writer: a flat column for selecting runs by Parquet statistics and in readers that cannot filter a list. A fractionated unit is found by its first fraction only; use `grouped_runs` to find every unit holding a run (specification 1.4) | `string`, null | No |
 
 ### Accession convention
 
@@ -186,6 +187,7 @@ Selected converters store `additional_scores` and `cv_params` as fixed structs (
   "gg_names": ["A1BG"],
   "anchor_protein": "P04217",
   "grouped_runs": ["20230101_sample_01"],
+  "anchor_run": "20230101_sample_01",
   "peptide_counts": {
     "unique_sequences": 12,
     "total_sequences": 18

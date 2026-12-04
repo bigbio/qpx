@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import re
 from functools import lru_cache
-from typing import Iterable
 
 from qpx.converters.ptm import build_proforma, format_mass_shift, mass_to_unimod, position_site
 
@@ -117,30 +116,7 @@ def strip_label_tags(peptide_seq: str) -> str:
     return "".join(out)
 
 
-def iter_modification_masses(peptide_seq: str) -> Iterable[str]:
-    """Yield every delta-mass token in *peptide_seq* in left-to-right order.
-
-    Useful for label auto-detection -- the caller can inspect the masses to
-    decide whether to attempt a TMT/iTRAQ identification when channel column
-    names are absent or ambiguous.
-    """
-    if not isinstance(peptide_seq, str) or not peptide_seq:
-        return
-    i = 0
-    n = len(peptide_seq)
-    while i < n:
-        ch = peptide_seq[i]
-        if ch in "+-":
-            match = _MASS_TOKEN_RE.match(peptide_seq[i:])
-            if match:
-                yield match.group(1)
-                i += len(match.group(1))
-                continue
-        i += 1
-
-
 __all__ = [
     "cdap_to_proforma",
-    "iter_modification_masses",
     "strip_label_tags",
 ]

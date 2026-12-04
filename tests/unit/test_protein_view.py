@@ -24,6 +24,13 @@ def test_uniprot_header_fields():
     }
 
 
+def test_contaminant_without_a_gene_has_no_gene_name():
+    """quantms contaminant databases write GN=unknown for a protein without a gene."""
+    header = "sp|CONTAM_P00761|CONTAM_TRYP_PIG Trypsin OS=Sus scrofa OX=9823 PE=1 SV=1 GN=unknown"
+    assert fasta_header_fields(header)["gene_name"] is None
+    assert fasta_header_fields(header)["organism"] == "Sus scrofa"
+
+
 def test_other_header_yields_what_it_states():
     assert fasta_header_fields("P1 some protein") == {
         "entry_name": None,

@@ -13,26 +13,50 @@ fields:
     type: string
     required: true
     doc: "Species (e.g. Homo sapiens)"
+  organism_accession:
+    type: string
+    optional: true
+    doc: "Species ontology accession(s) as supplied by SDRF"
   organism_part:
     type: string
     required: true
     doc: "Tissue or organ (e.g. Brain; Frontal cortex)"
+  organism_part_accession:
+    type: string
+    optional: true
+    doc: "Tissue or organ ontology accession(s) as supplied by SDRF"
   disease:
     type: string
     optional: true
     doc: "Disease state (omitted when absent from SDRF)"
+  disease_accession:
+    type: string
+    optional: true
+    doc: "Disease state ontology accession(s) as supplied by SDRF"
   cell_line:
     type: string
     optional: true
     doc: "Cell line name (omitted when absent from SDRF)"
+  cell_line_accession:
+    type: string
+    optional: true
+    doc: "Cell line ontology accession(s) as supplied by SDRF"
   cell_type:
     type: string
     optional: true
     doc: "Cell type (omitted when absent from SDRF)"
+  cell_type_accession:
+    type: string
+    optional: true
+    doc: "Cell type ontology accession(s) as supplied by SDRF"
   sex:
     type: string
     optional: true
     doc: "Biological sex (omitted when absent from SDRF)"
+  sex_accession:
+    type: string
+    optional: true
+    doc: "Biological sex ontology accession(s) as supplied by SDRF"
   age:
     type: string
     optional: true
@@ -41,10 +65,18 @@ fields:
     type: string
     optional: true
     doc: "Developmental stage (omitted when absent from SDRF)"
+  developmental_stage_accession:
+    type: string
+    optional: true
+    doc: "Developmental stage ontology accession(s) as supplied by SDRF"
   ancestry:
     type: string
     optional: true
     doc: "Ancestry category (omitted when absent from SDRF)"
+  ancestry_accession:
+    type: string
+    optional: true
+    doc: "Ancestry category ontology accession(s) as supplied by SDRF"
   individual:
     type: string
     optional: true

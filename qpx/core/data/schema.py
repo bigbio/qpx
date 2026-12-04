@@ -542,10 +542,6 @@ class ViewSchema:
             return base
         return pa.schema(list(base) + extra_fields)
 
-    def _iter_fields(self):
-        """Yield (name, FieldDef) pairs in definition order."""
-        yield from self._fields.items()
-
     # --- Validation --------------------------------------------------------
 
     def validation_columns(self, schema: pa.Schema) -> list[str]:

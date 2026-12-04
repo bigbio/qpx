@@ -9,6 +9,7 @@ import click
 from qpx.cli.resources import duckdb_resource_options
 
 from .dataset import _copy_dataset_files, _gene_map_dataset_prefix, _refresh_dataset_mudata, _stage_dataset_integrity
+from .protein_properties import _validate_destination
 
 
 def _validate_gene_map_inputs(
@@ -20,18 +21,12 @@ def _validate_gene_map_inputs(
     """Reject input/destination combinations gene-map cannot act on."""
     if (parquet_path is None) == (dataset is None):
         raise click.UsageError("Specify exactly one of --parquet-path or --dataset")
-    if dataset is None and output_folder is None:
+    if dataset is not None:
+        _validate_destination(dataset, in_place, output_folder)
+    elif in_place:
+        raise click.UsageError("--in-place applies to --dataset only")
+    elif output_folder is None:
         raise click.UsageError("--output-folder is required with --parquet-path")
-    if dataset is not None and not in_place and output_folder is None:
-        raise click.UsageError("Specify --in-place or --output-folder with --dataset")
-    if dataset is not None and in_place and output_folder is not None:
-        raise click.UsageError("Specify either --in-place or --output-folder with --dataset, not both")
-    if dataset is not None and output_folder is not None:
-        source, destination = dataset.resolve(), output_folder.resolve()
-        if destination == source:
-            raise click.UsageError("--output-folder is the dataset itself; use --in-place")
-        if source in destination.parents:
-            raise click.UsageError("--output-folder must not be inside the dataset directory")
 
 
 @click.command("gene-map")

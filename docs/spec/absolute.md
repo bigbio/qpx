@@ -87,7 +87,7 @@ Each row in `var` is one protein group, and the index is unique. `uns["var_key"]
 | `log_base` | Base of the logarithm in `X` | `int` |
 | `var_key` | What the `var` index holds: `pg_accessions` or `anchor_protein` | `string` |
 | `aggregation` | How a sample's value combines its runs and fractions, as the tool states it; `qpxc transform quantify` writes `mokume_peptides_to_protein_per_sample` | `string` |
-| `quantification_parameters` | JSON object of the method and its settings, such as enzyme, peptide length, ploidy and cell protein concentration | `string` |
+| `quantification_parameters` | JSON object of the method and its settings, such as enzyme, peptide length and normalization | `string` |
 | `standards` | Spike-in standards behind absolute amounts: a table with one row per standard and the columns `protein`, `amount` and `unit`, for example `fmol` | table |
 
 ## Producing and checking the file

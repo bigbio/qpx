@@ -69,6 +69,17 @@ def test_unrecognized_comment_columns_are_kept_per_run(tmp_path):
     ]
 
 
+def test_repeated_comment_columns_fill_one_run_column(tmp_path):
+    """Every repeated unmapped comment column is kept, as SDRF declares one template per column."""
+    rows, _ = _convert_sdrf(
+        tmp_path,
+        ["source name", "comment[data file]", "comment[label]", "comment[sdrf template]", "comment[sdrf template]"],
+        [["S1", "run_01.raw", "label free sample", "NT=ms-proteomics;VV=v1.1.0", "NT=dia-acquisition;VV=v1.1.0"]],
+    )
+
+    assert rows[0]["x_sdrf_sdrf_template"] == "NT=ms-proteomics;VV=v1.1.0; NT=dia-acquisition;VV=v1.1.0"
+
+
 def test_zero_padded_source_names_are_preserved_in_sample_and_run_outputs(tmp_path):
     """Source names remain distinct text identifiers, while biological replicates are integers."""
     sdrf = tmp_path / "zero_padded.sdrf.tsv"
@@ -132,6 +143,7 @@ def _local_ms(local_ms_ontology):
             "MS:1000133": "collision-induced dissociation",
             "MS:1000422": "beam-type collision-induced dissociation",
             "MS:1002732": "Orbitrap Fusion Lumos",
+            "MS:1003215": "data-independent acquisition",
         }
     )
 
@@ -171,6 +183,25 @@ def test_dissociation_resolves_by_accession_before_name(local_ms, tmp_path, diss
     assert terms[sdrf_value]["accession"] == accession
     assert terms[sdrf_value]["name"] == ontology_name
     assert {"key": "field", "value": "dissociation_method"} in terms[sdrf_value]["properties"]
+
+
+def test_term_found_by_name_keeps_the_sdrf_accession(local_ms, tmp_path):
+    """An accession PSI-MS lacks, such as a PRIDE one, stays beside the PSI-MS term its name resolves to."""
+    rows, _ = _convert_sdrf(
+        tmp_path,
+        [
+            "source name",
+            "comment[data file]",
+            "comment[label]",
+            "comment[proteomics data acquisition method]",
+            "comment[dissociation method]",
+        ],
+        [["S1", "run_01.raw", "label free sample", "NT=data-independent acquisition;AC=PRIDE:0000450", "NT=HCD;AC=MS:1000422"]],
+    )
+    terms = {term["accession"]: term["properties"] for term in rows[0]["additional_terms"]}
+
+    assert {"key": "sdrf_accession", "value": "PRIDE:0000450"} in terms["MS:1003215"]
+    assert all(prop["key"] != "sdrf_accession" for prop in terms["MS:1000422"])
 
 
 def test_each_run_keeps_the_accession_of_its_own_row(local_ms, tmp_path):

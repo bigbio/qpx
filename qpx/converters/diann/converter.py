@@ -20,6 +20,7 @@ from qpx.core.engine import create_connection
 from qpx.core.files import decompressed_sizes
 from qpx.core.memory import active_limit, hold_less_freed_memory
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
+from qpx.writers.run_batches import sort_run_batches
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,9 @@ class DiaNNConverter(BaseOrchestrator):
     ):
         output_folder = Path(output_folder)
         prefix = output_prefix or "diann"
+        pg_path = output_folder / f"{prefix}.pg.parquet"
+        # A report without rows gives no file: one left by an earlier conversion would stand in for it.
+        pg_path.unlink(missing_ok=True)
         with DiannPgAdapter(
             duckdb_memory=self._memory,
             duckdb_threads=self._threads,
@@ -114,13 +118,24 @@ class DiaNNConverter(BaseOrchestrator):
                 diann_report=self._report_copy or self.report_path,
                 pg_matrix_path=str(pg_matrix_path) if pg_matrix_path else None,
                 sdrf_path=self.sdrf_path,
-                output_path=str(output_folder / f"{prefix}.pg.parquet"),
+                output_path=str(pg_path),
                 qvalue_threshold=qvalue_threshold,
                 batch_rows=report_batch_rows(self._memory),
             )
             self._ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=PG))
             cols = adapter.get_table_columns("report")
             self._resolved_mappings_by_view[PG] = resolve_columns(get_field_mappings("diann", "pg"), cols)
+        # The adapter writes a few dozen runs at a time, fewer rows than a row group: a
+        # protein query would read every group. Batches of runs sorted by protein serve
+        # both protein and run queries (see RUN_BATCH), in batches that fit the room a limit leaves.
+        if pg_path.is_file():
+            limit = active_limit()
+            sort_run_batches(
+                pg_path,
+                "anchor_run",
+                ("anchor_protein", "anchor_run", "label", "pg_id"),
+                memory=None if limit is None else limit.room(),
+            )
         self._written_views.append(PG)
         logger.info("DIA-NN PG conversion complete")
 

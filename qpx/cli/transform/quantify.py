@@ -60,9 +60,10 @@ def _run_ibaq(peptide_df, options: dict) -> None:
             max_aa=options["max_aa"],
             tpa=False,
             ruler=False,
-            ploidy=options["ploidy"],
-            cpc=options["cpc"],
-            organism=options["organism"],
+            # Without the proteomic ruler, mokume needs no organism, ploidy or cellular protein concentration.
+            ploidy=0,
+            cpc=0,
+            organism="",
             output=str(table),
             verbose=options["verbose"],
             qc_report=str(output.with_suffix(".qc.pdf")),
@@ -71,7 +72,7 @@ def _run_ibaq(peptide_df, options: dict) -> None:
     dropped = peptide_df["ProteinName"].nunique() - result["ProteinName"].nunique()
     if dropped:
         click.echo(f"WARNING: {dropped} protein(s) were not in the FASTA or had no iBAQ value and were dropped", err=True)
-    recorded = ("enzyme", "normalize", "min_aa", "max_aa", "ploidy", "cpc", "organism")
+    recorded = ("enzyme", "normalize", "min_aa", "max_aa")
     _save_result(result, output, {"method": "ibaq", **{name: options[name] for name in recorded}})
     click.echo(f"iBAQ results saved to {output}")
 
@@ -335,7 +336,11 @@ def _qpx_feature_to_peptide_df(feature_path: Path, sdrf_path: Optional[Path] = N
     return result
 
 
-@click.command("quantify", cls=RenamedCommand, renamed={"--sdrf": "--sdrf-file", "--threads": "--max-cpus"})
+@click.command(
+    "quantify",
+    cls=RenamedCommand,
+    renamed={"--sdrf": "--sdrf-file", "--threads": "--max-cpus", "--organism": None, "--ploidy": None, "--cpc": None},
+)
 @click.option(
     "--feature-path",
     help="QPX feature.parquet file, a dataset directory, or a directory partitioned by run_file_name",
@@ -392,9 +397,6 @@ def _qpx_feature_to_peptide_df(feature_path: Path, sdrf_path: Optional[Path] = N
     default=None,
 )
 @click.option("--normalize", help="Normalize quantification values", is_flag=True)
-@click.option("--organism", help="Organism for iBAQ (default: human)", default="human")
-@click.option("--ploidy", help="Ploidy for iBAQ ruler (default: 2)", default=2, type=int)
-@click.option("--cpc", help="Cell copies per cell for iBAQ ruler (default: 200)", default=200, type=float)
 @click.option("--min-aa", help="Min peptide length for iBAQ (default: 7)", default=7, type=int)
 @click.option("--max-aa", help="Max peptide length for iBAQ (default: 30)", default=30, type=int)
 @click.option("--verbose", help="Enable verbose logging", is_flag=True)
