@@ -41,6 +41,21 @@ def test_sample_accessions_use_sdrf_terms(tmp_path):
         assert table.schema.field(f"{field}_accession").nullable
 
 
+def test_a_custom_accession_column_does_not_replace_the_accession_of_a_term(tmp_path):
+    """characteristics[organism accession] and [antibody accession] name fields that a term's AC= fills."""
+    header = [
+        "source name",
+        "characteristics[organism]",
+        "characteristics[organism accession]",
+        "characteristics[antibody]",
+        "characteristics[antibody accession]",
+    ]
+    rows = [["S1", "NT=Homo sapiens;AC=NCBITaxon:9606", "NCBITaxon:10090", "NT=anti-CD3;AC=AB:1", "AB:2"]]
+    row = _convert_sdrf(tmp_path, header, rows).to_pylist()[0]
+    assert row["organism_accession"] == "NCBITaxon:9606"
+    assert row["antibody_accession"] == "AB:1"
+
+
 def test_cellosaurus_accessions_follow_the_cell_line_columns(tmp_path):
     table = _convert_sdrf(
         tmp_path,

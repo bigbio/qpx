@@ -324,6 +324,9 @@ def _sample_characteristics(
         if accession is not None:
             record["cell_line_accession"] = accession
     for name, columns in extra_col_map.items():
+        if name in record:
+            # A column such as characteristics[organism accession] names a field the standard columns filled.
+            continue
         if columns[0].startswith("characteristics["):
             value, accession = _sample_term_values(group, columns, omit_sentinels=True)
             record[name] = value
@@ -401,7 +404,7 @@ def _fill_mzml_acquisition_starts(records: list[dict], mzml_dir: str | Path) -> 
 
 def _channel_role(row: dict, label: str) -> str | None:
     """A channel's declared role; the channels ``comment[reference channel]`` and ``comment[carrier channel]`` name are the
-    reference and the carrier, the others samples."""
+    reference and the carrier, the others samples. A cell names one channel, as a term or not, or several separated by ';'."""
     role = row.get(_COL_CHANNEL_ROLE)
     if pd.notna(role) and role:
         return str(role)
@@ -415,7 +418,7 @@ def _channel_role(row: dict, label: str) -> str | None:
     if named.get("reference", "").lower() in ("yes", "true"):
         return "reference"
     for name, text in named.items():
-        if normalize_label(_extract_nt(text)) == label:
+        if any(normalize_label(_extract_nt(part)) == label for part in text.split(";")):
             return name
     return "sample"
 

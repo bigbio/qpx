@@ -86,7 +86,7 @@ Any non-standard SDRF `characteristics[X]` column becomes its own string column 
 
 ### Ontology accessions
 
-For a characteristic such as `NT=Homo sapiens;AC=NCBITaxon:9606`, QPX writes the `NT=` name to the characteristic and the `AC=` value to its companion column. The conversion uses the SDRF values directly. The SDRF column `characteristics[cellosaurus accession]` supplies `cell_line_accession` when the cell line has no inline accession. This column can also supply an accession when the SDRF contains only the Cellosaurus identifier.
+For a characteristic such as `NT=Homo sapiens;AC=NCBITaxon:9606`, QPX writes the `NT=` name to the characteristic and the `AC=` value to its companion column. The conversion uses the SDRF values directly. The SDRF column `characteristics[cellosaurus accession]` supplies `cell_line_accession` when the cell line has no inline accession. This column can also supply an accession when the SDRF contains only the Cellosaurus identifier. A column named for another companion, such as `characteristics[organism accession]`, supplies it only when the characteristic's values do not.
 
 Placeholders such as `not available` and `not applicable` are treated as missing accessions. A standard companion column without accessions is null; an extra characteristic gets a companion column only when some sample has an accession.
 
