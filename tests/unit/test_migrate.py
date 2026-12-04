@@ -719,6 +719,37 @@ def test_the_cellosaurus_column_becomes_the_cell_line_accession(old_dataset, tmp
     assert table.column("cell_line_accession").to_pylist() == ["CVCL_0030", "CVCL_0092", None, None, None]
 
 
+def test_sdrf_terms_kept_as_given_are_split_into_names_and_accessions(old_dataset, tmp_path):
+    """Conversions before specification 1.4 kept NT= and AC= in the values; a migration splits them as a conversion does."""
+    terms = [
+        ("NT=Homo sapiens;AC=NCBITaxon:9606", "NT=HeLa; AC=CVCL_0030", "CVCL_0030", "NT=anti-CD3;AC=AB:1"),
+        ("NT=Homo sapiens;AC=NCBITaxon:9606; NT=Mus musculus;AC=NCBITaxon:10090", "HeLa; NT=HEK293;AC=CVCL_0045", None, "none"),
+    ]
+    rows = [
+        {
+            **make_sample_record(f"S{index}"),
+            "organism": organism,
+            "cell_line": cell_line,
+            "cellosaurus_accession": cellosaurus,
+            "antibody": antibody,
+            "factor_treatment": "NT=drug;AC=CHEBI:1",
+        }
+        for index, (organism, cell_line, cellosaurus, antibody) in enumerate(terms)
+    ]
+    _write(old_dataset / "old.sample.parquet", rows)
+    out = tmp_path / "new"
+    migrate_dataset(old_dataset, out)
+
+    columns = ["organism", "organism_accession", "cell_line", "cell_line_accession", "antibody", "antibody_accession"]
+    table = pq.read_table(out / "old.sample.parquet")
+    assert table.select(columns).to_pylist() == [
+        dict(zip(columns, ["Homo sapiens", "NCBITaxon:9606", "HeLa", "CVCL_0030", "anti-CD3", "AB:1"])),
+        dict(zip(columns, ["Homo sapiens; Mus musculus", "NCBITaxon:9606; NCBITaxon:10090", "HeLa; HEK293", None, "none", None])),
+    ]
+    # A factor value is not a term.
+    assert table.column("factor_treatment").to_pylist() == ["NT=drug;AC=CHEBI:1"] * 2
+
+
 def test_an_msnet_psm_convert_msnet_never_read_takes_its_columns(tmp_path):
     """The MSNet layout scripts/convert_msnet.py reads, without a footer, becomes what it writes."""
     folder = tmp_path / "msnet"

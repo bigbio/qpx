@@ -229,11 +229,17 @@ def _sample_term_values(
     if cellosaurus_columns:
         accessions = group[cellosaurus_columns].to_numpy()
         # Repeated headers correspond by position within each SDRF row.
-        pairs = dict.fromkeys(
+        pairs = (
             _sample_term(value, accession) for row, ids in zip(values, accessions) for value, accession in zip_longest(row, ids)
         )
     else:
-        pairs = dict.fromkeys(_sample_term(value, None) for value in pd.unique(values.ravel()))
+        pairs = (_sample_term(value, None) for value in pd.unique(values.ravel()))
+    return _joined_terms(pairs, omit_sentinels=omit_sentinels)
+
+
+def _joined_terms(pairs, *, omit_sentinels: bool = False) -> tuple[str | None, str | None]:
+    """The names of the distinct ``(name, accession)`` *pairs* joined in order, and their accessions when all have one."""
+    pairs = dict.fromkeys(pairs)
     pairs.pop((None, None), None)
     terms = _merged_terms(pairs)
     if omit_sentinels:
