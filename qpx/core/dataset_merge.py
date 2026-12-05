@@ -154,7 +154,7 @@ class _Merge:
     def _run_values(self, views: list[str], index: int) -> str | None:
         """SQL of the run names a source has in *views*, if any."""
         parts = [
-            f'SELECT {expression} FROM "{name}_{index}"'
+            sql_build("SELECT $expression FROM $view", expression=expression, view=_quoted(f"{name}_{index}"))
             for name, expression in _RUN_VIEWS.items()
             if name in views and index in self._sources(name)
         ]
@@ -173,7 +173,9 @@ class _Merge:
             key = self._key_sql(name)
             if "," in key:
                 continue
-            count, examples = self._shared({i: f'SELECT {key} FROM "{name}_{i}"' for i in self._sources(name)})
+            count, examples = self._shared(
+                {i: sql_build("SELECT $key FROM $view", key=key, view=_quoted(f"{name}_{i}")) for i in self._sources(name)}
+            )
             if count:
                 found.append(f"{count} {key.strip(chr(34))} value(s) in {name}, e.g. {examples}")
         return found

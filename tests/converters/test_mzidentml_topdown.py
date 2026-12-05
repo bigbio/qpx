@@ -343,6 +343,14 @@ def test_two_sii_of_one_spectrum_get_distinct_prsm_ids(tmp_path):
     assert _validation_issues(out, semantic=True) == set()
 
 
+def test_the_mass_source_follows_the_precursor_mass(tmp_path):
+    """The source says how the observed mass was found, so a missing theoretical m/z does not clear it."""
+    out = _convert(tmp_path, MZID.replace('calculatedMassToCharge="152.1003" ', ""))
+    rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
+    assert {row["proteoform_mass"] for row in rows} == {None}
+    assert {row["proteoform_mass_source"] for row in rows} == {"precursor"}
+
+
 def test_terminus_sentinels_become_null(tmp_path):
     """mzIdentML ``-`` (terminus) and ``?`` (unknown) are not residues."""
     text = MZID.replace('pre="M" post="K"', 'pre="-" post="?"')
