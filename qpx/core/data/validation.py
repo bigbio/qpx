@@ -592,3 +592,31 @@ _LINK_MEMBERSHIP_MESSAGE = {
     "site": "link to a pg row whose pg_accessions do not hold the protein_accession",
     "proteoform": "link to a pg row whose pg_accessions do not hold the family",
 }
+
+# A prsm row names the proteoform composition of its own run and label; every
+# populated id must resolve to that quantification unit's row (top-down
+# proteoform-spectrum match).
+_DANGLING_PRSM_PROTEOFORM_SQL = (
+    'SELECT count(*) FROM "prsm" p WHERE p.proteoform_composition_id IS NOT NULL '
+    "AND NOT EXISTS (SELECT 1 FROM proteoform_composition t "
+    "WHERE t.proteoform_composition_id = p.proteoform_composition_id "
+    "AND list_contains(t.grouped_runs, p.run_file_name) "
+    "AND t.label IS NOT DISTINCT FROM p.label)"
+)
+
+
+def prsm_proteoform_link_issues(engine, severity: str) -> list[ValidationIssue]:
+    """Issues for prsm rows whose proteoform_composition_id names no row of their run and label."""
+    count = engine.execute(_DANGLING_PRSM_PROTEOFORM_SQL).fetchall()[0][0]
+    if not count:
+        return []
+    return [
+        _issue(
+            "prsm",
+            "dangling_proteoform_composition_id",
+            severity,
+            "proteoform_composition_id",
+            f"{count} prsm row(s) have a proteoform_composition_id that does not resolve to the "
+            "proteoform_composition row of their run and label",
+        )
+    ]

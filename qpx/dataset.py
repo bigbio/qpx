@@ -19,7 +19,9 @@ from qpx.core.data import (
     PepMap,
     Protein,
     Proteoform,
+    ProteoformComposition,
     Provenance,
+    Prsm,
     Run,
     Sample,
     Site,
@@ -78,6 +80,16 @@ class _OptionalViews:
         return self._structures.get("proteoform")
 
     @property
+    def prsm(self) -> Prsm | None:
+        """The top-down PrSM view, or None when the dataset has no prsm.parquet."""
+        return self._structures.get("prsm")
+
+    @property
+    def proteoform_composition(self) -> ProteoformComposition | None:
+        """The top-down proteoform view, or None when the dataset has no proteoform_composition.parquet."""
+        return self._structures.get("proteoform_composition")
+
+    @property
     def xic(self) -> Xic | None:
         """The XIC view, or None when the dataset has no xic.parquet."""
         return self._structures.get("xic")
@@ -110,6 +122,8 @@ class Dataset(_OptionalViews, _DatasetValidationMixin, _DatasetQueryMixin, _Data
         "pepmap": (PepMap, ".pepmap.parquet"),
         "site": (Site, ".site.parquet"),
         "proteoform": (Proteoform, ".proteoform.parquet"),
+        "prsm": (Prsm, ".prsm.parquet"),
+        "proteoform_composition": (ProteoformComposition, ".proteoform_composition.parquet"),
         "protein": (Protein, ".protein.parquet"),
         "fragment": (Fragment, ".fragment.parquet"),
         "xic": (Xic, ".xic.parquet"),

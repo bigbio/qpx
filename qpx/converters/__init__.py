@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter  # noqa: F401
     from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter  # noqa: F401
     from qpx.converters.mzidentml.psm_adapter import MzIdentMLPsmAdapter  # noqa: F401
+    from qpx.converters.mzidentml.topdown import MzIdentMLTopDownConverter  # noqa: F401
     from qpx.converters.orchestrator import BaseOrchestrator, build_dataset_record  # noqa: F401
     from qpx.converters.proteome_discoverer import ProteomeDiscovererConverter  # noqa: F401
     from qpx.converters.quantms_msstats.converter import QuantmsMsstatsConverter  # noqa: F401
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from qpx.converters.spectronaut.converter import SpectronautConverter  # noqa: F401
     from qpx.converters.spectronaut.feature_adapter import SpectronautFeatureAdapter  # noqa: F401
     from qpx.converters.spectronaut.pg_adapter import SpectronautPgAdapter  # noqa: F401
+    from qpx.converters.toppic.converter import ToppicConverter  # noqa: F401
 
 # Each export and the import of its module.
 _EXPORTS = {
@@ -59,6 +61,7 @@ _EXPORTS = {
     "MaxQuantPgAdapter": lambda: import_module("qpx.converters.maxquant.pg_adapter"),
     "MaxQuantPsmAdapter": lambda: import_module("qpx.converters.maxquant.psm_adapter"),
     "MzIdentMLPsmAdapter": lambda: import_module("qpx.converters.mzidentml.psm_adapter"),
+    "MzIdentMLTopDownConverter": lambda: import_module("qpx.converters.mzidentml.topdown"),
     "BaseOrchestrator": lambda: import_module("qpx.converters.orchestrator"),
     "build_dataset_record": lambda: import_module("qpx.converters.orchestrator"),
     "ProteomeDiscovererConverter": lambda: import_module("qpx.converters.proteome_discoverer"),
@@ -68,6 +71,7 @@ _EXPORTS = {
     "SpectronautConverter": lambda: import_module("qpx.converters.spectronaut.converter"),
     "SpectronautFeatureAdapter": lambda: import_module("qpx.converters.spectronaut.feature_adapter"),
     "SpectronautPgAdapter": lambda: import_module("qpx.converters.spectronaut.pg_adapter"),
+    "ToppicConverter": lambda: import_module("qpx.converters.toppic.converter"),
 }
 __all__ = list(_EXPORTS)
 

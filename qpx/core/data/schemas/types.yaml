@@ -178,3 +178,28 @@ cross_link:
     linker_name: {type: string}
     linker_accession: {type: string, nullable: true}
     linker_mass: {type: float64}
+
+# Top-down (intact proteoform) annotations: a mass shift over a residue range of
+# the proteoform and the alterations that explain it. Positions are 1-based in
+# proteoform coordinates (see docs/spec/proteoform-composition.md).
+alteration:
+  fields:
+    left_bp_pos: {type: int32}
+    right_bp_pos: {type: int32}
+    alteration_type: {type: string}
+    mass: {type: float64}
+    original_amino_acid: {type: string, nullable: true}
+    modified_amino_acid: {type: string, nullable: true}
+    modification_name: {type: string, nullable: true}
+    modification_accession: {type: string, nullable: true}
+
+mass_shift:
+  fields:
+    left_bp_pos: {type: int32}
+    right_bp_pos: {type: int32}
+    shift: {type: float64}
+    alterations: {type: "list<alteration>", nullable: true}
+    fragment_count:
+      type: int32
+      nullable: true
+      doc: "Matched fragment ions that support the shift: 0 when only the precursor mass does, and null when the producer does not report it. A producer that reports no mass_shifts entry for a modification cannot state a count for it."

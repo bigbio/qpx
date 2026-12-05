@@ -40,6 +40,8 @@ The only requirement is that the prefix is consistent across all files in the sa
 | `PXD014414.pg.parquet` | Protein Group | Parquet |
 | `PXD014414.mz.parquet` | Mass Spectra | Parquet |
 | `PXD014414.xic.parquet` | Extracted-Ion Chromatograms | Parquet |
+| `PXD014414.prsm.parquet` | Top-down PrSM | Parquet |
+| `PXD014414.proteoform_composition.parquet` | Top-down Proteoform | Parquet |
 | `PXD014414.ae.h5ad` | Absolute Expression | AnnData |
 | `PXD014414.de.h5ad` | Differential Expression | AnnData |
 | `PXD014414.h5mu` | Combined expression (MuData) | MuData |
@@ -59,6 +61,8 @@ The only requirement is that the prefix is consistent across all files in the sa
 | `my_phospho_study.pg.parquet` | Protein Group | Parquet |
 | `my_phospho_study.mz.parquet` | Mass Spectra | Parquet |
 | `my_phospho_study.xic.parquet` | Extracted-Ion Chromatograms | Parquet |
+| `my_phospho_study.prsm.parquet` | Top-down PrSM | Parquet |
+| `my_phospho_study.proteoform_composition.parquet` | Top-down Proteoform | Parquet |
 | `my_phospho_study.ae.h5ad` | Absolute Expression | AnnData |
 | `my_phospho_study.de.h5ad` | Differential Expression | AnnData |
 | `my_phospho_study.dataset.parquet` | Dataset Metadata | Parquet |

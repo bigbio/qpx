@@ -224,13 +224,16 @@ class MzIdentMLConverter(BaseOrchestrator):
             scans = rec.get("scan") or []
             if not scans or (runs > 1 and rec.get("run_file_name") != mgf_run):
                 continue
+            scheme = rec.get("_spectrum_id_scheme")
+            if scheme == "nativeId":
+                # An MGF records one scan number, which does not tell apart the spectra a multi-part native ID names.
+                continue
             value = scans[0]
             # Honour the nativeID scheme: an ``index=`` value is a 0-based file
             # position, NOT a scan number. Looking it up by scan number would
             # match an unrelated spectrum whose ``SCANS=`` equals the index and
             # attach the wrong peaks/RT. A ``scan=`` value must never be treated
             # as an index either — use the lookup that matches the scheme only.
-            scheme = rec.get("_spectrum_id_scheme")
             if scheme == "index":
                 spectrum = mgf_index.get_spectrum_by_index(value)
                 if spectrum is not None:

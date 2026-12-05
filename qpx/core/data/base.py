@@ -193,6 +193,10 @@ class BaseStructure:
         referential += duplicate_composite_issues(self._engine, query, view, schema.names, footers, severity)
         if view.view_name == "pg":
             referential += self._pg_view_issues(query, set(schema.names), severity)
+        if view.view_name in ("prsm", "proteoform_composition"):
+            from qpx.core.dataset_validation import top_down_shape_issues
+
+            referential += top_down_shape_issues(self._engine, query, view.view_name, set(schema.names), severity)
         # Only the columns the row checks read are streamed; the constant keeps the
         # select valid for a view that has none of them.
         columns = ", ".join(["1 AS _validation_row", *map(validate_identifier, view.validation_columns(schema))])

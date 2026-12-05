@@ -46,6 +46,20 @@ SCORE_PARENT_IDS = frozenset(
 # ---------------------------------------------------------------------------
 CV_PEP = "MS:1001493"  # percolator:PEP
 
+# Match (PrSM/PSM)-level q-values: the claim the `qvalue` column carries.
+# Peptide-, protein-, protein-group-, proteoform- and isoform-level q-values are
+# different claims and do not fill it.
+CV_PSM_QVALUE_ACCESSIONS = frozenset(
+    {
+        "MS:1002354",  # PSM-level q-value
+        "MS:1001491",  # percolator:Q value
+        "MS:1002054",  # MS-GF:QValue
+        "MS:1002723",  # MSPathFinder:QValue
+        "MS:1003115",  # OpenMS:Target-decoy PSM q-value
+        "MS:1003125",  # ProSight:spectral Q-value
+    }
+)
+
 # ---------------------------------------------------------------------------
 # Site localization scores
 # ---------------------------------------------------------------------------

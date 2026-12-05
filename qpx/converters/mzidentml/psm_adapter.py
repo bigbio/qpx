@@ -13,13 +13,12 @@ from itertools import chain
 from typing import Iterator
 
 from qpx.converters.base import BaseConverter
-from qpx.converters.mzidentml.document import MzidDocument, is_true, stream_results
+from qpx.converters.mzidentml.document import MzidDocument, is_true, scan_start_seconds, stream_results
 from qpx.converters.mzidentml.psm_records import _build_psm_records, declare_scan_format, scan_schemes
 from qpx.converters.ptm import build_proforma, canonical_mod_tag
 from qpx.converters.utils import canonical_accession
 from qpx.core.cv_terms import (
     CV_MODIFICATION_INDEX,
-    CV_SCAN_START_TIME,
     CV_XL_ACCEPTOR,
     CV_XL_DONOR,
     MODIFICATION_NON_IDENTITY_ACCESSIONS,
@@ -311,18 +310,4 @@ class MzIdentMLPsmAdapter(BaseConverter):
     @staticmethod
     def _spectrum_rt(sir, ns: str) -> float | None:
         """Read scan start time in seconds from the result cvParams."""
-        rt_seconds = None
-        for cv in sir.findall(f"{{{ns}}}cvParam"):
-            if cv.get("accession") == CV_SCAN_START_TIME:
-                try:
-                    rt_value = float(cv.get("value", ""))
-                    unit_name = cv.get("unitName", "")
-                    # Convert minutes to seconds if needed
-                    if "minute" in unit_name.lower():
-                        rt_value *= 60.0
-                    rt_seconds = rt_value
-                except (ValueError, TypeError):
-                    pass
-                break
-
-        return rt_seconds
+        return scan_start_seconds(sir, ns)

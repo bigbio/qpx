@@ -10,7 +10,9 @@ from qpx.writers.pepmap import PepMapWriter
 from qpx.writers.pg import PgWriter
 from qpx.writers.protein import ProteinWriter
 from qpx.writers.proteoform import ProteoformWriter
+from qpx.writers.proteoform_composition import ProteoformCompositionWriter
 from qpx.writers.provenance import ProvenanceWriter
+from qpx.writers.prsm import PrsmWriter
 from qpx.writers.psm import PsmWriter
 from qpx.writers.run import RunWriter
 from qpx.writers.sample import SampleWriter
@@ -33,6 +35,8 @@ __all__ = [
     "FragmentWriter",
     "ProteinWriter",
     "ProteoformWriter",
+    "PrsmWriter",
+    "ProteoformCompositionWriter",
     "XicExtraction",
     "XicWriter",
 ]

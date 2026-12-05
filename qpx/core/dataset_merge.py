@@ -34,14 +34,25 @@ _RUN_VIEWS = {
     "psm": "run_file_name",
     "mz": "run_file_name",
     "fragment": "run_file_name",
+    "prsm": "run_file_name",
     "run": "run_file_name",
     "xic": "run_file_name",
     "pg": "unnest(grouped_runs)",
     "site": "unnest(grouped_runs)",
     "proteoform": "unnest(grouped_runs)",
+    "proteoform_composition": "unnest(grouped_runs)",
 }
 # Namespacing: every id and every name that links rows of one source to each other.
-_NAMESPACED_IDS = ("feature_id", "psm_id", "pg_id", "site_id", "proteoform_id", "best_psm_id")
+_NAMESPACED_IDS = (
+    "feature_id",
+    "psm_id",
+    "pg_id",
+    "site_id",
+    "proteoform_id",
+    "proteoform_composition_id",
+    "prsm_id",
+    "best_psm_id",
+)
 _NAMESPACED_ID_LISTS = ("psm_ids", "pg_ids", "feature_ids")
 _NAMESPACED_NAMES = (
     "run_file_name",
@@ -322,14 +333,20 @@ class _Merge:
         return groups
 
     def _keep_shared_footer(self, writer, name: str, members: list[int]) -> None:
-        """Keep rounding and xic trace-selection keys that every source of *members* states with one value."""
-        keys = (MANTISSA_BITS_FOOTER_KEY, *XIC_FOOTER_KEYS) if name == "xic" else (MANTISSA_BITS_FOOTER_KEY,)
+        """Keep the rounding, scan format, spectrum content and xic trace-selection keys that every source of *members* states with one value."""
+        keys = (MANTISSA_BITS_FOOTER_KEY, b"scan_format", b"spectrum_content")
+        if name == "xic":
+            keys = (*keys, *XIC_FOOTER_KEYS)
         footers = [self._footer(name, index) for index in members]
         shared = {
             key: footers[0][key]
             for key in keys
             if key in footers[0] and all(footer.get(key) == footers[0][key] for footer in footers)
         }
+        # The scan format is also in the Arrow schema, which only the writer's own setter keeps in step.
+        scan_format = shared.pop(b"scan_format", None)
+        if scan_format:
+            writer.set_scan_format(scan_format.decode())
         if shared:
             writer.add_footer_metadata(shared)
 
