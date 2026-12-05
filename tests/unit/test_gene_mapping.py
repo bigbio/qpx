@@ -86,6 +86,12 @@ def test_parse_fasta_header_handles_each_identifier_shape():
     assert _parse_fasta_header(">sp|P12345|PROT_HUMAN d GN=BRCA1 PE=1") == ("P12345", "PROT_HUMAN", "BRCA1")
     assert _parse_fasta_header(">sp|P12345 description") == ("P12345", "P12345", None)
     assert _parse_fasta_header(">CONTAM_ALBU Albumin GN=ALB") == ("CONTAM_ALBU", "CONTAM_ALBU", "ALB")
+    # quantms contaminant databases mark a protein without a gene GN=unknown
+    assert _parse_fasta_header(">sp|CONTAM_P00761|CONTAM_TRYP_PIG Trypsin GN=unknown PE=1") == (
+        "CONTAM_P00761",
+        "CONTAM_TRYP_PIG",
+        None,
+    )
 
 
 def test_annotate_dataframe_maps_genes_and_keeps_existing_accessions(tmp_path):

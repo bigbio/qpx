@@ -9,6 +9,9 @@ import pyarrow.parquet as pq
 
 _UNIPROT_FIELD = re.compile(r"\b(OS|OX|GN|PE|SV)=")
 
+# quantms contaminant databases write GN=unknown for a protein without a gene.
+NO_GENE_NAME = "unknown"
+
 
 def fasta_header_fields(header: str) -> dict:
     """Entry name, description, gene, organism and taxonomy id of a FASTA header.
@@ -24,10 +27,11 @@ def fasta_header_fields(header: str) -> dict:
     pieces = _UNIPROT_FIELD.split(rest)
     tagged = dict(zip(pieces[1::2], (piece.strip() for piece in pieces[2::2])))
     taxonomy = tagged.get("OX", "")
+    gene = tagged.get("GN")
     return {
         **fields,
         "organism": tagged.get("OS"),
-        "gene_name": tagged.get("GN"),
+        "gene_name": None if gene == NO_GENE_NAME else gene,
         "taxonomy_id": int(taxonomy) if taxonomy.isdigit() else None,
     }
 

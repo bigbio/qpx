@@ -275,8 +275,8 @@ class _DatasetQueryMixin:
         The features whose computed softlink (:meth:`link_feature_pg`) is
         empty — no pg row shares their canonical membership, run and a carried
         label. A linked feature can still lack a quantity, since the matched pg
-        row may have a null ``intensity``. Minimal by design; a fuller
-        conversion summary is built on top of the softlink.
+        row may have a null ``intensity``. Minimal by design; :meth:`feature_link_diagnostics`
+        counts them, and ``qpxc validate --semantic`` warns when they are many.
         """
         self._require_feature_pg("features_without_pg_link")
         self._register_feature_pg_link_view()
@@ -355,7 +355,7 @@ class _DatasetQueryMixin:
     def feature_link_diagnostics(self) -> dict:
         """Return feature<->pg and feature<->psm softlink counts for reporting.
 
-        Public diagnostics API consumed by the conversion summary. Each count is
+        Public diagnostics API consumed by ``qpxc validate --semantic``. Each count is
         computed with a constant-literal ``COUNT`` / ``COUNT(DISTINCT ...)`` over
         the registered softlink views (:attr:`_FEATURE_PG_LINK_VIEW`,
         :attr:`_FEATURE_PSM_LINK_VIEW`), which are (re)registered here on demand.

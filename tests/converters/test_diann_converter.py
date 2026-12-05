@@ -206,6 +206,11 @@ class TestDiaNNFeatureConversion:
     def test_has_rows(self, feature_table):
         assert feature_table.num_rows > 0, "feature.parquet is empty"
 
+    def test_rows_sort_by_protein_within_a_batch_of_runs(self, feature_table):
+        """The fixture's runs make one batch, so its rows sort by protein first."""
+        proteins = feature_table.column("anchor_protein").to_pylist()
+        assert proteins == sorted(proteins, key=lambda protein: (protein is None, protein or ""))
+
     def test_sequence_values_are_nonempty(self, feature_table):
         sequences = feature_table.column("sequence").to_pylist()
         for seq in sequences:
@@ -354,6 +359,13 @@ class TestDiaNNPgConversion:
 
         errors = PgSchema.validate(pg_table)
         assert not errors, f"Schema validation errors: {errors}"
+
+    def test_rows_sort_by_protein_within_a_batch_of_runs(self, pg_table):
+        """The fixture's runs make one batch, so its rows sort by protein, then run, label and id."""
+        rows = pg_table.select(["anchor_protein", "anchor_run", "grouped_runs", "label", "pg_id"]).to_pylist()
+        assert [row["anchor_run"] for row in rows] == [row["grouped_runs"][0] for row in rows]
+        keys = [(row["anchor_protein"], row["anchor_run"], row["label"], row["pg_id"]) for row in rows]
+        assert keys == sorted(keys)
 
 
 def test_plexdia_pg_preserves_each_channel_quantity(tmp_path):
@@ -2003,6 +2015,23 @@ def test_diann_convert_under_a_limit_reads_an_empty_report(tmp_path, process_mem
     assert written[0] == written[1]
 
 
+def test_diann_convert_of_an_empty_report_leaves_no_earlier_pg(tmp_path):
+    """A report without rows writes no pg view, and one an earlier conversion left in the folder goes."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    empty = tmp_path / "report.tsv"
+    pd.read_csv(_REPORT, sep="\t", nrows=0).to_csv(empty, sep="\t", index=False)
+    out = tmp_path / "out"
+    for report in (_REPORT, empty):
+        result = CliRunner().invoke(
+            convert, ["diann", "--report-path", str(report), "--sdrf-file", str(_SDRF), "--output-folder", str(out)]
+        )
+        assert result.exit_code == 0, result.output
+    assert not (out / "diann.pg.parquet").exists()
+
+
 def test_diann_convert_without_an_sdrf(tmp_path):
     """A label-free report converts without --sdrf-file to every view but sample and run; a plexDIA one stops."""
     from click.testing import CliRunner
@@ -2157,6 +2186,7 @@ def test_feature_batches_are_sorted_as_sql_orders_them():
     rows = 600
     table = pa.table(
         {
+            "anchor_protein": [rng.choice(["P1", "P10", "Q9", None]) for _ in range(rows)],
             "peptidoform": [
                 rng.choice(["PEPTIDEK", "PEPTIDE[+79.966]K", "peptidek", "P\u00c9PTIDEK", "Z", None]) for _ in range(rows)
             ],

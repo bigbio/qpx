@@ -198,5 +198,5 @@ print(generate_example(info_metadata_cmd, "View Parquet file metadata:"))
 ## Best Practices
 
 - Use `qpxc info` to get a quick overview of a dataset before querying
-- Use `qpxc info schema --canonical` to compare the on-disk schema against the QPX specification
+- Use `qpxc info schema --view <view> --canonical` to compare the on-disk schema against the QPX specification
 - Use `qpxc info metadata` to check Parquet compression, row groups, and key-value metadata

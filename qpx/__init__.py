@@ -2,6 +2,20 @@
 
 from __future__ import annotations
 
+import os
+import sys
+
+# OpenBLAS, which numpy bundles, starts a thread per CPU when it loads, and each thread spins for about 0.1 s
+# before it sleeps: about 1.6 s of CPU time in every qpxc run on 24 CPUs. qpxc keeps OpenBLAS to one thread
+# except in transform quantify, which runs BLAS through mokume; programs that import qpx keep their BLAS threads.
+# OpenBLAS reads it when it loads, so it is set before the imports below load numpy (a module-level dunder may
+# precede them); a value already set wins.
+__openblas_num_threads__ = (
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    if os.path.basename(sys.argv[0]).removesuffix(".exe") == "qpxc" and sys.argv[1:3] != ["transform", "quantify"]
+    else None
+)
+
 # --- Views ---
 from qpx import views
 from qpx._version import __version__

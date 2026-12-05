@@ -69,7 +69,7 @@ def query_cmd():
 )
 @click.option(
     "--output",
-    help="Output file path (CSV). If not specified, results go to stdout.",
+    help="Output file path. If not specified, results go to stdout.",
     type=click.Path(dir_okay=False, path_type=Path),
 )
 @click.option(
@@ -125,6 +125,7 @@ def query_sql_cmd(**kwargs):
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
+    _require_file_for_parquet(output, output_format)
     import qpx
 
     with qpx.open_dataset(dataset_path, structures=list(structures) or None) as ds:
@@ -226,6 +227,7 @@ def query_filter_cmd(**kwargs):
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
+    _require_file_for_parquet(output, output_format)
     import qpx
 
     with qpx.open_dataset(dataset_path, structures=[structure]) as ds:
@@ -243,7 +245,7 @@ def query_filter_cmd(**kwargs):
             col_list = [c.strip() for c in columns.split(",")]
             query = query.select(*col_list)
 
-        if limit:
+        if limit is not None:
             query = query.limit(limit)
 
         df = query.to_df()
@@ -367,9 +369,15 @@ def _json_records(df) -> str:
     for column in df.columns:
         if column.endswith("_id") and pd.api.types.is_integer_dtype(df[column]):
             ids[column] = df[column].astype("string")
-        elif column.endswith("_ids"):
+        elif column.endswith("_ids") and df[column].map(pd.api.types.is_list_like).any():
             ids[column] = df[column].map(lambda values: [str(value) for value in values], na_action="ignore")
     return df.assign(**ids).to_json(orient="records", indent=2)
+
+
+def _require_file_for_parquet(output: Optional[Path], fmt: str) -> None:
+    """Parquet is written to a file only: stdout takes the text formats."""
+    if fmt == "parquet" and output is None:
+        raise click.UsageError("--output-format parquet needs --output")
 
 
 def _write_output(df, path: Path, fmt: str):

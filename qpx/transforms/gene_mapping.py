@@ -38,6 +38,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from qpx.core.lazy_pandas import pd
+from qpx.core.protein_annotation import NO_GENE_NAME
 from qpx.core.struct_lists import file_layouts
 from qpx.writers.struct_lists import struct_schema
 
@@ -55,7 +56,7 @@ def _parse_fasta_header(header: str) -> tuple[str, str, Optional[str]]:
 
     Handles the UniProt ``>db|ACCESSION|NAME description`` form, the two-field
     ``>db|ACCESSION`` form, and a bare ``>IDENTIFIER``. The gene name is the
-    ``GN=`` field when present, else None.
+    ``GN=`` field when present and not :data:`~qpx.core.protein_annotation.NO_GENE_NAME`, else None.
     """
     header = header[1:] if header.startswith(">") else header
     header = header.strip()
@@ -70,7 +71,8 @@ def _parse_fasta_header(header: str) -> tuple[str, str, Optional[str]]:
         accession = name = identifier
 
     match = _GENE_NAME_RE.search(header)
-    return accession, name, match.group(1) if match else None
+    gene = match.group(1) if match else None
+    return accession, name, None if gene == NO_GENE_NAME else gene
 
 
 def _parse_gene_names_from_fasta(

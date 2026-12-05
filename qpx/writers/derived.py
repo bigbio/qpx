@@ -166,3 +166,14 @@ def fill_group_ids(table: pa.Table) -> pa.Table:
     if ids is None:
         ids = _row_group_ids(column)
     return table.set_column(index, table.schema.field(index), ids)
+
+
+def fill_anchor_run(table: pa.Table) -> pa.Table:
+    """Fill ``anchor_run`` with the first run of ``grouped_runs``; null for an empty or null list."""
+    index = table.schema.get_field_index("anchor_run")
+    if index < 0 or "grouped_runs" not in table.schema.names:
+        return table
+    runs = table.column("grouped_runs")
+    listed = pc.if_else(pc.greater(pc.list_value_length(runs), 0), runs, pa.scalar(None, runs.type))
+    first = pc.list_element(listed, 0).cast(table.schema.field(index).type)
+    return table.set_column(index, table.schema.field(index), first)

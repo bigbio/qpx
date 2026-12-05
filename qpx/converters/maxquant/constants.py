@@ -254,21 +254,6 @@ def _to_proforma(modified_sequence: Optional[str], fixed_mods: FixedMods, label_
     return build_proforma(sequence, labels + tags + fixed_modification_sites(sequence, tags, fixed_mods))
 
 
-def mq_observed_mz(mz: Optional[float], error_ppm: Optional[float], calculated_mz: Optional[float] = None) -> Optional[float]:
-    """Measured precursor m/z, or ``None`` when MaxQuant reports no mass error.
-
-    MaxQuant's ``m/z`` column is the theoretical value of its peptide mass, which
-    leaves isobaric labels out; its ``Mass error [ppm]`` is the recalibrated
-    measurement's deviation from it. In evidence.txt that deviation includes the
-    labels the measured ion carries, so ``m/z`` shifted by it is the measurement.
-    msms.txt leaves the labels out of the deviation too; give *calculated_mz*,
-    the theoretical m/z of the peptidoform that carries them, to shift instead.
-    """
-    if mz is None or error_ppm is None:
-        return None
-    return (mz if calculated_mz is None else calculated_mz) + mz * error_ppm * 1e-6
-
-
 def localization_columns(columns) -> list[tuple[str, str]]:
     """The ``<mod> Probabilities`` columns of a MaxQuant table, with their modification names."""
     suffix = " Probabilities"

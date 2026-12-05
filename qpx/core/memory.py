@@ -160,6 +160,12 @@ class MemoryLimit:
         """The bytes beside the baseline that an estimate of the command's peak may reach: the limit less its reserve."""
         return int(self.limit * (1 - _RESERVE_FRACTION)) - self.baseline
 
+    def room(self) -> int:
+        """The bytes the process may take beside those it holds now before it passes :meth:`held`; off Linux, :meth:`held`."""
+        if not _WATCHED:
+            return self.held()
+        return self.held() + self.baseline - resident_bytes()
+
     def require(self, size: int, without: int | None = None) -> None:
         """Raise MemoryLimitExceeded, with the limit the input needs, when *size*, an estimate of the command's peak beside the baseline, passes :meth:`held`.
 

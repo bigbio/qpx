@@ -7,7 +7,9 @@ import pandas as pd
 import pytest
 from click.testing import CliRunner
 
-from qpx.cli.main import qpx_main
+from qpx.cli.main import _empty_caches, qpx_main
+from qpx.converters.cdap.base_adapter import CdapBaseAdapter
+from qpx.converters.ptm import _from_proforma_cached
 
 # ---------------------------------------------------------------------------
 # Convert
@@ -31,6 +33,18 @@ class TestDiaNNConvertCLI:
 
 
 class TestMaxQuantConvertCLI:
+    def test_maxquant_view_needs_its_input_file(self, tmp_path):
+        """An unknown view, or one whose input file is not given, stops before anything is written."""
+        msms = tmp_path / "msms.txt"
+        msms.write_text("")
+        base = ["convert", "maxquant", "--msms-file", str(msms), "--output-folder", str(tmp_path / "out"), "--view"]
+        runner = CliRunner()
+
+        assert runner.invoke(qpx_main, base + ["pgs"]).exit_code == 2
+        missing = runner.invoke(qpx_main, base + ["pg"])
+        assert missing.exit_code == 2
+        assert "--view pg needs --protein-groups-file" in missing.output
+
     def test_maxquant_help_renders(self):
         runner = CliRunner()
         result = runner.invoke(qpx_main, ["convert", "maxquant", "--help"])
@@ -38,6 +52,18 @@ class TestMaxQuantConvertCLI:
 
 
 class TestFragPipeConvertCLI:
+    def test_fragpipe_tmt_report_needs_the_annotation(self, tmp_path):
+        """The report's channels take their samples from annotation.txt; without it the report would be dropped."""
+        pg, report = tmp_path / "protein.tsv", tmp_path / "abundance_protein_MD.tsv"
+        pg.write_text("")
+        report.write_text("")
+        result = CliRunner().invoke(
+            qpx_main,
+            ["convert", "fragpipe", "--pg-file", str(pg), "--tmt-report", str(report), "--output-folder", str(tmp_path / "out")],
+        )
+        assert result.exit_code == 2
+        assert "--tmt-report needs --annotation-file" in result.output
+
     def test_fragpipe_help_renders(self):
         runner = CliRunner()
         result = runner.invoke(qpx_main, ["convert", "fragpipe", "--help"])
@@ -125,7 +151,7 @@ class TestTransformGeneMapCLI:
 
         both = runner.invoke(qpx_main, base + ["--in-place", "--output-folder", str(tmp_path / "out")])
         assert both.exit_code != 0
-        assert "not both" in both.output
+        assert "exactly one of --in-place or --output-folder" in both.output
 
         same = runner.invoke(qpx_main, base + ["--output-folder", str(data)])
         assert same.exit_code != 0
@@ -134,6 +160,29 @@ class TestTransformGeneMapCLI:
         nested = runner.invoke(qpx_main, base + ["--output-folder", str(data / "annotated")])
         assert nested.exit_code != 0
         assert "must not be inside the dataset" in nested.output
+
+    def test_gene_map_in_place_needs_a_dataset(self, tmp_path):
+        """A single file is always written to --output-folder, so --in-place does not apply to it."""
+        fasta = tmp_path / "db.fasta"
+        fasta.write_text(">sp|P12345|A_HUMAN a GN=BRCA1\nMKV\n")
+        parquet = tmp_path / "openms.pg.parquet"
+        parquet.touch()
+        result = CliRunner().invoke(
+            qpx_main,
+            [
+                "transform",
+                "gene-map",
+                "--fasta",
+                str(fasta),
+                "--parquet-path",
+                str(parquet),
+                "--in-place",
+                "--output-folder",
+                str(tmp_path / "out"),
+            ],
+        )
+        assert result.exit_code == 2
+        assert "--in-place applies to --dataset only" in result.output
 
     def test_gene_map_dataset_requires_a_destination(self, tmp_path):
         fasta = tmp_path / "db.fasta"
@@ -159,7 +208,14 @@ class TestTransformQuantifyCLI:
     def test_quantify_help_shows_ibaq_options(self):
         runner = CliRunner()
         result = runner.invoke(qpx_main, ["transform", "quantify", "--help"])
-        _assert_help(result, "--organism", "--ploidy", "--min-aa", "--sdrf-file")
+        _assert_help(result, "--enzyme", "--min-aa", "--sdrf-file")
+
+    def test_quantify_ignores_the_removed_ruler_options(self):
+        args = ["transform", "quantify", "--organism", "mouse", "--ploidy=3", "--cpc", "100", "--help"]
+        result = CliRunner().invoke(qpx_main, args)
+        assert result.exit_code == 0, result.output
+        for name in ("--organism", "--ploidy", "--cpc"):
+            assert f"WARNING: {name} is deprecated and ignored" in result.stderr
 
     def test_ibaq_validation_does_not_require_directlfq_helper(self, monkeypatch, tmp_path):
         """iBAQ availability must not depend on a DirectLFQ-only helper."""
@@ -277,6 +333,22 @@ class TestTransformNormalizeAccessionsCLI:
         runner = CliRunner()
         result = runner.invoke(qpx_main, ["transform", "normalize-accessions", "--help"])
         _assert_help(result, "--dataset", "--in-place", "--output-folder")
+
+    def test_normalize_accessions_takes_one_destination(self, tmp_path):
+        result = CliRunner().invoke(
+            qpx_main,
+            [
+                "transform",
+                "normalize-accessions",
+                "--dataset",
+                str(tmp_path),
+                "--in-place",
+                "--output-folder",
+                str(tmp_path.parent / "out"),
+            ],
+        )
+        assert result.exit_code == 2
+        assert "exactly one of --in-place or --output-folder" in result.output
 
     def test_normalize_accessions_discovers_openms_prefix(self, tmp_path, monkeypatch):
         (tmp_path / "openms.feature.parquet").touch()
@@ -397,6 +469,26 @@ class TestQueryFilterCLI:
         assert result.exit_code == 0, result.output
         assert "project_accession" in result.output
 
+    def test_filter_limit_zero_returns_no_rows(self, dataset_dir):
+        result = CliRunner().invoke(
+            qpx_main,
+            ["query", "filter", "--dataset", str(dataset_dir), "--view", "feature", "--condition", "true", "--limit", "0"],
+        )
+        assert result.exit_code == 0, result.output
+        assert "--- 0 rows ---" in result.output
+
+    @pytest.mark.parametrize(
+        "command", [["sql", "--sql", "SELECT 1 AS n"], ["filter", "--view", "feature", "--condition", "true"]]
+    )
+    def test_parquet_needs_an_output_file(self, dataset_dir, command):
+        """Parquet goes to a file only, never to stdout as CSV."""
+        name, *options = command
+        result = CliRunner().invoke(
+            qpx_main, ["query", name, "--dataset", str(dataset_dir), *options, "--output-format", "parquet"]
+        )
+        assert result.exit_code == 2
+        assert "--output-format parquet needs --output" in result.output
+
 
 class TestQueryHeadCLI:
     def test_head_help_renders(self):
@@ -450,6 +542,57 @@ class TestInfoCLI:
         assert result.exit_code == 0, result.output
         assert re.search(r"^\s*psm\s+2\s", result.output, re.MULTILINE), result.output
 
+    def test_info_schema_reads_the_dataset_view(self, dataset_dir):
+        result = CliRunner().invoke(qpx_main, ["info", "schema", "--dataset", str(dataset_dir), "--view", "dataset"])
+        assert result.exit_code == 0, result.output
+        assert "project_accession" in result.output
+
+    def test_info_schema_canonical_needs_a_view(self, dataset_dir):
+        result = CliRunner().invoke(qpx_main, ["info", "schema", "--dataset", str(dataset_dir), "--canonical"])
+        assert result.exit_code == 2
+        assert "--canonical needs --view" in result.output
+
+    def test_info_reads_a_partitioned_view(self, dataset_dir):
+        """A Hive-partitioned view is a directory: its schema has the partition column, its metadata every file."""
+        import pyarrow.parquet as pq
+
+        from qpx.writers.base import BaseWriter
+
+        feature_file = next(dataset_dir.glob("*.feature.parquet"))
+        table = pq.read_table(feature_file)
+        feature_file.unlink()
+        BaseWriter.write_partitioned(table, dataset_dir / "feature", ["run_file_name"])
+        runner = CliRunner()
+
+        schema = runner.invoke(qpx_main, ["info", "schema", "--dataset", str(dataset_dir), "--view", "feature"])
+        assert schema.exit_code == 0, schema.output
+        assert re.search(r"\brun_file_name\s+string", schema.output), schema.output
+
+        metadata = runner.invoke(qpx_main, ["info", "metadata", "--dataset", str(dataset_dir)])
+        assert metadata.exit_code == 0, metadata.output
+        parts = sorted((dataset_dir / "feature").rglob("*.parquet"))
+        assert len(parts) > 1
+        assert all(str(part) in metadata.output for part in parts)
+
+    def test_info_schema_gives_run_names_that_look_numeric_as_strings(self, dataset_dir):
+        """Run names such as '001' partition a view; the schema types them as queries read them, as strings."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from qpx.writers import FeatureWriter
+
+        feature_file = next(dataset_dir.glob("*.feature.parquet"))
+        table = pq.read_table(feature_file)
+        index = table.schema.get_field_index("run_file_name")
+        runs = [name.removeprefix("run_").zfill(3) for name in table.column(index).to_pylist()]
+        table = table.set_column(index, table.schema.field(index), pa.array(runs, pa.string()))
+        feature_file.unlink()
+        FeatureWriter.write_partitioned(table, dataset_dir / "feature", ["run_file_name"])
+
+        schema = CliRunner().invoke(qpx_main, ["info", "schema", "--dataset", str(dataset_dir), "--view", "feature"])
+        assert schema.exit_code == 0, schema.output
+        assert re.search(r"\brun_file_name\s+string", schema.output), schema.output
+
     def test_info_schema_help_renders(self):
         runner = CliRunner()
         result = runner.invoke(qpx_main, ["info", "schema", "--help"])
@@ -485,6 +628,23 @@ class TestValidateCLI:
         result = runner.invoke(qpx_main, ["validate", "--file", str(path), "--semantic"])
         assert result.exit_code == 1
         assert "calculated_mz" in result.output
+
+    def test_validate_file_as_the_given_view(self, tmp_path):
+        """--view names the view of a file whose name does not, and overrides the one it does."""
+        from qpx.writers import FeatureWriter
+        from tests.conftest import make_feature_record
+
+        path = tmp_path / "features.parquet"
+        with FeatureWriter(path) as w:
+            w.write_batch([make_feature_record()])
+        runner = CliRunner()
+
+        assert runner.invoke(qpx_main, ["validate", "--file", str(path)]).exit_code == 1
+        as_feature = runner.invoke(qpx_main, ["validate", "--file", str(path), "--view", "feature"])
+        assert as_feature.exit_code == 0, as_feature.output
+        as_psm = runner.invoke(qpx_main, ["validate", "--file", str(path), "--view", "psm"])
+        assert as_psm.exit_code == 1
+        assert "psm: INVALID" in as_psm.output
 
     def test_validate_reports_an_unreadable_file(self, tmp_path):
         """A pre-1.1 pg file is reported as invalid, without a traceback."""
@@ -584,6 +744,40 @@ def test_query_json_writes_ids_as_decimal_strings():
     assert records[1]["psm_ids"] is None
 
 
+def test_query_json_keeps_a_count_named_like_an_id_list():
+    """Only a list column is an id list: a count aliased n_psm_ids stays a number."""
+    from qpx.cli.query import _json_records
+
+    assert json.loads(_json_records(pd.DataFrame({"n_psm_ids": [3]}))) == [{"n_psm_ids": 3}]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["convert", "mz", "--mzml-dir", "{tmp}", "-o", "{tmp}/a.mz.parquet"],
+        ["pdc2qpx", "-a", "PDC000001", "--download-dir", "{tmp}/download", "--output-folder", "{tmp}/out", "--skip-download"],
+    ],
+)
+def test_ms_levels_are_integers(tmp_path, command):
+    args = [arg.format(tmp=tmp_path) for arg in command]
+    result = CliRunner().invoke(qpx_main, args + ["--ms-levels", "MS2"])
+    assert result.exit_code == 2
+    assert "comma-separated integers" in result.output
+
+
+def test_cdap_pg_needs_the_feature_view(tmp_path):
+    """The pg view is aggregated from the feature file: asked for alone, without one, nothing is written."""
+    psm_dir = tmp_path / "PDC000001"
+    psm_dir.mkdir()
+    out = tmp_path / "out"
+    result = CliRunner().invoke(
+        qpx_main, ["convert", "cdap", "--psm-dir", str(psm_dir), "--output-folder", str(out), "--view", "pg"]
+    )
+    assert result.exit_code == 1
+    assert "request the feature view too" in result.output
+    assert not list(out.glob("*.parquet"))
+
+
 def _commands(group, path=()):
     for name in group.list_commands(None):
         command = group.get_command(None, name)
@@ -641,3 +835,13 @@ class TestRenamedOptions:
         result = CliRunner().invoke(qpx_main, ["convert", "sdrf", "--compression", "zstd", "--help"])
         _assert_help(result, "--sdrf-file")
         assert "WARNING: --compression is deprecated and ignored" in result.stderr
+
+
+def test_exiting_empties_the_caches_of_functions_and_static_methods():
+    """The caches emptied as qpxc exits include a static method's, which its class holds."""
+    parse_protein_text = vars(CdapBaseAdapter)["_parse_protein_text"].__func__
+    parse_protein_text("P12345")
+    _from_proforma_cached("PEPTIDE", "PEPTIDE")
+    _empty_caches()
+    assert parse_protein_text.cache_info().currsize == 0
+    assert _from_proforma_cached.cache_info().currsize == 0

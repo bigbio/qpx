@@ -44,12 +44,13 @@ from qpx.converters.maxquant.constants import (
     localization_sites,
     to_proforma,
 )
-from qpx.converters.maxquant.evidence_fields import identification_type
+from qpx.converters.maxquant.evidence_fields import LOADED_EVIDENCE_COLUMN, identification_type
 from qpx.converters.maxquant.intensities import intensity_columns, label_quantities, lfq_quantities, reporter_quantities
 from qpx.converters.maxquant.protein_fields import group_ids
 from qpx.converters.maxquant.silac import identified_states, multiplet_labels, ratio_letters
 from qpx.converters.ptm import from_proforma
 from qpx.converters.utils import mq_flag_to_bool
+from qpx.core.engine import _command_resources, release_freed_memory
 from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build, validate_identifier
@@ -68,6 +69,25 @@ _EVIDENCE_DEDUP_SQL = """
                 PARTITION BY $partition_by
                 ORDER BY $order_by
             ) = 1
+            ORDER BY $partition_by
+            """
+
+# Without a memory cap, the window ranks the identity and preference columns only and the kept rows are joined
+# back by rowid, so DuckDB does not hold every evidence column twice for the window and the sort. The join's
+# hash table and the sort do not fit the small share --max-memory can give each table, where the window over
+# every column above spills. A connection the caller passes may have a cap, and one the adapter opens takes the
+# command's (see duckdb_defaults).
+_EVIDENCE_KEY_DEDUP_SQL = """
+            WITH kept AS (
+                SELECT rowid AS __kept_row$evidence_ids
+                FROM evidence
+                QUALIFY ROW_NUMBER() OVER (
+                    PARTITION BY $partition_by
+                    ORDER BY $order_by
+                ) = 1
+            )
+            SELECT evidence.*$kept_ids
+            FROM evidence JOIN kept ON evidence.rowid = kept.__kept_row
             ORDER BY $partition_by
             """
 
@@ -113,6 +133,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             duckdb_threads=duckdb_threads,
             conn=conn,
         )
+        self._key_dedup = conn is None and not (duckdb_memory or _command_resources.get("memory_limit"))
         self._warned_tmt_channels: set[str] = set()
         # Canonical labels the SDRF assigns a sample, per run file stem.
         self._run_labels: dict[str, set[str]] = {}
@@ -211,7 +232,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             batch_size=ROW_GROUP_ROWS,
         ) as writer:
             schema = writer.record_schema
-            for batch in self._query_batched(evidence_query, chunksize, ROW_GROUP_ROWS):
+            for batch in self._evidence_batches(evidence_query, chunksize):
                 feature_ids = writer.write_record_table(self._feature_table(batch, channels, pg_maps, schema))
                 if link_evidence:
                     self._link_evidence(batch, feature_ids)
@@ -220,6 +241,16 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
                 converted(self.evidence_feature_ids)
 
         self.logger.info(f"MaxQuant feature conversion complete -> {output_path}")
+
+    def _evidence_batches(self, evidence_query: str, chunksize: int):
+        """Yield the batches of *evidence_query*, returning DuckDB's freed memory once it is no longer needed."""
+        for index, batch in enumerate(self._query_batched(evidence_query, chunksize, ROW_GROUP_ROWS)):
+            if index == 0:
+                # The window and sort behind the first batch are done: return their memory before converting.
+                release_freed_memory()
+            yield batch
+        # The query is drained: return its memory before the last row group and the pepmap.
+        release_freed_memory()
 
     def _load_labels(self, sdrf_path: Optional[str], evidence_path: str, columns: set[str]) -> list[tuple[str, int]]:
         """Load the SDRF run labels, SILAC labels and fixed modifications; return the isobaric channels."""
@@ -341,8 +372,9 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             else ""
         )
         return sql_build(
-            _EVIDENCE_DEDUP_SQL,
+            _EVIDENCE_KEY_DEDUP_SQL if self._key_dedup else _EVIDENCE_DEDUP_SQL,
             evidence_ids=evidence_ids,
+            kept_ids=f", kept.{_EVIDENCE_IDS}" if evidence_ids else "",
             partition_by=partition_by,
             order_by=", ".join(order_by),
         )
@@ -352,9 +384,13 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
     # ------------------------------------------------------------------
 
     def _load_evidence(self, path: str) -> None:
-        """Load evidence.txt into DuckDB."""
+        """Load the evidence.txt columns the features read into DuckDB; the others are neither parsed nor held."""
         self._conn.execute(
-            "CREATE TABLE evidence AS SELECT * FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
+            sql_build(
+                "CREATE TABLE evidence AS SELECT COLUMNS(lambda c: $loaded) "
+                "FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
+                loaded=LOADED_EVIDENCE_COLUMN,
+            ),
             [path],
         )
         count = self._conn.execute("SELECT COUNT(*) FROM evidence").fetchall()[0][0]

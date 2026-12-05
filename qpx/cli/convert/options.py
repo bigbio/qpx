@@ -24,6 +24,16 @@ class _DatasetMetadata:
     compute_integrity: bool
 
 
+def _ms_levels(ctx, param, value: str | None) -> list[int] | None:
+    """Parse a comma-separated list of MS levels."""
+    if not value:
+        return None
+    try:
+        return [int(level) for level in value.split(",")]
+    except ValueError:
+        raise click.BadParameter(f"expected comma-separated integers such as 1,2, got {value!r}", ctx=ctx, param=param) from None
+
+
 def _verbose_option(func):
     """Add the shared verbose flag."""
     return click.option("--verbose", help="Enable verbose logging", is_flag=True)(func)

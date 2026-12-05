@@ -26,17 +26,20 @@ from .postprocess import _finish_conversion
 
 logger = logging.getLogger(__name__)
 
-# At a 256 MiB DuckDB share, PXD066753, PXD014145, PXD001819 (gzipped evidence)
-# and PXD014145 with --include-spectra peaked at 477, 966, 963 and 1394 MB.
-# The estimates (561, 983, 982 and 1458 MB) leave headroom of 15%, 2%, 2% and 4%.
-# Gzipped evidence from PXD001819 is 23.5 MB. Deflating PXD014145 msms.txt
-# gives 101.7 MB; its PSM-only conversion peaked at 755 MB against 776 MB estimated.
+# At a 256 MiB DuckDB share, PXD066753, PXD014145 and PXD001819 (gzipped
+# and plain evidence) peaked at 428, 841, 773 and 785 MB. The estimates
+# (524, 859, 825 and 1167 MB) leave 18%, 2%, 6% and 33% headroom.
+# PXD014145 needs the plain evidence factor even without PSMs, peaking at
+# 814 MB against 859 MB estimated (5% headroom). With --include-spectra,
+# it peaked at 1454 MB against 1488 MB estimated (2% headroom).
+# Its PSM-only conversion peaked at 705 MB against 753 MB estimated (6%),
+# and at 733 MB against 772 MB estimated (5%) with a 101.7 MB gzipped msms.txt.
 _CONVERSION_BYTES = 5_000_000
-_EVIDENCE_BYTES_PER_BYTE = 9
-_GZ_EVIDENCE_BYTES_PER_BYTE = 23
-_PSM_BYTES_PER_BYTE = 7 / 6
+_EVIDENCE_BYTES_PER_BYTE = 7
+_GZ_EVIDENCE_BYTES_PER_BYTE = 16.5
+_PSM_BYTES_PER_BYTE = 1.4
 _GZ_PSM_BYTES_PER_BYTE = 3.3
-_SPECTRA_BYTES_PER_BYTE = 4.5
+_SPECTRA_BYTES_PER_BYTE = 4.65
 _GZ_SPECTRA_BYTES_PER_BYTE = 11
 
 
@@ -104,18 +107,20 @@ def _fit_to_limit(options: dict, views: set[str]) -> tuple[str | None, int | Non
 
 def _maxquant_structures(structures, msms_file, evidence_file, protein_groups_file) -> set[str]:
     """Resolve requested MaxQuant views from options or available inputs."""
-    # Determine which structures to produce
+    inputs = {
+        "psm": ("--msms-file", msms_file),
+        "feature": ("--evidence-file", evidence_file),
+        "pg": ("--protein-groups-file", protein_groups_file),
+    }
     if structures:
         requested = set(structures)
+        for view in sorted(requested):
+            option, path = inputs[view]
+            if not path:
+                raise click.UsageError(f"--view {view} needs {option}")
     else:
         # Auto-detect from provided files
-        requested = set()
-        if msms_file:
-            requested.add("psm")
-        if evidence_file:
-            requested.add("feature")
-        if protein_groups_file:
-            requested.add("pg")
+        requested = {view for view, (_, path) in inputs.items() if path}
     if not requested:
         raise click.ClickException(
             "No input files provided. Supply at least one of --msms-file, --evidence-file, or --protein-groups-file."
@@ -149,7 +154,11 @@ def _maxquant_structures(structures, msms_file, evidence_file, protein_groups_fi
 )
 @click.option(
     "--sdrf-file",
-    help="SDRF metadata file (required for feature and PG; its fixed modifications are added to PSM and feature peptidoforms)",
+    help=(
+        "SDRF metadata file: gives the sample and run views, the samples of TMT/iTRAQ reporter channels (without it, "
+        "features carry the MS1 intensity only) and, without --evidence-file, the runs of each pg and site experiment; "
+        "its fixed modifications are added to PSM and feature peptidoforms"
+    ),
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
 @_output_folder_option
@@ -158,6 +167,7 @@ def _maxquant_structures(structures, msms_file, evidence_file, protein_groups_fi
     "--view",
     "structures",
     multiple=True,
+    type=click.Choice(["psm", "feature", "pg"], case_sensitive=False),
     help="View to write: psm, feature or pg; repeatable (default: those the input files allow)",
 )
 @_max_cpus_option

@@ -505,3 +505,38 @@ def test_distinct_group_ids_match_the_row_wise_ids(as_structs):
 
 def test_distinct_group_ids_leave_a_separator_to_the_row_wise_ids():
     assert _distinct_group_ids(pa.chunked_array([pa.array([["P1\x1fP2"]], pa.list_(pa.string()))])) is None
+
+
+def _qvalue(name, value):
+    """A q-value score under a name the writers read but keep in the scores."""
+    return {"score_name": name, "score_value": value, "higher_better": False}
+
+
+@pytest.mark.parametrize(
+    "writer_class, record, dropped, partition",
+    [
+        (PgWriter, {**make_pg_record(), "grouped_runs": ["001", "002"]}, ["pg_group_id", "anchor_run"], "anchor_protein"),
+        (
+            FeatureWriter,
+            {**make_feature_record(), "additional_scores": [_qvalue("q_value", 0.01)]},
+            ["precursor_qvalue", "pg_group_id"],
+            "run_file_name",
+        ),
+        (PsmWriter, {**make_psm_record(), "additional_scores": [_qvalue("q-value", 0.02)]}, ["qvalue"], "run_file_name"),
+    ],
+)
+def test_a_table_of_an_earlier_specification_gets_its_derived_columns(tmp_path, writer_class, record, dropped, partition):
+    """A table of specification 1.2 lacks columns later ones derive; the writer fills them, also partitioned."""
+    path = tmp_path / "written.parquet"
+    with writer_class(path) as writer:
+        writer.write_batch([record])
+    written = pq.read_table(path)
+    expected = written.select(dropped).to_pylist()
+    assert None not in expected[0].values()
+    old = written.drop_columns(dropped)
+    with writer_class(tmp_path / "rewritten.parquet") as writer:
+        writer.write_table(old)
+    writer_class.write_partitioned(old, tmp_path / "parts", partition_cols=[partition])
+    assert pq.read_table(tmp_path / "rewritten.parquet").select(dropped).to_pylist() == expected
+    parts = pq.ParquetDataset(tmp_path / "parts", partitioning="hive").read()
+    assert parts.select(dropped).to_pylist() == expected
