@@ -2032,6 +2032,25 @@ def test_diann_convert_of_an_empty_report_leaves_no_earlier_pg(tmp_path):
     assert not (out / "diann.pg.parquet").exists()
 
 
+def test_diann_convert_that_fails_keeps_the_earlier_pg(tmp_path):
+    """A conversion that fails leaves the pg view of an earlier one in place."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+    args = ["diann", "--report-path", str(_REPORT), "--sdrf-file", str(_SDRF), "--output-folder", str(out)]
+    result = CliRunner().invoke(convert, args)
+    assert result.exit_code == 0, result.output
+    pg = out / "diann.pg.parquet"
+    before = pg.read_bytes()
+    matrix = tmp_path / "pg_matrix.tsv"
+    matrix.write_text("wrong_matrix_header\n")
+    result = CliRunner().invoke(convert, [*args, "--pg-matrix-path", str(matrix)])
+    assert result.exit_code != 0
+    assert pg.read_bytes() == before
+
+
 def test_diann_convert_without_an_sdrf(tmp_path):
     """A label-free report converts without --sdrf-file to every view but sample and run; a plexDIA one stops."""
     from click.testing import CliRunner
