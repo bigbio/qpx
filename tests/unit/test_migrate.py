@@ -750,6 +750,19 @@ def test_sdrf_terms_kept_as_given_are_split_into_names_and_accessions(old_datase
     assert table.column("factor_treatment").to_pylist() == ["NT=drug;AC=CHEBI:1"] * 2
 
 
+def test_old_cells_that_give_the_accession_first_keep_their_pairs(old_dataset, tmp_path):
+    """Cells that separate their keys with ';' alone make every '; ' a join, whichever key a cell gives first."""
+    rows = [{**make_sample_record("S0"), "cell_line": "NT=HeLa; AC=CVCL_0023;NT=A549; AC=CVCL_0030;NT=HeLa"}]
+    _write(old_dataset / "old.sample.parquet", rows)
+    out = tmp_path / "new"
+    migrate_dataset(old_dataset, out)
+
+    table = pq.read_table(out / "old.sample.parquet")
+    assert table.select(["cell_line", "cell_line_accession"]).to_pylist() == [
+        {"cell_line": "HeLa; A549", "cell_line_accession": "CVCL_0030; CVCL_0023"}
+    ]
+
+
 def test_an_msnet_psm_convert_msnet_never_read_takes_its_columns(tmp_path):
     """The MSNet layout scripts/convert_msnet.py reads, without a footer, becomes what it writes."""
     folder = tmp_path / "msnet"
