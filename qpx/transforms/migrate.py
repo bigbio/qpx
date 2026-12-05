@@ -328,7 +328,7 @@ def _sample_row(record: dict) -> dict:
         if name in _SAMPLE_TERM_FIELDS or (name not in _SAMPLE_FIELDS and not name.startswith("factor_")):
             _split_terms(row, name, omit_sentinels=name not in _SAMPLE_TERM_FIELDS)
     accession = row.pop(_CELLOSAURUS, None)
-    if _is_sentinel(accession) or row.get("cell_line_accession") is not None:
+    if _is_sentinel(accession) or not _is_sentinel(row.get("cell_line_accession")):
         return row
     if "; " not in (row.get("cell_line") or "") and "; " not in accession:
         row["cell_line_accession"] = accession

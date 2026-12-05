@@ -763,6 +763,23 @@ def test_old_cells_that_give_the_accession_first_keep_their_pairs(old_dataset, t
     ]
 
 
+def test_a_placeholder_cell_line_accession_takes_the_cellosaurus_column(old_dataset, tmp_path):
+    """An SDRF placeholder in an old cell_line_accession column does not hide the Cellosaurus accession."""
+    rows = [
+        {
+            **make_sample_record("S0"),
+            "cell_line": "A549",
+            "cell_line_accession": "not available",
+            "cellosaurus_accession": "CVCL_0023",
+        }
+    ]
+    _write(old_dataset / "old.sample.parquet", rows)
+    out = tmp_path / "new"
+    migrate_dataset(old_dataset, out)
+
+    assert pq.read_table(out / "old.sample.parquet").column("cell_line_accession").to_pylist() == ["CVCL_0023"]
+
+
 def test_an_msnet_psm_convert_msnet_never_read_takes_its_columns(tmp_path):
     """The MSNet layout scripts/convert_msnet.py reads, without a footer, becomes what it writes."""
     folder = tmp_path / "msnet"
