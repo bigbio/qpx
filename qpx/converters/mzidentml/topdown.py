@@ -509,7 +509,7 @@ def _prsm_record(
         "precursor_snr": None,
         "adjusted_precursor_mass": None,
         "proteoform_mass": proteoform_mass,
-        "proteoform_mass_source": "precursor" if proteoform_mass is not None else None,
+        "proteoform_mass_source": "precursor" if precursor_mass is not None else None,
         "mass_error_ppm": None,
         "protein_accessions": sorted({entry.accession for entry in peptide_evidence}),
         "protein_start": start,
