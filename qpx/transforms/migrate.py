@@ -281,13 +281,18 @@ _CELLOSAURUS = "cellosaurus_accession"
 _SAMPLE_FIELDS = frozenset(SampleSchema.get_arrow_schema().names)
 # A key of an SDRF term, such as the AC= of NT=Homo sapiens;AC=NCBITaxon:9606.
 _TERM_KEY = re.compile(r"[A-Z]{2}=")
+# The separator of the keys of an SDRF cell, a ';' without the space of the old join.
+_KEY_SEPARATOR = re.compile(r";(?! )")
 
 
 def _old_cells(value: str) -> list[str]:
     """The SDRF cells an old conversion joined with ``; `` into *value*, kept as the SDRF gave them.
 
-    A key such as ``AC=`` belongs to the term before it unless that term has the key already.
+    When the cells separate their keys with ``;`` alone, every ``; `` is a join, whichever key a cell gives
+    first. Otherwise a key such as ``AC=`` belongs to the term before it unless that term has the key already.
     """
+    if _KEY_SEPARATOR.search(value):
+        return [cell for cell in (cell.strip() for cell in value.split("; ")) if cell]
     cells: list[list[str]] = []
     for part in filter(None, (part.strip() for part in value.split(";"))):
         key = _TERM_KEY.match(part)
@@ -323,7 +328,7 @@ def _sample_row(record: dict) -> dict:
         if name in _SAMPLE_TERM_FIELDS or (name not in _SAMPLE_FIELDS and not name.startswith("factor_")):
             _split_terms(row, name, omit_sentinels=name not in _SAMPLE_TERM_FIELDS)
     accession = row.pop(_CELLOSAURUS, None)
-    if _is_sentinel(accession) or row.get("cell_line_accession") is not None:
+    if _is_sentinel(accession) or not _is_sentinel(row.get("cell_line_accession")):
         return row
     if "; " not in (row.get("cell_line") or "") and "; " not in accession:
         row["cell_line_accession"] = accession

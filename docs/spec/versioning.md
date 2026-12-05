@@ -96,6 +96,10 @@ This version defines all core serialized views (PSM, Feature, PG, MZ), the deriv
       `cv_params` as fixed structs. The footer key `qpx.struct_lists` declares
       their layouts, which QPX uses to restore the logical lists
       ([Struct lists](serialization.md#struct-lists)).
+    - **Fragment view.** The optional [fragment](fragment.md) view holds the
+      fragment-level quantities of DIA tools. A row has no id of its own: its
+      key is `feature_id`, `label`, `ion_type`, `fragment_charge`,
+      `neutral_loss` and `fragment_index`.
 - **1.2** (backward-compatible): adds the [site](site.md) and
   [proteoform](proteoform.md) views, the optional `modification_candidates` column
   of the PSM and Feature views ([Modifications](modifications.md)) and the optional
