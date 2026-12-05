@@ -5,8 +5,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-import pandas as pd
-
+from qpx.core.lazy_pandas import pd
 from qpx.core.protein_annotation import fasta_header_fields
 from qpx.writers.protein import ProteinWriter
 

@@ -38,6 +38,7 @@ from .postprocess import _finish_conversion
     "--view",
     "structures",
     multiple=True,
+    type=click.Choice(["psm", "feature", "pg"], case_sensitive=False),
     help="View to write: psm, feature or pg; repeatable (default: all)",
 )
 @click.option(
@@ -91,20 +92,25 @@ def convert_cdap_cmd(**kwargs):
     output_folder.mkdir(parents=True, exist_ok=True)
 
     from qpx.converters.cdap import CdapConverter
+    from qpx.transforms.accession_normalizer import written_bare
 
     converter = CdapConverter(
         max_memory=max_memory,
         max_cpus=max_cpus,
     )
-    converter.convert(
-        psm_dir=psm_dir,
-        output_folder=output_folder,
-        output_prefix=output_prefix,
-        structures=list(structures) or None,
-        project_accession=project_accession,
-        sdrf_path=kwargs["sdrf_file"],
-    )
-
-    _finish_conversion(output_folder, output_prefix, project_accession, metadata)
+    # The pg view is aggregated from the feature file as written, so only the psm and pg views are written bare.
+    with written_bare(output_folder, output_prefix, ("psm", "pg")):
+        try:
+            converter.convert(
+                psm_dir=psm_dir,
+                output_folder=output_folder,
+                output_prefix=output_prefix,
+                structures=list(structures) or None,
+                project_accession=project_accession,
+                sdrf_path=kwargs["sdrf_file"],
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        _finish_conversion(output_folder, output_prefix, project_accession, metadata)
 
     click.echo(f"CDAP conversion complete. Output: {output_folder}")

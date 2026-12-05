@@ -38,6 +38,7 @@ retained even when its intensity is null. Fields marked with
 | `gg_qvalue` | Gene group q-value (e.g., DIA-NN GG.Q.Value) | `float64`, null | No |
 | `anchor_protein` | Representative protein of the group (leading protein), as a bare accession; descriptive and not part of the default identity composite | `string` | Yes |
 | `grouped_runs` | The group of raw files aggregated into one quantification unit (fractions aggregated together; single-element for unfractionated/DIA). The sample is resolved downstream via `(any file in grouped_runs, label) -> run.samples[].sample_accession`; part of the default identity composite | `array[string]` | Yes |
+| `anchor_run` | First run of `grouped_runs`, filled by the writer: a flat column for selecting runs by Parquet statistics and in readers that cannot filter a list. A fractionated unit is found by its first fraction only; use `grouped_runs` to find every unit holding a run (specification 1.4) | `string`, null | No |
 
 ### Accession convention
 
@@ -186,6 +187,7 @@ Selected converters store `additional_scores` and `cv_params` as fixed structs (
   "gg_names": ["A1BG"],
   "anchor_protein": "P04217",
   "grouped_runs": ["20230101_sample_01"],
+  "anchor_run": "20230101_sample_01",
   "peptide_counts": {
     "unique_sequences": 12,
     "total_sequences": 18
@@ -238,6 +240,8 @@ The following names are commonly used in `additional_intensities` for the PG vie
 | `total_spectral_count` | FragPipe | Number of PSMs for all peptides (razor + shared) |
 | `genes_maxlfq` | DIA-NN | Gene-group level MaxLFQ quantity |
 | `genes_maxlfq_unique` | DIA-NN | Gene-group MaxLFQ using only proteotypic peptides |
+| `genes_quantity` | DIA-NN 1.8 | Gene-group quantity |
+| `genes_normalize_intensity` | DIA-NN 1.8 | Normalised gene-group quantity |
 | `ratio_h_l` | MaxQuant, OpenMS (SILAC) | Heavy-to-light protein ratio, on the `SILAC heavy` row |
 | `ratio_h_l_normalized` | MaxQuant, OpenMS (SILAC) | Normalised heavy-to-light ratio, on the `SILAC heavy` row |
 | `unnormalized_unique_peptide_sum` | OpenMS consensusXML | Sum of the group's unique peptides, beside OpenMS' own protein abundance |
@@ -349,6 +353,8 @@ DIA-NN's main report is precursor-level. PG-level columns (`PG.*`, `Genes.*`) ar
     | `Genes.MaxLFQ` | `additional_intensities` → `genes_maxlfq` | Gene-group MaxLFQ |
     | `Genes.MaxLFQ.Unique` | `additional_intensities` → `genes_maxlfq_unique` | Gene-group MaxLFQ (proteotypic only) |
     | `Genes.TopN` | `additional_intensities` → `genes_topn` | Gene-group Top-N |
+    | `Genes.Quantity` | `additional_intensities` → `genes_quantity` | Gene-group quantity (DIA-NN 1.8) |
+    | `Genes.Normalised` | `additional_intensities` → `genes_normalize_intensity` | Normalised gene-group quantity (DIA-NN 1.8) |
 
 === "Quality"
 

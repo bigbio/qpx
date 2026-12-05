@@ -1,0 +1,116 @@
+name: proteoform_composition
+file_type: proteoform_composition_file
+primary_key: [proteoform_composition_id]
+identity_composite: [protein_accession, sequence, protein_start, protein_end, modification_signature, grouped_runs, label]
+doc: "Top-down proteoform compositions: one row per intact proteoform composition (a protein's termini and modification combination) per quantification unit (grouped runs × label), with the proteoform-level q-value, the number of supporting PrSMs and the summed intensity"
+
+fields:
+  # Identity
+  proteoform_composition_id:
+    type: int64
+    required: true
+    nullable: false
+    doc: "Opaque identity of the proteoform composition (int64), supplied by the producer or derived from the identity_composite declared in the footer; the primary key of this view, and the value prsm.proteoform_composition_id carries."
+
+  # Proteoform
+  sequence:
+    type: string
+    required: true
+    doc: "Unmodified sequence of the proteoform, from its first to its last residue"
+  peptidoform:
+    type: string
+    required: true
+    doc: "ProForma 2.x notation of the proteoform: the residues of sequence with every modification the evidence places, at 1-based positions of the proteoform (see Peptidoform). Distinct combinations of modifications on one molecule are distinct rows."
+  modifications:
+    type: "list<modification>"
+    doc: "The modifications of the proteoform, as a composition: one entry per modification occurrence, sorted, with an empty positions list. The spectrum localises a modification to a residue or to a range of residues, and the localisation is in mass_shifts; it is not part of the proteoform's identity."
+  modification_signature:
+    type: string
+    required: true
+    doc: "Canonical composition of the modifications, the part of the proteoform's identity that is not the protein, termini or sequence: the sorted, ';'-joined mass-bearing tags (e.g. UNIMOD:36;UNIMOD:36;+15.9949), with N:/C: prefixes for terminal modifications and a residue substitution without a position as its change (A->V); empty when the proteoform has none. It distinguishes modifications that share a name or have no accession."
+
+  # Protein
+  protein_accession:
+    type: string
+    required: true
+    doc: "Bare accession of the protein the proteoform comes from (see the accession rule in pg)"
+  protein_start:
+    type: int32
+    required: true
+    doc: "Position of the proteoform's first residue in the protein (1-based, inclusive)"
+  protein_end:
+    type: int32
+    required: true
+    doc: "Position of the proteoform's last residue in the protein (1-based, inclusive); protein_end - protein_start + 1 equals len(sequence)"
+  prev_amino_acid:
+    type: string
+    nullable: true
+    doc: "Residue of the protein immediately N-terminal to the proteoform (one letter); null when the proteoform starts at the protein N-terminus"
+  next_amino_acid:
+    type: string
+    nullable: true
+    doc: "Residue of the protein immediately C-terminal to the proteoform (one letter); null when the proteoform ends at the protein C-terminus"
+
+  # Terminome and mass shifts
+  n_terminal_form:
+    type: string
+    nullable: true
+    doc: "Protein N-terminal form of the proteoform (TopPIC prot_mod name), e.g. NONE, NME (initiator Met excision), NME_ACETYLATION_<AA> or M_ACETYLATION. An open vocabulary: producers name their own forms. Null when the producer reports none."
+  mass_shifts:
+    type: "list<mass_shift>"
+    nullable: true
+    doc: "Unexpected mass shifts and the alterations that explain them, over ranges of the proteoform (TopPIC mass_shift_list); null when there are none"
+  proteoform_mass:
+    type: float64
+    nullable: true
+    doc: "Theoretical monoisotopic mass (Da) of the annotated proteoform, including its named modifications and mass shifts; null when the producer does not compute it"
+
+  # Error control and evidence
+  proteoform_qvalue:
+    type: float64
+    minimum: 0
+    maximum: 1
+    nullable: true
+    doc: "Proteoform-level q-value (TopPIC proteoform_fdr): the estimated proportion of false proteoforms among the proteoforms at least as well supported. The method and population belong in provenance; a PrSM-level q-value does not control error over proteoforms (see Proteoforms)."
+  psm_count:
+    type: int32
+    nullable: true
+    doc: "PrSMs at their cutoff that support the proteoform (one per prsm row; a spectrum with several identification hypotheses counts each). A spectrum that supports two positional isomers counts once per isomer, so the count is of supporting rows, not distinct spectra."
+  is_decoy:
+    type: bool
+    required: true
+    doc: "Decoy proteoform flag; false when the identification did not use a target-decoy search"
+
+  # Quantification (flattened as in pg)
+  grouped_runs:
+    type: "list<string>"
+    required: true
+    doc: "Runs grouped into this quantification unit (as in pg); part of the identity, so one proteoform quantified in disjoint run groups is one row per group"
+  label:
+    type: string
+    nullable: true
+    doc: "Channel/label of this quantification; null for label-free output. Part of the identity, as in pg and proteoform: a labeled producer writes one row per channel, and prsm.proteoform_composition_id names the row of its run's channel."
+  intensity:
+    type: float32
+    minimum: 0
+    nullable: true
+    doc: "Intensity of the proteoform: the sum of the intensities of the distinct LC-MS features its PrSMs belong to, deduplicated by the producer's feature id (TopPIC sample_feature_inte). Null when no PrSM of the proteoform names a feature; producers that report a proteoform-level abundance in newer XML may state it instead. The intensity of a feature is not summed again across the rows of co-isolated positional isomers."
+
+  # Scores and metadata
+  proteo_cluster_id:
+    type: int64
+    nullable: true
+    doc: "Producer's cluster of proteoforms with the same mass shift composition (TopPIC proteo_cluster_id)"
+  prot_id:
+    type: int64
+    nullable: true
+    doc: "Producer's id of the protein entry in its database (TopPIC prot_id)"
+  additional_intensities:
+    type: "list<additional_intensity>"
+    doc: "Other quantities for this row's label"
+  additional_scores:
+    type: "list<score>"
+    doc: "Additional scores"
+  cv_params:
+    type: "list<cv_param>"
+    doc: "CV parameters"

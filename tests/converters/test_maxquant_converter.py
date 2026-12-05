@@ -37,6 +37,20 @@ def test_pg_fails_before_writing_when_experiment_has_no_run_mapping(tmp_path):
     assert not output.exists()
 
 
+def test_experiment_runs_come_in_name_order(tmp_path):
+    """Experiments and their raw files come in name order, not in the order DuckDB's DISTINCT returns them."""
+    from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
+
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_text("Raw file\tExperiment\nr4\tB\nr3\tA\nr2\tC\nr1\tA\nr5\tB\n")
+
+    # On one thread DISTINCT returns the experiments in file order, B first.
+    with MaxQuantPgAdapter(duckdb_threads=1) as adapter:
+        runs = adapter._build_experiment_to_runs(str(evidence))
+
+    assert list(runs.items()) == [("A", ["r1", "r3"]), ("B", ["r4", "r5"]), ("C", ["r2"])]
+
+
 def test_pg_rejects_unassignable_total_intensity(tmp_path):
     """A total-only intensity must not create grouped_runs=['unknown']."""
     from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
@@ -59,7 +73,10 @@ _EVIDENCE_HEADER = (
 )
 
 
-def test_feature_dedup_collapses_identity_equal_rows(tmp_path):
+# Without a memory cap the dedup joins the kept rows back by rowid, which an evidence column named rowid, not loaded,
+# cannot hide; with one, it windows every evidence column.
+@pytest.mark.parametrize(("duckdb_memory", "rowid_column"), [(None, False), ("1GB", False), (None, True)])
+def test_feature_dedup_collapses_identity_equal_rows(tmp_path, duckdb_memory, rowid_column):
     """Bug #248 (H): rows sharing the feature identity composite must collapse.
 
     The two ``run1`` rows share (peptidoform, charge, run, rt_start, rt_stop, scan)
@@ -71,21 +88,27 @@ def test_feature_dedup_collapses_identity_equal_rows(tmp_path):
     from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 
     evidence = tmp_path / "evidence.txt"
-    evidence.write_text(
-        _EVIDENCE_HEADER
+    lines = [
+        _EVIDENCE_HEADER.rstrip("\n"),
         # Identified row and its MBR twin: same scan/rt-window, differ in calibrated RT.
-        + "PEPTIDEK\t_PEPTIDEK_\t2\trun1\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1\t1000\t898.5\t1\n"
-        + "PEPTIDEK\t_PEPTIDEK_\t2\trun1\tMULTI-MATCH\t100\t450.25\t30.4\t29.5\t30.5\t0.90\tP1\tP1\t1000\t898.5\t2\n"
+        "PEPTIDEK\t_PEPTIDEK_\t2\trun1\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1\t1000\t898.5\t1",
+        "PEPTIDEK\t_PEPTIDEK_\t2\trun1\tMULTI-MATCH\t100\t450.25\t30.4\t29.5\t30.5\t0.90\tP1\tP1\t1000\t898.5\t2",
         # A genuinely distinct feature (different charge/scan) must survive.
-        + "PEPTIDEK\t_PEPTIDEK_\t3\trun1\tMULTI-MSMS\t200\t300.50\t40.0\t39.5\t40.5\t0.02\tP1\tP1\t2000\t898.5\t3\n"
-    )
+        "PEPTIDEK\t_PEPTIDEK_\t3\trun1\tMULTI-MSMS\t200\t300.50\t40.0\t39.5\t40.5\t0.02\tP1\tP1\t2000\t898.5\t3",
+    ]
+    if rowid_column:
+        lines = [lines[0] + "\trowid"] + [line + "\t7" for line in lines[1:]]
+    evidence.write_text("\n".join(lines) + "\n")
     output = tmp_path / "feature.parquet"
 
-    with MaxQuantFeatureAdapter() as adapter:
-        adapter.convert(str(evidence), str(output), chunksize=1)
+    with MaxQuantFeatureAdapter(duckdb_memory=duckdb_memory) as adapter:
+        adapter.convert(str(evidence), str(output), chunksize=1, link_evidence=True)
 
     rows = pq.read_table(output).to_pylist()
     assert len(rows) == 2, f"identity-equal rows must collapse, got {len(rows)}"
+    # The collapsed evidence ids link to the kept row's feature.
+    feature_ids = {row["charge"]: row["feature_id"] for row in rows}
+    assert adapter.evidence_feature_ids == {1: feature_ids[2], 2: feature_ids[2], 3: feature_ids[3]}
     # feature_id must be unique (no duplicate PK).
     assert len({row["feature_id"] for row in rows}) == 2
     kept = next(r for r in rows if r["charge"] == 2)
@@ -95,7 +118,8 @@ def test_feature_dedup_collapses_identity_equal_rows(tmp_path):
     assert kept["id_run_file_name"] == "run1"
 
 
-def test_feature_dedup_does_not_degrade_without_type_column(tmp_path):
+@pytest.mark.parametrize("duckdb_memory", [None, "1GB"])
+def test_feature_dedup_does_not_degrade_without_type_column(tmp_path, duckdb_memory):
     """Bug #248 (H-b): a missing column must not degrade dedup to ``SELECT *``.
 
     With no ``Type`` column, the old guard fell back to ``SELECT * FROM evidence``,
@@ -117,7 +141,7 @@ def test_feature_dedup_does_not_degrade_without_type_column(tmp_path):
     )
     output = tmp_path / "feature.parquet"
 
-    with MaxQuantFeatureAdapter() as adapter:
+    with MaxQuantFeatureAdapter(duckdb_memory=duckdb_memory) as adapter:
         adapter.convert(str(evidence), str(output), chunksize=100)
 
     rows = pq.read_table(output).to_pylist()

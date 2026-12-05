@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from qpx.core.data.identity import SET_VALUED_FIELDS, derive_composite_id
+from qpx.core.data.schema import SOURCE_DATASET_COLUMN
 from qpx.core.data.validation import ValidationIssue, _issue
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.version import QPX_SPEC_VERSION, parse_spec_version
@@ -160,6 +161,9 @@ def duplicate_composite_issues(engine, query: str, view, columns: list[str], foo
     if composite is None:
         return []
     keys = ", ".join(_composite_key_sql(name, columns) for name in composite)
+    # A merged dataset's sources are separate analyses, which may each have a row of one composite.
+    if SOURCE_DATASET_COLUMN in columns:
+        keys += ", " + validate_identifier(SOURCE_DATASET_COLUMN)
     id_field = view.primary_key[0]
     sql = sql_build(_DUPLICATE_COMPOSITE_SQL, id_field=validate_identifier(id_field), query=query, keys=keys)
     groups, ids = engine.connection.sql(sql).fetchall()[0]

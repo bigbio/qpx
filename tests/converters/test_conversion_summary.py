@@ -1,9 +1,9 @@
 """Tests for the conversion summary report (qpx.converters.summary).
 
 Runs a real DIA-NN conversion on the shipped small example, then checks the
-summary counts and the feature->pg link diagnostics built on the computed
-softlink. Also checks that the diagnostics degrade gracefully when the ``pg``
-view is absent (``--view feature`` style).
+summary counts and the feature->pg link diagnostics ``qpxc validate`` computes
+on the softlink. Also checks that the summary degrades gracefully when the
+``pg`` view is absent (``--view feature`` style).
 """
 
 from __future__ import annotations
@@ -98,16 +98,16 @@ def test_counts_are_present_and_positive(converted_output):
 def test_link_diagnostics_are_consistent(converted_output):
     ds = qpx.Dataset(str(converted_output))
     try:
-        summary = conversion_summary(ds)
+        n_features = conversion_summary(ds)["n_features"]
+        diagnostics = ds.feature_link_diagnostics()
         # Cross-check the distinct linked feature count against the raw softlink.
         link_feature_ids = {fid for fid, _pid, _label in ds.link_feature_pg().fetchall()}
     finally:
         ds.close()
 
-    n_features = summary["n_features"]
-    linked = summary["n_features_linked"]
-    without = summary["n_features_without_pg"]
-    total_links = summary["n_feature_pg_links"]
+    linked = diagnostics["n_features_linked"]
+    without = diagnostics["n_features_without_pg"]
+    total_links = diagnostics["n_feature_pg_links"]
 
     assert linked is not None and without is not None and total_links is not None
     # Every linked feature is a real feature; the partition never exceeds n_features.
@@ -123,7 +123,6 @@ def test_conversion_summary_accepts_a_path(converted_output):
     """Passing a folder path opens and closes its own Dataset."""
     summary = conversion_summary(str(converted_output))
     assert summary["n_features"] > 0
-    assert summary["n_feature_pg_links"] is not None
 
 
 def test_format_block_renders_expected_lines(converted_output):
@@ -134,12 +133,10 @@ def test_format_block_renders_expected_lines(converted_output):
     assert "features" in block
     assert "protein groups" in block
     assert "peptidoforms" in block
-    assert "feature->pg links" in block
-    assert "features without a pg link" in block
 
 
-def test_diagnostics_degrade_without_pg(converted_output):
-    """With only the feature view, link diagnostics are absent (not an error)."""
+def test_summary_degrades_without_pg(converted_output):
+    """With only the feature view, the pg counts are absent (not an error)."""
     ds = qpx.Dataset(str(converted_output), structures=["feature"])
     try:
         summary = conversion_summary(ds)
@@ -148,16 +145,31 @@ def test_diagnostics_degrade_without_pg(converted_output):
 
     assert summary["n_features"] is not None and summary["n_features"] > 0
     assert summary["n_peptidoforms"] is not None and summary["n_peptidoforms"] > 0
-    # No pg view -> no protein/gene counts and no link diagnostics.
+    # No pg view -> no protein group, protein or gene counts.
     assert summary["n_protein_groups"] is None
     assert summary["n_proteins"] is None
-    assert summary["n_feature_pg_links"] is None
-    assert summary["n_features_linked"] is None
-    assert summary["n_features_without_pg"] is None
 
     block = format_conversion_summary(summary)
-    assert "feature->pg links" not in block
     assert "protein groups" not in block
+
+
+def test_log_summary_logs_a_summary_computed_beforehand(caplog):
+    """A summary already computed, as a future, is logged as the summary of the folder, and its failure as a warning."""
+    import logging
+    from concurrent.futures import Future
+
+    done = Future()
+    done.set_result({"accession": "PXD000001", "n_features": 3})
+    failed = Future()
+    failed.set_exception(OSError("view vanished"))
+
+    with caplog.at_level(logging.INFO, logger="qpx.converters.summary"):
+        log_conversion_summary("/no/such/folder", summary=done)
+        log_conversion_summary("/no/such/folder", summary=failed)
+
+    assert [record.levelname for record in caplog.records] == ["INFO", "WARNING"]
+    assert caplog.records[0].getMessage() == format_conversion_summary({"accession": "PXD000001", "n_features": 3})
+    assert caplog.records[1].getMessage() == "Could not build conversion summary for /no/such/folder: view vanished"
 
 
 def test_log_summary_never_raises_on_bad_path(caplog):

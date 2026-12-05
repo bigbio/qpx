@@ -477,6 +477,28 @@ class TestFragPipePsmAdapter:
         peptidoform = table.column("peptidoform")[0].as_py()
         assert peptidoform == "PEPTM[UNIMOD:35]IDEK"
 
+    def test_psms_follow_the_order_of_the_file(self, tmp_path):
+        """A large psm.tsv is read in parallel: the PSMs are written in the order of its lines."""
+        from qpx.converters.fragpipe.psm_adapter import FragPipePsmAdapter
+
+        header = (
+            "Peptide\tCharge\tSpectrum\tProtein ID\tModified Peptide\tPeptideProphet Probability\t"
+            "Calculated M/Z\tCalibrated Observed M/Z\tRetention\tAssigned Modifications\tProtein Description"
+        )
+        description = "d" * 300
+        rows = [
+            f"PEPTIDEK\t2\tfile1.{scan:06d}.{scan:06d}.2\tP12345\tPEPTIDEK\t0.99\t450.25\t450.26\t120.5\t\t{description}"
+            for scan in range(1, 60_001)
+        ]
+        tsv = tmp_path / "psm.tsv"
+        tsv.write_text("\n".join([header, *rows]) + "\n")
+
+        output = tmp_path / "psm.parquet"
+        with FragPipePsmAdapter() as adapter:
+            adapter.convert(psm_path=str(tsv), output_path=str(output))
+        scans = [scan[0] for scan in pq.read_table(output, columns=["scan"]).column("scan").to_pylist()]
+        assert scans == list(range(1, 60_001))
+
 
 class TestSiteProbabilities:
     """parse_site_probabilities reads MaxQuant's <mod> Probabilities and PTMProphet's columns."""

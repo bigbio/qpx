@@ -6,9 +6,17 @@ import gzip
 import hashlib
 import re
 from contextlib import closing
+from functools import partial
 from pathlib import Path, PurePosixPath
 
+import yaml
 from defusedxml.ElementTree import iterparse
+
+try:
+    # libyaml's parser, which PyYAML is usually built with, reads QPX's schemas ten times faster.
+    from yaml import CSafeLoader as SafeLoader
+except ImportError:
+    from yaml import SafeLoader
 
 # Bruker ``.d`` directories are usually shipped archived (``run.d.zip``,
 # ``run.d.tar``, ``run.d.tar.gz``); DIA-NN reports the bare stem, so the archive
@@ -39,6 +47,45 @@ def is_gzip(path: str | Path) -> bool:
     """Recognize gzip by its header bytes."""
     with open(path, "rb") as handle:
         return handle.read(2) == b"\x1f\x8b"
+
+
+def load_yaml(stream):
+    """The YAML document of *stream*, a string or a text file, read with the safe loader."""
+    return yaml.load(stream, Loader=SafeLoader)
+
+
+def decompressed_sizes(path: str | Path, mark: bytes = b"") -> tuple[int, int]:
+    """The bytes of *path*, decompressed when gzipped, before the first *mark* (all of them without one) and in all."""
+    if not mark and not is_gzip(path):
+        size = Path(path).stat().st_size
+        return size, size
+    header = None if mark else 0
+    size = 0
+    tail = b""
+    with gzip.open(path, "rb") if is_gzip(path) else open(path, "rb") as stream:
+        while chunk := stream.read(16 * 1024**2):
+            if header is None:
+                found = (tail + chunk).find(mark)
+                if found >= 0:
+                    header = size - len(tail) + found
+                tail = chunk[-len(mark) + 1 :]
+            size += len(chunk)
+    return size if header is None else header, size
+
+
+def open_decompressed(path: str | Path):
+    """The file at *path* opened to read its bytes, decompressed when gzipped."""
+    return gzip.open(path, "rb") if is_gzip(path) else open(path, "rb")
+
+
+def text_sizes(path: str | Path) -> tuple[int, int]:
+    """The bytes of the text file at *path*, decompressed when gzipped, and its lines below the header line."""
+    size = lines = 0
+    with open_decompressed(path) as handle:
+        for chunk in iter(partial(handle.read, 1 << 20), b""):
+            size += len(chunk)
+            lines += chunk.count(b"\n")
+    return size, lines - 1
 
 
 def iterparse_xml(path: str | Path, events: tuple[str, ...]):

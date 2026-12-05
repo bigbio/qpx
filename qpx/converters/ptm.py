@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import logging
 import math
+import operator
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator, Mapping
-from functools import lru_cache
+from functools import lru_cache, reduce
 from typing import NamedTuple, Optional, Tuple
 
 # ---------------------------------------------------------------------------
@@ -359,15 +360,16 @@ def split_modified_sequence(modified: str, open_char: str = "(", close_char: str
     """
     residues: list[str] = []
     mods: list[tuple[int, str]] = []
+    length = 0
     i = 0
-    while i < len(modified):
-        if modified[i] != open_char:
-            residues.append(modified[i])
-            i += 1
-            continue
-        end = _group_end(modified, i, open_char, close_char) or len(modified) + 1
-        mods.append((len(residues), modified[i + 1 : end - 1]))
+    while (start := modified.find(open_char, i)) != -1:
+        # The residues up to the next modification, a run at a time.
+        residues.append(modified[i:start])
+        length += start - i
+        end = _group_end(modified, start, open_char, close_char) or len(modified) + 1
+        mods.append((length, modified[start + 1 : end - 1]))
         i = end
+    residues.append(modified[i:])
     return "".join(residues), mods
 
 
@@ -428,6 +430,7 @@ WATER_MASS = 18.010565
 PROTON_MASS = 1.007276
 
 
+@lru_cache(maxsize=4096)
 def parse_unimod_delta(mod_str: str) -> Optional[float]:
     """Extract the mass delta from a modification token.
 
@@ -488,10 +491,13 @@ def build_proforma(sequence: str, mods: list[tuple[int, str]]) -> str:
             parts.append(f"[{tag}]")
         parts.append("-")
 
-    for i, aa in enumerate(sequence, start=1):
-        parts.append(aa)
-        for tag in pos_to_tags.get(i, []):
-            parts.append(f"[{tag}]")
+    # The residues between modified positions, a run at a time.
+    previous = 0
+    for position in sorted(position for position in pos_to_tags if 0 < position < cterm_pos):
+        parts.append(sequence[previous:position])
+        parts.extend(f"[{tag}]" for tag in pos_to_tags[position])
+        previous = position
+    parts.append(sequence[previous:])
 
     # C-terminus: ``-[tag][tag]`` after the last residue. Any position beyond
     # the last residue is treated as C-terminal.
@@ -645,6 +651,21 @@ def _modification_identity(mod_str: str, aa: str | None, meta: Optional[dict]) -
     return name, accession
 
 
+@lru_cache(maxsize=4096)
+def _tag_identity(mod_str: str) -> tuple[str, str | None]:
+    """:func:`_modification_identity` of a tag without mzTab metadata, which needs no residue."""
+    return _modification_identity(mod_str, None, None)
+
+
+def _site_identity(mod_str: str, aa: str | None, meta: Optional[dict]) -> tuple[str, str | None]:
+    """:func:`_modification_identity`, cached for a tag without mzTab metadata."""
+    return _modification_identity(mod_str, aa, meta) if meta else _tag_identity(mod_str)
+
+
+# The next tag or terminal separator, or else the end.
+_TAG_OR_SEPARATOR = re.compile(r"[\[-]|\Z")
+
+
 def _from_proforma_impl(
     peptidoform: str,
     sequence: str,
@@ -657,7 +678,7 @@ def _from_proforma_impl(
     """
     # Normalise mzTab parenthetical notation to ProForma brackets
     peptidoform = _normalize_peptidoform(peptidoform)
-    if not peptidoform or peptidoform == sequence or _UNPARSED_PROFORMA.search(peptidoform):
+    if peptidoform == sequence or "[" not in peptidoform or _UNPARSED_PROFORMA.search(peptidoform):
         return peptidoform, None
 
     mods: dict[str, dict] = {}
@@ -684,7 +705,7 @@ def _from_proforma_impl(
 
             position, aa = _modification_site(seq_pos, last_aa, cterm, len(sequence))
 
-            name, accession = _modification_identity(mod_str, aa, meta)
+            name, accession = _site_identity(mod_str, aa, meta)
 
             key = accession or name
             if key not in mods:
@@ -697,17 +718,23 @@ def _from_proforma_impl(
             cterm = seq_pos > 0
             i += 1
         else:
+            # A run of residues, up to the next tag or terminal separator.
+            end = _TAG_OR_SEPARATOR.search(peptidoform, i).start()
             cterm = False
-            last_aa = peptidoform[i]
-            seq_pos += 1
-            i += 1
+            last_aa = peptidoform[end - 1]
+            seq_pos += end - i
+            i = end
 
     mods = list(mods.values()) if mods else None
 
     return peptidoform, mods
 
 
-@lru_cache(maxsize=8192)
+# The distinct peptidoforms of a whole dataset, which its views look up in turn.
+PEPTIDE_CACHE_SIZE = 1 << 17
+
+
+@lru_cache(maxsize=PEPTIDE_CACHE_SIZE)
 def _from_proforma_cached(peptidoform: str, sequence: str) -> Tuple[str, Optional[list[dict]]]:
     """Cached fast path for from_proforma when no meta or site_scores."""
     return _from_proforma_impl(peptidoform, sequence)
@@ -747,6 +774,9 @@ def from_proforma(
         (``{name, accession, positions}``) per QPX schema, or ``None``
         if no modifications.
     """
+    if peptidoform == sequence and "(" not in peptidoform:
+        # An unmodified peptide, which _from_proforma_impl returns without modifications.
+        return peptidoform, None
     if meta is None and site_scores is None:
         return _from_proforma_cached(peptidoform, sequence)
     return _from_proforma_impl(peptidoform, sequence, meta, site_scores)
@@ -757,6 +787,11 @@ def from_proforma(
 # ---------------------------------------------------------------------------
 
 
+# The characters of a modified sequence that are not residues: a modification's opening bracket, the
+# terminal separator and the end of modifications of unknown position.
+_NOT_RESIDUE = re.compile(r"[(\[\-?]")
+
+
 def _sum_sequence_mass(modified_seq: str) -> Optional[float]:
     """Sum residue + modification masses for a modified sequence string.
 
@@ -764,32 +799,42 @@ def _sum_sequence_mass(modified_seq: str) -> Optional[float]:
     as well as the ProForma N-term separator ``-`` and the ``?`` that ends
     modifications of unknown position.
     """
-    mass = 0.0
+    if modified_seq.isascii() and modified_seq.isalpha() and modified_seq.isupper():
+        # Residues only: the same left-to-right sum, without the per-character branches.
+        masses = list(map(AA_MASS.get, modified_seq))
+        return None if None in masses else reduce(operator.add, masses, 0.0)
+    # The masses in order, residues taken a run at a time, summed left to right as one by one.
+    masses = []
     i = 0
     n = len(modified_seq)
-
     while i < n:
-        ch = modified_seq[i]
-        if ch in ("(", "["):
-            close = ")" if ch == "(" else "]"
-            end = modified_seq.index(close, i)
-            delta = parse_unimod_delta(modified_seq[i + 1 : end])
+        match = _NOT_RESIDUE.search(modified_seq, i)
+        end = match.start() if match else n
+        if end > i:
+            residues = list(map(AA_MASS.get, map(str.upper, modified_seq[i:end])))
+            if None in residues:
+                return None
+            masses.extend(residues)
+        if end == n:
+            break
+        if modified_seq[end] in "([":
+            close = modified_seq.index(")" if modified_seq[end] == "(" else "]", end)
+            delta = parse_unimod_delta(modified_seq[end + 1 : close])
             if delta is None:
                 return None
-            mass += delta
-            i = end + 1
-        elif ch in "-?":
-            i += 1
-        else:
-            aa_mass = AA_MASS.get(ch.upper())
-            if aa_mass is None:
-                return None
-            mass += aa_mass
-            i += 1
-    return mass
+            masses.append(delta)
+            end = close
+        i = end + 1
+    return reduce(operator.add, masses, 0.0)
 
 
-@lru_cache(maxsize=16384)
+@lru_cache(maxsize=PEPTIDE_CACHE_SIZE)
+def _neutral_mass(modified_seq: str) -> Optional[float]:
+    """Neutral mass of *modified_seq*, ``None`` when a modification has no known mass."""
+    mass = _sum_sequence_mass(modified_seq)
+    return None if mass is None else mass + WATER_MASS
+
+
 def compute_precursor_mz(modified_seq: str, charge: int) -> Optional[float]:
     """Compute theoretical precursor m/z for a modified peptide.
 
@@ -805,10 +850,9 @@ def compute_precursor_mz(modified_seq: str, charge: int) -> Optional[float]:
     """
     if not modified_seq or charge <= 0:
         return None
-    mass = _sum_sequence_mass(modified_seq)
-    if mass is None:
+    neutral_mass = _neutral_mass(modified_seq)
+    if neutral_mass is None:
         return None
-    neutral_mass = mass + WATER_MASS
     return (neutral_mass + charge * PROTON_MASS) / charge
 
 

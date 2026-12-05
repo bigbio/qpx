@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -316,3 +317,64 @@ def test_cli_quantms_msstats(tmp_path):
 
     assert result.exit_code == 0, result.output
     assert (output / "cli.feature.parquet").exists()
+
+
+def test_conversion_under_a_limit_too_low_says_what_it_needs(tmp_path, process_memory):
+    """Under a --max-memory below the estimate of its peak, the conversion stops before it writes a view, saying what it needs."""
+    sdrf = tmp_path / "test.sdrf.tsv"
+    msstats = tmp_path / "test.csv"
+    output = tmp_path / "output"
+    _write_sdrf(sdrf, {"run1.mzML": ["label free sample"]})
+    pd.DataFrame([{"ProteinName": "P1", "PeptideSequence": "PEPTIDEK", "Charge": 2, "Run": "run1", "Intensity": 100.0}]).to_csv(
+        msstats, index=False
+    )
+
+    result = CliRunner().invoke(
+        qpx_main,
+        [
+            "convert",
+            "quantms-msstats",
+            "--msstats-file",
+            str(msstats),
+            "--sdrf-file",
+            str(sdrf),
+            "--output-folder",
+            str(output),
+            "--max-memory",
+            "300MB",
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 300MB is too low: this input needs about \d+MB$", result.output.strip())
+    assert not list(output.iterdir())
+
+
+def test_a_gzipped_table_needs_what_the_table_needs(tmp_path, process_memory):
+    """The estimate reads a gzipped table decompressed, as the conversion loads it."""
+    sdrf = tmp_path / "test.sdrf.tsv"
+    _write_sdrf(sdrf, {"run1.mzML": ["label free sample"]})
+    rows = pd.DataFrame(
+        {"ProteinName": "P1", "PeptideSequence": "PEPTIDEK", "Charge": 2, "Run": "run1", "Intensity": range(100_000)}
+    )
+    needs = []
+    for msstats in (tmp_path / "test.csv", tmp_path / "test.csv.gz"):
+        rows.to_csv(msstats, index=False)
+        result = CliRunner().invoke(
+            qpx_main,
+            [
+                "convert",
+                "quantms-msstats",
+                "--msstats-file",
+                str(msstats),
+                "--sdrf-file",
+                str(sdrf),
+                "--output-folder",
+                str(tmp_path / msstats.name.replace(".", "_")),
+                "--max-memory",
+                "300MB",
+            ],
+        )
+        assert result.exit_code == 1
+        needs.append(re.search(r"this input needs about (\d+)MB$", result.output.strip()).group(1))
+    assert needs[0] == needs[1]

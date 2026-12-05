@@ -10,13 +10,13 @@ from __future__ import annotations
 import logging
 import re
 from functools import cached_property
+from itertools import zip_longest
 from pathlib import Path
-
-import pandas as pd
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import is_ms1_label, normalize_label
 from qpx.core.files import mzml_acquisition_start, resolve_mzml_path, run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.core.ontology import PublicOntology
 from qpx.core.scores import field_ontology_entries
 from qpx.core.sdrf import (
@@ -67,6 +67,7 @@ _COL_ORGANISM = "characteristics[organism]"
 _COL_ORGANISM_PART = "characteristics[organism part]"
 _COL_DISEASE = "characteristics[disease]"
 _COL_CELL_LINE = "characteristics[cell line]"
+_COL_CELLOSAURUS = "characteristics[cellosaurus accession]"
 _COL_CELL_TYPE = "characteristics[cell type]"
 _COL_SEX = "characteristics[sex]"
 _COL_AGE = "characteristics[age]"
@@ -81,6 +82,7 @@ _COL_ACQUISITION_DATE = "comment[acquisition date]"
 _COL_GRADIENT = "comment[gradient length]"
 _COL_CHANNEL_ROLE = "comment[channel role]"
 _COL_REFERENCE_CHANNEL = "comment[reference channel]"
+_COL_CARRIER_CHANNEL = "comment[carrier channel]"
 _COL_MIXTURE = "comment[mixture]"
 _LABEL_MOD = re.compile(r"(?i)^(?:label:|dimethyl|mtraq)")
 _DURATION = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(h|hr|hours?|m|min|mins|minutes?|s|sec|seconds?)?")
@@ -99,6 +101,7 @@ _KNOWN_RUN_COMMENT_COLUMNS = {
     _COL_GRADIENT,
     _COL_CHANNEL_ROLE,
     _COL_REFERENCE_CHANNEL,
+    _COL_CARRIER_CHANNEL,
     _COL_MIXTURE,
 }
 
@@ -107,6 +110,15 @@ _REQUIRED_SAMPLE_FIELDS = {
     "organism": _COL_ORGANISM,
     "organism_part": _COL_ORGANISM_PART,
 }
+_OPTIONAL_SAMPLE_TERMS = {
+    "disease": _COL_DISEASE,
+    "cell_line": _COL_CELL_LINE,
+    "cell_type": _COL_CELL_TYPE,
+    "sex": _COL_SEX,
+    "developmental_stage": _COL_DEV_STAGE,
+    "ancestry": _COL_ANCESTRY,
+}
+_SAMPLE_TERM_FIELDS = _REQUIRED_SAMPLE_FIELDS.keys() | _OPTIONAL_SAMPLE_TERMS.keys()
 
 # Run fields whose SDRF values are ontology terms
 _RUN_TERM_COLUMNS = {
@@ -186,6 +198,58 @@ def _merge_characteristic_values(group: pd.DataFrame, columns: list[str]) -> str
     return _join_values(meaningful or vals)
 
 
+def _sample_term(value: str, cellosaurus: str | None) -> tuple[str | None, str | None]:
+    """Read the name and accession from one SDRF cell and its separate Cellosaurus column."""
+    name = str(value) if pd.notna(value) else None
+    keys = parse_sdrf_kv(name) if name is not None else {}
+    accession = keys.get("AC")
+    if _is_sentinel(accession):
+        accession = str(cellosaurus).strip() if pd.notna(cellosaurus) else None
+    return keys.get("NT", name), None if _is_sentinel(accession) else accession
+
+
+def _merged_terms(pairs) -> list[tuple[str | None, str | None]]:
+    """Make a name given with an accession in one row and without it in another one term."""
+    known = {}
+    for name, accession in pairs:
+        if accession:
+            known.setdefault(name, accession)
+    return list(dict.fromkeys((name, accession or known.get(name)) for name, accession in pairs))
+
+
+def _sample_term_values(
+    group: pd.DataFrame,
+    columns: list[str],
+    cellosaurus_columns: list[str] | None = None,
+    *,
+    omit_sentinels: bool = False,
+) -> tuple[str | None, str | None]:
+    """Join complete term pairs in SDRF row order, omitting incomplete accession strings."""
+    values = group[columns].to_numpy()
+    if cellosaurus_columns:
+        accessions = group[cellosaurus_columns].to_numpy()
+        # Repeated headers correspond by position within each SDRF row.
+        pairs = (
+            _sample_term(value, accession) for row, ids in zip(values, accessions) for value, accession in zip_longest(row, ids)
+        )
+    else:
+        pairs = (_sample_term(value, None) for value in pd.unique(values.ravel()))
+    return _joined_terms(pairs, omit_sentinels=omit_sentinels)
+
+
+def _joined_terms(pairs, *, omit_sentinels: bool = False) -> tuple[str | None, str | None]:
+    """The names of the distinct ``(name, accession)`` *pairs* joined in order, and their accessions when all have one."""
+    pairs = dict.fromkeys(pairs)
+    pairs.pop((None, None), None)
+    terms = _merged_terms(pairs)
+    if omit_sentinels:
+        terms = [term for term in terms if not _is_sentinel(term[0])] or terms
+    names = [name for name, _ in terms if name is not None]
+    ids = [ac for _, ac in terms]
+    complete = len(names) in (0, len(terms)) and all(ids)
+    return _join_values(names), _join_values(ids) if complete else None
+
+
 def _add_unique_run_label(
     seen_labels: dict[str, tuple[str, str]],
     run_file: str,
@@ -207,13 +271,8 @@ def _sample_characteristic_maps(sdrf_df: pd.DataFrame, skip_empty_properties: bo
     """Resolve standard and extra sample characteristic columns."""
     # Optional fields — only written when SDRF has meaningful values
     _optional_fields = {
-        "disease": _COL_DISEASE,
-        "cell_line": _COL_CELL_LINE,
-        "cell_type": _COL_CELL_TYPE,
-        "sex": _COL_SEX,
+        **_OPTIONAL_SAMPLE_TERMS,
         "age": _COL_AGE,
-        "developmental_stage": _COL_DEV_STAGE,
-        "ancestry": _COL_ANCESTRY,
         "individual": _COL_INDIVIDUAL,
     }
 
@@ -235,6 +294,7 @@ def _sample_characteristic_maps(sdrf_df: pd.DataFrame, skip_empty_properties: bo
         | {
             "characteristics[sample description",
             _COL_BIO_REP,
+            _COL_CELLOSAURUS,
         }
     )
     extra_char_cols = [
@@ -248,6 +308,39 @@ def _sample_characteristic_maps(sdrf_df: pd.DataFrame, skip_empty_properties: bo
         if col.startswith("factor value["):
             extra_col_map.setdefault(f"factor_{_normalize_char_name(col)}", []).append(col)
     return char_map, extra_col_map
+
+
+def _sample_characteristics(
+    group: pd.DataFrame, char_map: dict[str, str], extra_col_map: dict[str, list[str]], cellosaurus_columns: list[str]
+) -> dict[str, str | None]:
+    """Build the characteristics and any complete accession columns for one sample."""
+    record = {}
+    for name, pattern in char_map.items():
+        if name in _SAMPLE_TERM_FIELDS:
+            columns = [column for column in group.columns if pattern in column]
+            fallback = cellosaurus_columns if name == "cell_line" else None
+            value, accession = _sample_term_values(group, columns, fallback)
+            record[name] = value
+            if accession is not None:
+                record[f"{name}_accession"] = accession
+        else:
+            record[name] = _join_values(_collect_column_values(group, pattern))
+    if cellosaurus_columns and "cell_line" not in char_map:
+        _, accession = _sample_term_values(group, [], cellosaurus_columns)
+        if accession is not None:
+            record["cell_line_accession"] = accession
+    for name, columns in extra_col_map.items():
+        if name in record:
+            # A column such as characteristics[organism accession] names a field the standard columns filled.
+            continue
+        if columns[0].startswith("characteristics["):
+            value, accession = _sample_term_values(group, columns, omit_sentinels=True)
+            record[name] = value
+            if accession is not None:
+                record[f"{name}_accession"] = accession
+        else:
+            record[name] = _merge_characteristic_values(group, columns)
+    return record
 
 
 def _run_samples(group: pd.DataFrame, run_file: str) -> list[dict]:
@@ -316,16 +409,23 @@ def _fill_mzml_acquisition_starts(records: list[dict], mzml_dir: str | Path) -> 
 
 
 def _channel_role(row: dict, label: str) -> str | None:
-    """A channel's declared role; a label matching ``comment[reference channel]`` is the reference."""
+    """A channel's declared role; the channels ``comment[reference channel]`` and ``comment[carrier channel]`` name are the
+    reference and the carrier, the others samples. A cell names one channel, as a term or not, or several separated by ';'."""
     role = row.get(_COL_CHANNEL_ROLE)
     if pd.notna(role) and role:
         return str(role)
-    reference = row.get(_COL_REFERENCE_CHANNEL)
-    if pd.isna(reference) or not reference:
+    named = {
+        name: str(value).strip()
+        for name, value in (("reference", row.get(_COL_REFERENCE_CHANNEL)), ("carrier", row.get(_COL_CARRIER_CHANNEL)))
+        if pd.notna(value) and value
+    }
+    if not named:
         return None
-    text = str(reference).strip()
-    if text.lower() in ("yes", "true") or normalize_label(_extract_nt(text)) == label:
+    if named.get("reference", "").lower() in ("yes", "true"):
         return "reference"
+    for name, text in named.items():
+        if any(normalize_label(_extract_nt(part)) == label for part in text.split(";")):
+            return name
     return "sample"
 
 
@@ -337,11 +437,15 @@ def _term_pairs(group: pd.DataFrame, column: str) -> list[tuple[str, str]]:
 
 
 def _extra_run_comment_columns(columns) -> dict[str, list[str]]:
-    """``x_sdrf_<name>`` for each unmapped ``comment[...]`` column, with the SDRF columns that fill it."""
+    """``x_sdrf_<name>`` for each unmapped ``comment[...]`` column, with the SDRF columns that fill it.
+
+    A repeated header, such as one ``comment[sdrf template]`` per template, arrives numbered by pandas
+    (``comment[sdrf template].1``) and fills the same column.
+    """
     extra: dict[str, list[str]] = {}
     for column in columns:
-        match = re.fullmatch(r"comment\[(.+)\]", column)
-        if not match or column in _KNOWN_RUN_COMMENT_COLUMNS or column.startswith(_COL_MOD_PARAM):
+        match = re.fullmatch(r"comment\[(.+)\](?:\.\d+)?", column)
+        if not match or f"comment[{match.group(1)}]" in _KNOWN_RUN_COMMENT_COLUMNS or column.startswith(_COL_MOD_PARAM):
             continue
         name = _normalize_char_name(f"characteristics[{match.group(1)}]")
         if name:
@@ -442,35 +546,31 @@ class SdrfConverter(BaseConverter):
         """
 
         char_map, extra_col_map = _sample_characteristic_maps(sdrf_df, skip_empty_properties)
-        extra_column_names = sorted(extra_col_map)
+        cellosaurus_columns = [column for column in sdrf_df.columns if _COL_CELLOSAURUS in column]
+        desc_col = "characteristics[sample description"
+        keep_description = not (skip_empty_properties and _all_sentinels(sdrf_df, desc_col))
 
         sample_groups = sdrf_df.groupby(_COL_SOURCE_NAME)
 
         records: list[dict] = []
         for sample_name, group in sample_groups:
-            rec: dict = {"sample_accession": str(sample_name)}
-
-            # Standard fields -> scalar strings
-            for field_name, col_pattern in char_map.items():
-                vals = _collect_column_values(group, col_pattern)
-                rec[field_name] = _join_values(vals)
+            rec = {
+                "sample_accession": str(sample_name),
+                **_sample_characteristics(group, char_map, extra_col_map, cellosaurus_columns),
+            }
             blank = [field for field in _REQUIRED_SAMPLE_FIELDS if not rec[field]]
             for field_name in blank:
                 self.logger.warning("Sample %s has no %s in the SDRF; writing 'not available'", sample_name, field_name)
                 rec[field_name] = "not available"
 
             # Free-text description
-            desc_col = "characteristics[sample description"
-            if not (skip_empty_properties and _all_sentinels(sdrf_df, desc_col)):
-                desc_vals = _collect_column_values(group, desc_col)
-                rec["sample_description"] = _join_values(desc_vals)
-
-            # Extra characteristics -> individual columns
-            for norm_name, sdrf_cols in extra_col_map.items():
-                rec[norm_name] = _merge_characteristic_values(group, sdrf_cols)
-
+            if keep_description:
+                rec["sample_description"] = _join_values(_collect_column_values(group, desc_col))
             records.append(rec)
 
+        extra_ids = {f"{name}_accession" for name in extra_col_map}
+        written_fields = {name for record in records for name in record}
+        extra_column_names = sorted(extra_col_map.keys() | (extra_ids & written_fields))
         with SampleWriter(
             output_path,
             creator=creator,
@@ -593,19 +693,20 @@ class SdrfConverter(BaseConverter):
         return self._term_cache[key]
 
     def _additional_terms(self, pairs: dict[str, list[tuple[str, str]]]) -> list[dict]:
-        """Build the run's ontology terms; ``properties`` names the plain field each one resolves."""
+        """Build the run's ontology terms; ``properties`` names the plain field each one resolves and the SDRF value.
+
+        A term found by name keeps an SDRF accession it differs from as ``sdrf_accession``:
+        ``NT=data-independent acquisition;AC=PRIDE:0000450`` gives MS:1003215 and PRIDE:0000450.
+        """
         terms = []
         for field, values in pairs.items():
             for name, accession in values:
                 resolved = self._resolve_term(name, accession)
                 if resolved is not None:
-                    terms.append(
-                        {
-                            "accession": resolved[0],
-                            "name": resolved[1],
-                            "properties": [{"key": "field", "value": field}, {"key": "sdrf_value", "value": name}],
-                        }
-                    )
+                    properties = [{"key": "field", "value": field}, {"key": "sdrf_value", "value": name}]
+                    if accession and accession != resolved[0]:
+                        properties.append({"key": "sdrf_accession", "value": accession})
+                    terms.append({"accession": resolved[0], "name": resolved[1], "properties": properties})
         return terms
 
     def run_ontology_entries(self) -> list[dict]:

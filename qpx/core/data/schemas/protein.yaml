@@ -23,7 +23,7 @@ fields:
     type: string
     optional: true
     nullable: true
-    doc: "Gene symbol from the FASTA header (GN=)"
+    doc: "Gene symbol from the FASTA header (GN=); null for GN=unknown, which quantms contaminant databases write for a protein without a gene"
   organism:
     type: string
     optional: true

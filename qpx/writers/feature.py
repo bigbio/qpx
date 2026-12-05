@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from qpx.core.data import FeatureSchema
 from qpx.core.data.identity import derive_id
@@ -46,9 +47,19 @@ class FeatureWriter(BaseWriter):
     def _derive_columns(self, table: pa.Table) -> pa.Table:
         return fill_group_ids(fill_score_columns(table, FEATURE_SCORE_COLUMNS))
 
+    def _note_derived_rows(self, columns: dict[str, pa.ChunkedArray | None], num_rows: int) -> None:
+        """Count the unidentified rows, which derive their id from the composite as no producer id is given."""
+        super()._note_derived_rows(columns, num_rows)
+        peptidoforms = columns["peptidoform"]
+        if peptidoforms is None:
+            self._unidentified_fallback_count += num_rows
+            return
+        empty = pc.sum(pc.equal(peptidoforms, "")).as_py() or 0
+        self._unidentified_fallback_count += peptidoforms.null_count + empty
+
     def _should_override_provided_id(self, index: int, composite_values: dict[str, list]) -> bool:
         """Use the natural composite only for identified Features."""
-        return self._override_provided_ids and bool(composite_values["peptidoform"][index])
+        return self._identity.override_provided_ids and bool(composite_values["peptidoform"][index])
 
     def _identity_values(
         self,
@@ -65,7 +76,7 @@ class FeatureWriter(BaseWriter):
             not peptidoform and existing[index] is None for index, peptidoform in enumerate(peptidoforms)
         )
         ids = super()._identity_values(existing, composite_values, composite, cv_lists, id_field)
-        if not self._override_provided_ids:
+        if not self._identity.override_provided_ids:
             return ids
 
         for index, peptidoform in enumerate(peptidoforms):

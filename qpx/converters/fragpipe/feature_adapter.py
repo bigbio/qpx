@@ -9,8 +9,6 @@ from __future__ import annotations
 import logging
 from typing import NamedTuple, Optional
 
-import pandas as pd
-
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.fragpipe.constants import (
     is_decoy_accession,
@@ -25,6 +23,7 @@ from qpx.converters.fragpipe.pg_adapter import normalize_run_name, require_label
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.ptm import compute_precursor_mz
 from qpx.converters.utils import safe_float
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build
 from qpx.writers.feature import FeatureWriter
 
@@ -132,8 +131,8 @@ class FragPipeFeatureAdapter(BaseConverter):
         Args:
             feature_path: Path to FragPipe ``combined_ion.tsv``.
             output_path: Destination Parquet path.
-            sdrf_path: Optional SDRF fallback for mapping experiments to raw runs;
-                an experiment that no mapping resolves raises ``ValueError``.
+            sdrf_path: Optional SDRF fallback for mapping experiments to raw runs; without any
+                mapping an experiment is its own run, and one a mapping leaves out raises ``ValueError``.
             psm_path: Optional path to FragPipe ``psm.tsv`` for PSM-level lookups
                 (mass error, PEP, scan, is_decoy).
             experiment_to_runs: Optional explicit mapping from each experiment
@@ -197,6 +196,8 @@ class FragPipeFeatureAdapter(BaseConverter):
 
     def _load_feature_file(self, path: str) -> None:
         """Load combined_ion.tsv into DuckDB."""
+        # Ions are loaded, and written, in the order of the file's lines.
+        self._conn.execute("SET preserve_insertion_order=true")
         self._conn.execute(
             sql_build(
                 """CREATE TABLE fragpipe_features AS

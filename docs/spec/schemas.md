@@ -52,6 +52,48 @@ QPX data views have formal schema definitions in YAML format. These schemas defi
     --8<-- "docs/spec/schemas/xic.yaml"
     ```
 
+=== "Peptide-Protein Map"
+
+    ```yaml title="pepmap.yaml"
+    --8<-- "docs/spec/schemas/pepmap.yaml"
+    ```
+
+=== "Modification Sites"
+
+    ```yaml title="site.yaml"
+    --8<-- "docs/spec/schemas/site.yaml"
+    ```
+
+=== "Proteoforms"
+
+    ```yaml title="proteoform.yaml"
+    --8<-- "docs/spec/schemas/proteoform.yaml"
+    ```
+
+=== "PrSM (top-down)"
+
+    ```yaml title="prsm.yaml"
+    --8<-- "docs/spec/schemas/prsm.yaml"
+    ```
+
+=== "Top-Down Proteoform Compositions"
+
+    ```yaml title="proteoform_composition.yaml"
+    --8<-- "docs/spec/schemas/proteoform_composition.yaml"
+    ```
+
+=== "Proteins"
+
+    ```yaml title="protein.yaml"
+    --8<-- "docs/spec/schemas/protein.yaml"
+    ```
+
+=== "Fragments"
+
+    ```yaml title="fragment.yaml"
+    --8<-- "docs/spec/schemas/fragment.yaml"
+    ```
+
 ### Metadata Views
 
 === "Dataset"

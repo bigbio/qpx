@@ -7,8 +7,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from qpx.core.data import FeatureSchema, PgSchema, PsmSchema
-from qpx.core.data.identity import canonical, derive_composite_id, derive_id
+from qpx.core.data import FeatureSchema, PgSchema, PsmSchema, identity
+from qpx.core.data.identity import canonical, derive_composite_id, derive_composite_ids, derive_id
 from qpx.writers import FeatureWriter, MzWriter, OntologyWriter, PgWriter, PsmWriter, SampleWriter
 from tests.conftest import make_feature_record, make_ontology_record, make_pg_record, make_psm_record, make_sample_record
 
@@ -296,19 +296,20 @@ def test_override_provided_id_stashes_to_cv_params(tmp_path):
     assert {"cv_name": "provided_feature_id", "cv_value": "123456789"} in cv
 
 
-def test_override_requires_cv_params_to_preserve_provided_id(tmp_path):
-    """Override mode rejects a table that cannot retain its producer id."""
+def test_override_keeps_the_provided_id_of_a_table_without_cv_params(tmp_path):
+    """Override mode keeps the original id in a newly added cv_params column."""
     path = tmp_path / "missing-cv.feature.parquet"
     record = make_feature_record()
     record["feature_id"] = 123456789
     writer = FeatureWriter(path, override_provided_ids=True)
     table = writer.align_table_to_schema(pa.Table.from_pylist([record])).drop(["cv_params"])
 
-    with pytest.raises(ValueError, match="requires a 'cv_params' column to preserve provided feature_id values"):
-        with writer:
-            writer.write_table(table)
+    with writer:
+        writer.write_table(table)
 
-    assert not path.exists()
+    row = pq.read_table(path).to_pylist()[0]
+    assert row["cv_params"] == [{"cv_name": "provided_feature_id", "cv_value": "123456789"}]
+    assert row["feature_id"] != 123456789
 
 
 def test_derive_id_preserves_ordered_list_components():
@@ -535,3 +536,41 @@ def test_files_with_different_composites_are_flagged(tmp_path):
     with qpx.open_dataset(str(tmp_path)) as dataset:
         result = dataset.validate(["psm"])["psm"]
     assert any(issue.check == "mixed_identity" for issue in result.warnings)
+
+
+# Composite values of every type derive_composite_ids encodes itself, with the edge
+# values (quotes, -0.0, NaN, empty and set-valued lists) the JSON encoding must keep.
+_VECTORIZED_COMPOSITE = {
+    "peptidoform": pa.array(["PEPTIDEK", 'PEP"T,IDE[K]', "", None, "PEPTIDEK", "\xc4PEPK"]),
+    "charge": pa.array([2, 3, None, 2, 2, -1], pa.int16()),
+    "rt": pa.array([12.5, -0.0, 0.0, None, float("nan"), 1e-310]),
+    "intensity": pa.array([1.5, -0.0, None, 3.0e38, float("inf"), 0.0], pa.float32()),
+    "is_decoy": pa.array([True, False, None, True, False, False]),
+    "scan": pa.array([["1", "2"], ["2", "1"], [], None, ["1", "2"], ["x,y"]], pa.list_(pa.string())),
+    "grouped_runs": pa.array([["b", "a"], ["a", "b", "a"], [], None, ["a"], ["a,b"]], pa.list_(pa.string())),
+    "positions": pa.array([[3, 1], [1, 3], [], None, [0], [-2]], pa.list_(pa.int32())),
+}
+
+
+@pytest.mark.parametrize("rows_per_pass", [1 << 20, 4])
+def test_vectorized_ids_match_the_row_wise_ids(monkeypatch, rows_per_pass):
+    """derive_composite_ids gives every row derive_composite_id's id, across chunks, passes and absent fields."""
+    monkeypatch.setattr(identity, "_ROWS_PER_PASS", rows_per_pass)
+    composite = (*_VECTORIZED_COMPOSITE, "absent")
+    columns = {name: pa.chunked_array([values[:3], values[3:]]) for name, values in _VECTORIZED_COMPOSITE.items()}
+    columns["absent"] = None
+    rows = [dict(row, absent=None) for row in pa.table(_VECTORIZED_COMPOSITE).to_pylist()]
+
+    assert derive_composite_ids(columns, composite, len(rows)).tolist() == [derive_composite_id(row, composite) for row in rows]
+
+
+def test_vectorized_ids_of_absent_fields_match_the_row_wise_ids():
+    composite = ("peptidoform", "charge")
+    expected = derive_composite_id(dict.fromkeys(composite), composite)
+
+    assert derive_composite_ids(dict.fromkeys(composite), composite, 3).tolist() == [expected] * 3
+
+
+@pytest.mark.parametrize("scan", [["1", None], ["1\x1f2"]])
+def test_vectorized_ids_leave_lists_they_cannot_key_to_the_row_wise_ids(scan):
+    assert derive_composite_ids({"scan": pa.array([scan], pa.list_(pa.string()))}, ("scan",), 1) is None

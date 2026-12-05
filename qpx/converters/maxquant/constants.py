@@ -10,8 +10,8 @@ from typing import Optional
 
 from qpx.converters.localization import parse_site_probabilities
 from qpx.converters.ptm import (
+    PEPTIDE_CACHE_SIZE,
     build_proforma,
-    compute_precursor_mz,
     modification_tag,
     name_to_unimod,
     position_site,
@@ -23,6 +23,7 @@ from qpx.converters.ptm import (
 logger = logging.getLogger(__name__)
 
 PROTON_MASS: float = 1.007_276_466_77
+
 
 # ---------------------------------------------------------------------------
 # MaxQuant modification names
@@ -219,7 +220,6 @@ def fixed_modification_sites(sequence: str, mods: list[tuple[int, str]], fixed_m
     return sites
 
 
-@lru_cache(maxsize=8192)
 def to_proforma(modified_sequence: Optional[str], fixed_mods: FixedMods = (), label_mods: LabelMods = ()) -> str:
     """Convert a MaxQuant Modified sequence to ProForma notation.
 
@@ -237,6 +237,12 @@ def to_proforma(modified_sequence: Optional[str], fixed_mods: FixedMods = (), la
     SILAC *label_mods* of a labelled PSM go on every matching residue, beside any
     other modification there.
     """
+    # One cache entry for a peptide, whether or not the call passes the default labels.
+    return _to_proforma(modified_sequence, fixed_mods, label_mods)
+
+
+@lru_cache(maxsize=PEPTIDE_CACHE_SIZE)
+def _to_proforma(modified_sequence: Optional[str], fixed_mods: FixedMods, label_mods: LabelMods) -> str:
     if not isinstance(modified_sequence, str) or not modified_sequence.strip("_"):
         return ""
     sequence, mods = split_modified_sequence(modified_sequence.strip("_"))
@@ -246,29 +252,6 @@ def to_proforma(modified_sequence: Optional[str], fixed_mods: FixedMods = (), la
         tags.append((position, _resolve_mq_mod(name, *position_site(sequence, position))))
     labels = [(position, tag) for position, aa in enumerate(sequence, start=1) for site, tag in label_mods if site == aa]
     return build_proforma(sequence, labels + tags + fixed_modification_sites(sequence, tags, fixed_mods))
-
-
-def mq_calculated_mz(peptidoform: Optional[str], charge: int, neutral_mass: Optional[float]) -> Optional[float]:
-    """Theoretical m/z of *peptidoform*; MaxQuant's ``Mass`` when a modification has no known mass."""
-    calculated = compute_precursor_mz(peptidoform, charge) if peptidoform else None
-    if calculated is None and neutral_mass and charge:
-        calculated = (neutral_mass + charge * PROTON_MASS) / charge
-    return calculated
-
-
-def mq_observed_mz(mz: Optional[float], error_ppm: Optional[float], calculated_mz: Optional[float] = None) -> Optional[float]:
-    """Measured precursor m/z, or ``None`` when MaxQuant reports no mass error.
-
-    MaxQuant's ``m/z`` column is the theoretical value of its peptide mass, which
-    leaves isobaric labels out; its ``Mass error [ppm]`` is the recalibrated
-    measurement's deviation from it. In evidence.txt that deviation includes the
-    labels the measured ion carries, so ``m/z`` shifted by it is the measurement.
-    msms.txt leaves the labels out of the deviation too; give *calculated_mz*,
-    the theoretical m/z of the peptidoform that carries them, to shift instead.
-    """
-    if mz is None or error_ppm is None:
-        return None
-    return (mz if calculated_mz is None else calculated_mz) + mz * error_ppm * 1e-6
 
 
 def localization_columns(columns) -> list[tuple[str, str]]:

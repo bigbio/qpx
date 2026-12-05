@@ -194,7 +194,9 @@ def info_schema_cmd(
     if dataset_path is None:
         dataset_path = ctx.obj.get("dataset_path")
 
-    if canonical and structure:
+    if canonical:
+        if not structure:
+            raise click.UsageError("--canonical needs --view")
         _show_canonical_schema(structure)
         return
 
@@ -206,7 +208,7 @@ def info_schema_cmd(
         import qpx
 
         with qpx.open_dataset(dataset_path, structures=[structure]) as ds:
-            struct = getattr(ds, structure, None)
+            struct = getattr(ds, "dataset_meta" if structure == "dataset" else structure, None)
             if struct is None:
                 raise click.ClickException(
                     f"Structure '{structure}' not found in dataset at {dataset_path}. Available: {ds.available_structures}"
@@ -230,10 +232,15 @@ def info_schema_cmd(
 
 
 def _show_file_schema(file_path: Path):
-    """Read and display the Arrow schema from a Parquet file."""
-    from qpx.core.parquet_io import read_parquet_schema
+    """Read and display the Arrow schema of a Parquet file, or of a Hive-partitioned directory of them."""
+    import pyarrow as pa
+    import pyarrow.dataset as pads
+    import pyarrow.parquet as pq
 
-    schema = read_parquet_schema(file_path)
+    schema = pq.ParquetDataset(file_path, partitioning=pads.HivePartitioning.discover()).schema
+    # A run name is a string however it looks, as queries read it (see register_partitioned_parquet).
+    if (index := schema.get_field_index("run_file_name")) >= 0:
+        schema = schema.set(index, schema.field(index).with_type(pa.string()))
     click.echo(f"File: {file_path}")
     click.echo(f"Fields: {len(schema)}")
     click.echo()
@@ -323,13 +330,18 @@ def info_metadata_cmd(
 
         with qpx.open_dataset(dataset_path) as ds:
             for name in sorted(ds.available_structures):
-                struct = ds._structures[name]
                 click.echo(f"=== {name} ===")
-                _show_parquet_metadata(struct._file_path)
-                click.echo()
+                for path in _parquet_files(getattr(ds, "dataset_meta" if name == "dataset" else name)):
+                    _show_parquet_metadata(path)
+                    click.echo()
         return
 
     raise click.ClickException("Provide --file or --dataset.")
+
+
+def _parquet_files(struct) -> list[Path]:
+    """The Parquet files of a view: its shards, or the files of its partitioned directory."""
+    return [part for path in struct.file_paths for part in (sorted(path.rglob("*.parquet")) if path.is_dir() else [path])]
 
 
 def _show_parquet_metadata(file_path: Path):

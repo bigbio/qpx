@@ -26,6 +26,7 @@ graph LR
     PG -.-> SITE
     PSM --> PF[proteoform<br/>Proteoforms]
     PG -.-> PF
+    PRSM[prsm<br/>Top-Down PrSMs] --> TDPF[proteoform_composition<br/>Top-Down<br/>Proteoforms]
     FEAT -.-> PPM
     SAMPLE[sample<br/>Sample Metadata] -.-> FEAT
     SAMPLE -.-> PG
@@ -45,6 +46,8 @@ graph LR
     style PPM fill:#e8f5e9
     style SITE fill:#fff3e0
     style PF fill:#fff3e0
+    style PRSM fill:#e8f5e9
+    style TDPF fill:#fff3e0
     style XIC fill:#e8f5e9
     style API fill:#e8f5e9,stroke-dasharray: 5 5
     style AE fill:#fce4ec
@@ -69,6 +72,8 @@ graph LR
 | `fragment` | `{PREFIX}.fragment.parquet` | Parquet | Fragment-level quantities of DIA features |
 | `protein` | `{PREFIX}.protein.parquet` | Parquet | Name, organism and sequence of each protein the dataset names |
 | `proteoform` | `{PREFIX}.proteoform.parquet` | Parquet | Canonical, isoform, variant and chain members of protein families with member-level q-values (sequence entries, not modification combinations) |
+| `prsm` | `{PREFIX}.prsm.parquet` | Parquet | Top-down proteoform-spectrum matches: one row per spectrum matched to an intact proteoform |
+| `proteoform_composition` | `{PREFIX}.proteoform_composition.parquet` | Parquet | Top-down proteoforms: one row per intact proteoform per quantification unit, with a proteoform-level q-value and summed intensity |
 | `xic` | `{PREFIX}.xic.parquet` | Parquet | Extracted-ion chromatograms: one trace per precursor or fragment ion per run, stored as aligned RT/intensity arrays |
 
 ### API Views

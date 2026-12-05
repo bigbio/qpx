@@ -6,6 +6,8 @@ Split out of ``test_openms_consensus.py`` to keep that module under the
 — rather than the core consensusXML -> QPX extraction the sibling module tests.
 """
 
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("pyopenms")
@@ -291,3 +293,40 @@ def test_streaming_threshold_uses_the_decompressed_size(tmp_path):
     assert exceeds_xml_size(str(plain), limit)
     assert not exceeds_xml_size(str(packed), plain.stat().st_size)
     assert not exceeds_xml_size(str(plain), plain.stat().st_size)
+
+
+@pytest.mark.usefixtures("process_memory")
+def test_consensusxml_convert_under_a_limit_too_low_says_what_it_needs(tmp_path):
+    """Under a --max-memory below the estimate of its peak, the conversion stops before it writes a view, saying what it needs."""
+    import re
+
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+    source = Path(__file__).parent.parent / "examples" / "openms_topp" / "ProteomicsLFQ_1_out.consensusXML"
+    args = ["openms-consensus", "--consensusxml", str(source), "--output-folder", str(out), "--max-memory", "350MB"]
+
+    for extra in ([], ["--streaming"], ["--no-mudata"]):
+        result = CliRunner().invoke(convert, [*args, *extra])
+        assert result.exit_code == 1
+        assert re.search(r"--max-memory 350MB is too low: this input needs about \d+MB$", result.output.strip())
+        assert not list(out.iterdir())
+
+
+@pytest.mark.usefixtures("process_memory")
+def test_auto_selection_streams_under_a_limit_too_low_for_the_in_memory_reader(monkeypatch):
+    """A --max-memory that holds the streaming reader's estimate but not the in-memory one's selects streaming, unless the reader is forced."""
+    from qpx.converters.openms_consensus import converter as conv
+    from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, MemoryLimitExceeded
+
+    source = str(Path(__file__).parent.parent / "examples" / "openms_topp" / "ProteomicsLFQ_1_out.consensusXML")
+    limit = MemoryLimit(10**9, "1GB")
+    monkeypatch.setattr(limit, "held", lambda: DUCKDB_FLOOR + 4 * Path(source).stat().st_size)
+    monkeypatch.setattr(conv, "active_limit", lambda: limit)
+    monkeypatch.setattr(conv, "set_command_resources", lambda *args: None)
+
+    assert conv._choose_reader([source], None)
+    with pytest.raises(MemoryLimitExceeded):
+        conv._choose_reader([source], False)

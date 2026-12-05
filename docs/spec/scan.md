@@ -66,10 +66,8 @@ all encountered spectrum references have the same recognized format. It uses
 the original native ID keys, including explicit `scan=` and `index=`, rather
 than guessing from array length. Mixed or unknown formats remain undeclared.
 Both the in-memory and streaming conversion paths follow this rule.
-On PyArrow 14–16, a streaming writer that has already flushed batches cannot
-update its footer declaration: conversion warns and leaves `scan_format`
-unset. PyArrow 17 or newer supports the late update. A declaration known before
-the first batch is written works on all supported versions.
+A streaming writer that has already flushed batches still updates its footer
+declaration.
 
 The mzIdentML converter declares `scan` or `index` from the spectrum references
 in the same way. With `--mgf-path`, `index=N` references become the scan numbers
@@ -131,7 +129,7 @@ The `scan_format` is stored in the Parquet file metadata alongside other QPX met
 import pyarrow.parquet as pq
 
 file_metadata = {
-    "qpx_version": "1.3",
+    "qpx_version": "1.4",
     "scan_format": "scan",
     "file_type": "psm_file",
     "software_provider": "qpx",

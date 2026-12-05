@@ -2,6 +2,20 @@
 
 from __future__ import annotations
 
+import os
+import sys
+
+# OpenBLAS, which numpy bundles, starts a thread per CPU when it loads, and each thread spins for about 0.1 s
+# before it sleeps: about 1.6 s of CPU time in every qpxc run on 24 CPUs. qpxc keeps OpenBLAS to one thread
+# except in transform quantify, which runs BLAS through mokume; programs that import qpx keep their BLAS threads.
+# OpenBLAS reads it when it loads, so it is set before the imports below load numpy (a module-level dunder may
+# precede them); a value already set wins.
+__openblas_num_threads__ = (
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    if os.path.basename(sys.argv[0]).removesuffix(".exe") == "qpxc" and sys.argv[1:3] != ["transform", "quantify"]
+    else None
+)
+
 # --- Views ---
 from qpx import views
 from qpx._version import __version__
@@ -17,6 +31,8 @@ from qpx.core.data.pepmap import PepMap
 from qpx.core.data.pg import PG
 from qpx.core.data.protein import Protein
 from qpx.core.data.proteoform import Proteoform
+from qpx.core.data.proteoform_composition import ProteoformComposition
+from qpx.core.data.prsm import Prsm
 from qpx.core.data.psm import PSM
 from qpx.core.data.run import Run
 from qpx.core.data.sample import Sample
@@ -37,7 +53,9 @@ from qpx.writers.pepmap import PepMapWriter
 from qpx.writers.pg import PgWriter
 from qpx.writers.protein import ProteinWriter
 from qpx.writers.proteoform import ProteoformWriter
+from qpx.writers.proteoform_composition import ProteoformCompositionWriter
 from qpx.writers.provenance import ProvenanceWriter
+from qpx.writers.prsm import PrsmWriter
 from qpx.writers.psm import PsmWriter
 from qpx.writers.run import RunWriter
 from qpx.writers.sample import SampleWriter
@@ -55,6 +73,8 @@ __all__ = [
     "Fragment",
     "Protein",
     "Proteoform",
+    "Prsm",
+    "ProteoformComposition",
     "PSM",
     "Run",
     "Sample",
@@ -72,6 +92,8 @@ __all__ = [
     "FragmentWriter",
     "ProteinWriter",
     "ProteoformWriter",
+    "PrsmWriter",
+    "ProteoformCompositionWriter",
     "ProvenanceWriter",
     "PsmWriter",
     "RunWriter",
@@ -88,6 +110,8 @@ __all__ = [
     "read_pepmap",
     "read_site",
     "read_proteoform",
+    "read_prsm",
+    "read_proteoform_composition",
     "read_xic",
 ]
 
@@ -142,6 +166,16 @@ def read_site(path: str, **kwargs):
 def read_proteoform(path: str, **kwargs):
     """Open a single proteoform.parquet file."""
     return Proteoform.from_file(path, **kwargs)
+
+
+def read_prsm(path: str, **kwargs):
+    """Open a single prsm.parquet file (top-down proteoform-spectrum matches)."""
+    return Prsm.from_file(path, **kwargs)
+
+
+def read_proteoform_composition(path: str, **kwargs):
+    """Open a single proteoform_composition.parquet file (top-down proteoforms)."""
+    return ProteoformComposition.from_file(path, **kwargs)
 
 
 def read_xic(path: str, **kwargs):

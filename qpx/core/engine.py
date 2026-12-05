@@ -6,6 +6,8 @@ import contextlib
 import logging
 import os
 import re
+import tempfile
+import threading
 from pathlib import Path
 
 import duckdb
@@ -37,8 +39,63 @@ def _validate_set_value(value: str, name: str) -> str:
 # connection that does not set its own.
 _command_resources: dict[str, str | int | Path | None] = {}
 
+# The in-memory database of each open duckdb_defaults block, innermost last, opened by scratch_connection.
+_block_databases: list[duckdb.DuckDBPyConnection | None] = []
+_block_databases_lock = threading.Lock()
+
 # DuckDB's spill folder of an in-memory database, in the working directory.
 SPILL_FOLDER = ".tmp"
+
+
+# The units DuckDB shows a memory setting in.
+# The units DuckDB shows a memory limit in.
+_MEMORY_UNITS = {"bytes": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40, "PiB": 1 << 50}
+
+# A memory limit of a number and a unit DuckDB reads, such as 16GB, and the units in lowercase.
+_MEMORY_LIMIT = re.compile(r"(\d+(?:\.\d+)?)([a-z]+)", re.IGNORECASE)
+_MEMORY_LIMIT_UNITS = {
+    **dict.fromkeys(("b", "byte", "bytes"), 1),
+    **dict.fromkeys(("k", "kb", "kilobyte", "kilobytes"), 10**3),
+    **dict.fromkeys(("m", "mb", "megabyte", "megabytes"), 10**6),
+    **dict.fromkeys(("g", "gb", "gigabyte", "gigabytes"), 10**9),
+    **dict.fromkeys(("t", "tb", "terabyte", "terabytes"), 10**12),
+    "kib": 1 << 10,
+    "mib": 1 << 20,
+    "gib": 1 << 30,
+    "tib": 1 << 40,
+}
+
+
+def _threadless_database() -> duckdb.DuckDBPyConnection:
+    """An in-memory database that runs its queries on the calling thread and starts no other."""
+    try:
+        return duckdb.connect(":memory:", config={"threads": 1, "async_threads": 0})
+    except duckdb.InvalidInputException:
+        # DuckDB before 2.0 has no async threads.
+        return duckdb.connect(":memory:", config={"threads": 1})
+
+
+def memory_limit_bytes(memory_limit: str) -> int:
+    """The bytes of a DuckDB memory limit such as ``16GB``, as DuckDB reads it.
+
+    DuckDB shows a limit to a tenth of a unit, rounded down (1488MB as 1.3 GiB), so the bytes
+    of a number and a unit are read from the text; those of another limit DuckDB reads, such
+    as 1e9B, from what DuckDB shows. The database that reads it starts no thread, as each would
+    keep a malloc arena of its own before a command's estimate (see
+    qpx.core.memory.defer_arena_limit).
+    """
+    with _threadless_database() as conn:
+        conn.execute(sql_build("SET memory_limit='$val'", val=_validate_set_value(memory_limit, "memory_limit")))
+        value, unit = conn.execute("SELECT current_setting('memory_limit')").fetchone()[0].split()
+    match = _MEMORY_LIMIT.fullmatch(memory_limit)
+    if match and match[2].lower() in _MEMORY_LIMIT_UNITS:
+        return int(float(match[1]) * _MEMORY_LIMIT_UNITS[match[2].lower()])
+    return int(float(value) * _MEMORY_UNITS[unit])
+
+
+def set_command_resources(memory_limit: str, threads: int) -> None:
+    """Give the connections the running :func:`duckdb_defaults` block opens from here on *memory_limit* and *threads*."""
+    _command_resources.update(memory_limit=memory_limit, threads=threads)
 
 
 @contextlib.contextmanager
@@ -55,20 +112,67 @@ def duckdb_defaults(
     DuckDB creates the spill folder on the first spill; DuckDB 2.0 removes it only when
     the connection that created it closes last, so connections sharing it can leave it
     empty behind. A folder the block created is removed at its end once it is empty.
+    The database of the block's short queries (see scratch_connection) closes first.
     """
     spill = Path(temp_directory or SPILL_FOLDER)
     spill_existed = spill.exists()
     previous = dict(_command_resources)
     _command_resources.update(memory_limit=memory_limit, threads=threads, temp_directory=temp_directory)
+    _block_databases.append(None)
     try:
         yield
     finally:
+        with _block_databases_lock:
+            database = _block_databases.pop()
+        if database is not None:
+            database.close()
         _command_resources.clear()
         _command_resources.update(previous)
         if not spill_existed:
             # Spill files of a connection still open keep the folder.
             with contextlib.suppress(OSError):
                 spill.rmdir()
+
+
+class TempFile:
+    """A new empty file in a connection's ``temp_directory``, for a copy of an input.
+
+    DuckDB removes only a spill folder it created itself, so :meth:`remove` also removes
+    the folder once it is empty if :meth:`create` created it. Remove the file after closing the
+    connections that spill there: one that spilled fails its next spill once the folder is gone.
+    """
+
+    def __init__(self, path: str, created_folder: str | None):
+        self.path = path
+        self._created_folder = created_folder
+
+    @classmethod
+    def create(cls, conn: duckdb.DuckDBPyConnection, prefix: str, suffix: str) -> TempFile:
+        """Create the file in *conn*'s ``temp_directory``, and the folder if it is missing."""
+        folder = os.path.abspath(conn.execute("SELECT current_setting('temp_directory')").fetchone()[0])
+        created_folder = None
+        while True:
+            try:
+                handle, path = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=folder)
+                break
+            except FileNotFoundError:
+                if os.path.islink(folder):
+                    raise  # it links to a missing folder, which making the folder cannot fix
+                # Missing, or removed since by another process that had made it and emptied it;
+                # another process may also make it again first.
+                with contextlib.suppress(FileExistsError):
+                    os.makedirs(folder)
+                created_folder = folder
+        os.close(handle)
+        return cls(path, created_folder)
+
+    def remove(self) -> None:
+        """Remove the file, and the folder if this created it and nothing else is left in it."""
+        os.remove(self.path)
+        if self._created_folder:
+            # Spill files of a connection still open keep the folder.
+            with contextlib.suppress(OSError):
+                os.rmdir(self._created_folder)
 
 
 def _set_resources(
@@ -159,8 +263,18 @@ class DuckDBEngine:
                     val=_validate_set_value(config["endpoint"], "s3_endpoint"),
                 )
             )
+        if "use_ssl" in config:
+            # False for a service served over plain HTTP, such as a local MinIO.
+            self._conn.execute("SET GLOBAL s3_use_ssl=true" if config["use_ssl"] else "SET GLOBAL s3_use_ssl=false")
         if config.get("anonymous", False):
             self._conn.execute("SET GLOBAL s3_url_style='path'")
+        if "url_style" in config:
+            self._conn.execute(
+                sql_build(
+                    "SET GLOBAL s3_url_style='$val'",
+                    val=_validate_set_value(config["url_style"], "s3_url_style"),
+                )
+            )
 
     @property
     def connection(self) -> duckdb.DuckDBPyConnection:
@@ -335,6 +449,22 @@ def create_connection(
     return conn
 
 
+def scratch_connection() -> duckdb.DuckDBPyConnection:
+    """A connection for a short query, such as a check of a written file, which the caller closes.
+
+    Inside a ``duckdb_defaults`` block it is a cursor on one in-memory database that the block
+    opens on first use and closes at its end: opening a database takes about 8 ms, a cursor
+    0.1 ms. Other cursors see the tables and views it creates, so a query keeps its own in
+    temporary ones (``register``, ``CREATE TEMP VIEW``). Outside a block it is a database of its own.
+    """
+    with _block_databases_lock:
+        if _block_databases:
+            if _block_databases[-1] is None:
+                _block_databases[-1] = create_connection()
+            return _block_databases[-1].cursor()
+    return create_connection()
+
+
 def create_converter_connection(
     memory_limit: str | None = None,
     threads: int | None = None,
@@ -349,3 +479,14 @@ def create_converter_connection(
     conn.execute("SET enable_progress_bar=true")
     conn.execute("SET preserve_insertion_order=false")
     return conn
+
+
+def release_freed_memory() -> None:
+    """Return the memory DuckDB has freed, but still caches for reuse, to the operating system.
+
+    DuckDB's allocator flushes its caches, those of every connection in the process, when a
+    database closes; an empty one, which starts no thread, is opened and closed to do so. Like
+    any database that closes, it also stops the allocator's background threads, which a
+    connection may have started with allocator_background_threads.
+    """
+    _threadless_database().close()

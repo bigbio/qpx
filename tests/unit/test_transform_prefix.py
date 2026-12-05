@@ -16,6 +16,14 @@ def test_discover_qpx_file_prefix(tmp_path, prefix):
     assert discover_qpx_file_prefix(tmp_path) == prefix
 
 
+@pytest.mark.parametrize("views", [("prsm", "proteoform_composition"), ("xic",)])
+def test_discover_qpx_file_prefix_without_feature_or_pg(tmp_path, views):
+    for view in views:
+        (tmp_path / f"study.{view}.parquet").touch()
+
+    assert discover_qpx_file_prefix(tmp_path) == "study"
+
+
 def test_discover_qpx_file_prefix_rejects_ambiguous_dataset(tmp_path):
     (tmp_path / "openms.feature.parquet").touch()
     (tmp_path / "legacy.pg.parquet").touch()

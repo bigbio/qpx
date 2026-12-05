@@ -697,6 +697,89 @@ def test_sdrf_characteristics_and_msnet_consensus_support_are_kept(old_dataset, 
     assert scores == [{"score_name": "consensus_support", "score_value": 0.75, "higher_better": None}]
 
 
+def test_the_cellosaurus_column_becomes_the_cell_line_accession(old_dataset, tmp_path):
+    """Only a sample with one cell line keeps its accession: the old column does not pair accessions with names."""
+    cell_lines = [
+        ("HeLa", "CVCL_0030"),
+        (None, "CVCL_0092"),
+        ("HeLa; MCF-7", "CVCL_0030"),
+        ("A; B", "CVCL_0001; CVCL_0002"),
+        ("HeLa", "not available"),
+    ]
+    rows = [
+        {**make_sample_record(f"S{index}"), "cell_line": name, "cellosaurus_accession": accession}
+        for index, (name, accession) in enumerate(cell_lines)
+    ]
+    _write(old_dataset / "old.sample.parquet", rows)
+    out = tmp_path / "new"
+    migrate_dataset(old_dataset, out)
+
+    table = pq.read_table(out / "old.sample.parquet")
+    assert "cellosaurus_accession" not in table.column_names
+    assert table.column("cell_line_accession").to_pylist() == ["CVCL_0030", "CVCL_0092", None, None, None]
+
+
+def test_sdrf_terms_kept_as_given_are_split_into_names_and_accessions(old_dataset, tmp_path):
+    """Conversions before specification 1.4 kept NT= and AC= in the values; a migration splits them as a conversion does."""
+    terms = [
+        ("NT=Homo sapiens;AC=NCBITaxon:9606", "NT=HeLa; AC=CVCL_0030", "CVCL_0030", "NT=anti-CD3;AC=AB:1"),
+        ("NT=Homo sapiens;AC=NCBITaxon:9606; NT=Mus musculus;AC=NCBITaxon:10090", "HeLa; NT=HEK293;AC=CVCL_0045", None, "none"),
+    ]
+    rows = [
+        {
+            **make_sample_record(f"S{index}"),
+            "organism": organism,
+            "cell_line": cell_line,
+            "cellosaurus_accession": cellosaurus,
+            "antibody": antibody,
+            "factor_treatment": "NT=drug;AC=CHEBI:1",
+        }
+        for index, (organism, cell_line, cellosaurus, antibody) in enumerate(terms)
+    ]
+    _write(old_dataset / "old.sample.parquet", rows)
+    out = tmp_path / "new"
+    migrate_dataset(old_dataset, out)
+
+    columns = ["organism", "organism_accession", "cell_line", "cell_line_accession", "antibody", "antibody_accession"]
+    table = pq.read_table(out / "old.sample.parquet")
+    assert table.select(columns).to_pylist() == [
+        dict(zip(columns, ["Homo sapiens", "NCBITaxon:9606", "HeLa", "CVCL_0030", "anti-CD3", "AB:1"])),
+        dict(zip(columns, ["Homo sapiens; Mus musculus", "NCBITaxon:9606; NCBITaxon:10090", "HeLa; HEK293", None, "none", None])),
+    ]
+    # A factor value is not a term.
+    assert table.column("factor_treatment").to_pylist() == ["NT=drug;AC=CHEBI:1"] * 2
+
+
+def test_old_cells_that_give_the_accession_first_keep_their_pairs(old_dataset, tmp_path):
+    """Cells that separate their keys with ';' alone make every '; ' a join, whichever key a cell gives first."""
+    rows = [{**make_sample_record("S0"), "cell_line": "NT=HeLa; AC=CVCL_0023;NT=A549; AC=CVCL_0030;NT=HeLa"}]
+    _write(old_dataset / "old.sample.parquet", rows)
+    out = tmp_path / "new"
+    migrate_dataset(old_dataset, out)
+
+    table = pq.read_table(out / "old.sample.parquet")
+    assert table.select(["cell_line", "cell_line_accession"]).to_pylist() == [
+        {"cell_line": "HeLa; A549", "cell_line_accession": "CVCL_0030; CVCL_0023"}
+    ]
+
+
+def test_a_placeholder_cell_line_accession_takes_the_cellosaurus_column(old_dataset, tmp_path):
+    """An SDRF placeholder in an old cell_line_accession column does not hide the Cellosaurus accession."""
+    rows = [
+        {
+            **make_sample_record("S0"),
+            "cell_line": "A549",
+            "cell_line_accession": "not available",
+            "cellosaurus_accession": "CVCL_0023",
+        }
+    ]
+    _write(old_dataset / "old.sample.parquet", rows)
+    out = tmp_path / "new"
+    migrate_dataset(old_dataset, out)
+
+    assert pq.read_table(out / "old.sample.parquet").column("cell_line_accession").to_pylist() == ["CVCL_0023"]
+
+
 def test_an_msnet_psm_convert_msnet_never_read_takes_its_columns(tmp_path):
     """The MSNet layout scripts/convert_msnet.py reads, without a footer, becomes what it writes."""
     folder = tmp_path / "msnet"

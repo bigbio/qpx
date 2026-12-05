@@ -18,7 +18,6 @@ from .options import (
     _output_folder_option,
     _output_prefix_option,
     _project_accession_option,
-    _sdrf_file_option,
     _verbose_option,
 )
 from .postprocess import _describe_in_dataset, _finish_conversion
@@ -36,6 +35,32 @@ def _xic_extraction(options: dict):
     )
 
 
+def _require_label_free(report_path: Path) -> None:
+    """Refuse a plexDIA report without --sdrf-file: only the SDRF labels resolve its channels to samples.
+
+    DIA-NN names a channel on every row of a plexDIA report and on none of a label-free
+    one, so the first row tells them apart.
+    """
+    from qpx.core.engine import scratch_connection
+    from qpx.core.sql import escape_path, sql_build
+
+    if report_path.suffix == ".parquet":
+        query = "SELECT * FROM read_parquet('$path') LIMIT 1"
+    else:
+        query = "SELECT * FROM read_csv_auto('$path', delim='\t', header=true) LIMIT 1"
+    conn = scratch_connection()
+    try:
+        cursor = conn.execute(sql_build(query, path=escape_path(str(report_path))))
+        columns = [column[0] for column in cursor.description]
+        row = cursor.fetchone()
+    finally:
+        conn.close()
+    channel = next((column for column in ("Channel", "Label") if column in columns), None)
+    value = row[columns.index(channel)] if channel and row is not None else None
+    if value is not None and str(value).strip():
+        raise click.UsageError(f"--sdrf-file is required for a plexDIA report: its {channel} column names the channels")
+
+
 def _write_diann_views(converter, options: dict, prefix: str) -> None:
     """Write DIA-NN data views and their metadata in conversion order."""
     output_folder = options["output_folder"]
@@ -44,18 +69,13 @@ def _write_diann_views(converter, options: dict, prefix: str) -> None:
     qvalue_threshold = options["qvalue_threshold"]
     pg_matrix_path = options["pg_matrix_path"]
     project_accession = options["project_accession"]
-    converter.convert_features(
+    converter.convert_features_and_pg(
         mzml_info_folder=mzml_info_folder,
         qvalue_threshold=qvalue_threshold,
         output_folder=output_folder,
         output_prefix=output_prefix,
         fragments=options["fragments"],
-    )
-    converter.convert_pg(
         pg_matrix_path=pg_matrix_path,
-        output_folder=output_folder,
-        output_prefix=output_prefix,
-        qvalue_threshold=qvalue_threshold,
     )
 
     converter.convert_mz(
@@ -77,11 +97,18 @@ def _write_diann_views(converter, options: dict, prefix: str) -> None:
     required=True,
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
-@_sdrf_file_option
+@click.option(
+    "--sdrf-file",
+    help=(
+        "SDRF metadata file (optional for a label-free report, required for a plexDIA one). "
+        "It gives the sample and run views, the channels' samples and the enzyme of missed_cleavages."
+    ),
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
 @click.option(
     "--mzml-info-folder",
     help=(
-        "Folder containing mzML info files (optional; scan/mz fields left empty if omitted). "
+        "Folder containing mzML info files, which give the features their scans (left empty without it). "
         "Its *_ms2_info.parquet files, when present, also produce the mz view of the feature-matched MS2 spectra."
     ),
     type=click.Path(exists=True, file_okay=False, path_type=Path),
@@ -130,7 +157,9 @@ def convert_diann_cmd(**kwargs):
     """Convert DIA-NN report to QPX format.
 
     Reads a DIA-NN report.tsv file and converts its precursor and protein-group
-    quantification data into QPX Parquet format.
+    quantification data into QPX Parquet format. Without --sdrf-file, a label-free
+    report converts to every view but sample and run, with missed_cleavages null;
+    a plexDIA report needs the SDRF.
 
     \b
     Examples:
@@ -169,10 +198,13 @@ def convert_diann_cmd(**kwargs):
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
+    if sdrf_file is None:
+        _require_label_free(report_path)
     output_folder.mkdir(parents=True, exist_ok=True)
     prefix = output_prefix or "diann"
 
     from qpx.converters.diann import DiaNNConverter
+    from qpx.transforms.accession_normalizer import ACCESSION_VIEWS, written_bare
 
     converter = DiaNNConverter(
         report_path=report_path,
@@ -181,9 +213,10 @@ def convert_diann_cmd(**kwargs):
         max_cpus=max_cpus,
         diann_log=str(diann_log) if diann_log else None,
     )
-    _write_diann_views(converter, kwargs, prefix)
-
-    _finish_conversion(output_folder, prefix, project_accession, metadata, fasta=fasta, mudata=mudata)
+    # A FASTA fills protein properties from the accessions as converted, before they are normalized.
+    with written_bare(output_folder, prefix, () if fasta else ACCESSION_VIEWS):
+        _write_diann_views(converter, kwargs, prefix)
+        _finish_conversion(output_folder, prefix, project_accession, metadata, fasta=fasta, mudata=mudata)
 
     click.echo(f"DIA-NN conversion complete. Output: {output_folder}")
 
@@ -229,7 +262,7 @@ def convert_diann_cmd(**kwargs):
 @_output_prefix_option
 @_max_memory_option
 @_max_cpus_option
-@convert_resource_options
+@convert_resource_options(estimates=False)
 @_verbose_option
 def convert_diann_xic_cmd(**options):
     """Merge DIA-NN XIC exports into one QPX xic view.

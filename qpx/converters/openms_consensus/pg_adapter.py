@@ -340,18 +340,18 @@ def _protein_intensity(group_peps, group_accs, unit, label, pep_intensity, pep_a
     return sum(abundances)
 
 
-def pg_units_and_labels(map_info, sdrf_path, fraction_units=()) -> tuple[set[tuple[str, ...]], list[str]]:
-    """Return the ``(grouped_runs units, labels)`` a pg build spans for this map.
+def pg_units_and_labels(map_info, sdrf_path, fraction_units=()) -> tuple[list[tuple[str, ...]], list[str]]:
+    """Return the ``(grouped_runs units, labels)`` a pg build spans for this map, both sorted.
 
     Used by :func:`build_pg_records` (which emits one row per (group, unit,
-    label)) to decide how runs are grouped into quantification units and which
+    label), in this order) to decide how runs are grouped into quantification units and which
     labels exist. A unit is the set of raw files aggregated together: from the
     SDRF, else the map list's ``fraction_group``, else each run on its own.
     """
     labels = sorted({label for _, label in map_info.values()})
     run_to_grouped = fraction_groups_from_sdrf(sdrf_path)
     if run_to_grouped:
-        return {tuple(v) for v in run_to_grouped.values()}, labels
+        return sorted({tuple(v) for v in run_to_grouped.values()}), labels
     all_runs = sorted({run for run, _ in map_info.values()})
     covered = {run for unit in fraction_units for run in unit}
     if len(all_runs) > 1 and covered != set(all_runs):
@@ -360,7 +360,7 @@ def pg_units_and_labels(map_info, sdrf_path, fraction_units=()) -> tuple[set[tup
             "pg quantification unit. Pass an SDRF if runs are fractions of one sample.",
             len(all_runs),
         )
-    return set(fraction_units) | {(run,) for run in all_runs if run not in covered}, labels
+    return sorted(set(fraction_units) | {(run,) for run in all_runs if run not in covered}), labels
 
 
 def _group_sequence_counts(accs, m: _ProteinMaps) -> tuple[set, set, dict]:

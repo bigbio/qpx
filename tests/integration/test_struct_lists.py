@@ -14,12 +14,14 @@ from qpx.collection import DatasetCollection
 from qpx.core import engine as engine_module
 from qpx.core.engine import DuckDBEngine
 from qpx.core.struct_lists import STRUCT_LISTS_FOOTER_KEY, file_layouts
+from qpx.core.struct_tables import FIXED_STRUCT_TABLES
 from qpx.dataset import Dataset
 from qpx.transforms.gene_mapping import GeneMappingTransform
 from qpx.transforms.mantissa import round_table
 from qpx.transforms.relayout import SORT_ORDER_FOOTER_KEY
 from qpx.writers.feature import FeatureWriter
 from qpx.writers.psm import PsmWriter
+from qpx.writers.struct_lists import struct_schema
 from tests.conftest import make_feature_record, make_psm_record
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
@@ -286,6 +288,59 @@ def test_fixed_writer_rejects_a_score_direction_against_the_layout(tmp_path):
     ):
         writer.write_batch([{**make_psm_record(), "additional_scores": scores}])
     assert not path.exists()
+
+
+def _pages_and_row_groups(path):
+    """The bytes before the footer (pages and page indexes) and the footer's row groups."""
+    data = path.read_bytes()
+    footer = int.from_bytes(data[-8:-4], "little")
+    return data[: -8 - footer], pq.read_metadata(path).to_dict()["row_groups"]
+
+
+def test_fixed_writer_writes_prepacked_structs_as_given(tmp_path):
+    """Scores and cv parameters built in the fixed structs, the typed q-values beside them, write the bytes of their lists.
+
+    A null list is a null struct; an empty list, or one of typed q-values only, a struct of null fields.
+    """
+    layout = FIXED_STRUCT_TABLES["diann"]["feature"]
+    higher = {entry["name"]: entry["higher_better"] for entry in layout["additional_scores"]}
+    rows = [
+        ({"precursor_qvalue": 0.001, "pg_qvalue": 0.002, "diann_cscore": 0.9}, {"proteotypic": "1", "predicted_irt": "12.5"}),
+        ({"precursor_qvalue": 0.004, "global_qvalue": 0.003}, {}),
+        ({}, None),
+        (None, {"iim": "0.8"}),
+    ]
+    as_lists, as_structs = [], []
+    for index, (scores, params) in enumerate(rows):
+        record = make_feature_record(sequence=f"PEP{index}K", peptidoform=f"PEP{index}K")
+        as_lists.append(
+            {
+                **record,
+                "additional_scores": None
+                if scores is None
+                else [{"score_name": n, "score_value": v, "higher_better": higher.get(n, False)} for n, v in scores.items()],
+                "cv_params": None if params is None else [{"cv_name": n, "cv_value": v} for n, v in params.items()],
+            }
+        )
+        as_structs.append(
+            {
+                **record,
+                "precursor_qvalue": (scores or {}).get("precursor_qvalue"),
+                "global_qvalue": (scores or {}).get("global_qvalue"),
+                "additional_scores": None if scores is None else {n: v for n, v in scores.items() if n in higher},
+                "cv_params": params,
+            }
+        )
+    logical = FeatureWriter._schema_class.get_arrow_schema()
+    packed = struct_schema(logical.with_metadata({}), layout).remove_metadata()
+    paths = {}
+    for name, records, schema in (("lists", as_lists, logical), ("structs", as_structs, packed)):
+        paths[name] = tmp_path / f"{name}.feature.parquet"
+        with FeatureWriter(paths[name], creator="diann", struct_tables="diann") as writer:
+            writer.write_table(pa.Table.from_pylist(records, schema=schema))
+
+    assert pq.read_table(paths["lists"])["additional_scores"].null_count == 1
+    assert _pages_and_row_groups(paths["structs"]) == _pages_and_row_groups(paths["lists"])
 
 
 _BETA = ("spectronaut", "spectronaut_cscore", "predicted_irt")

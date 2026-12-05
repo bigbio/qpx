@@ -17,23 +17,28 @@ from qpx.transforms.mantissa import MANTISSA_BITS, MANTISSA_BITS_FOOTER_KEY, man
 from qpx.transforms.protein_properties import _stamped_schema
 from qpx.writers.base import _cast_column
 from qpx.writers.encoding import ROW_GROUP_ROWS, SampledParquetWriter, row_group_rows
+from qpx.writers.run_batches import RUN_BATCH, RUN_BATCH_GROUPS, run_batches_sql
 
-# Protein and peptide lookups read feature, pg and psm, and run-by-run processing reads mz.
-# Rows of one peptide sit together, which also makes feature and psm about a third
-# smaller on TMT data; pg keeps a group's runs together for the same reason. The traces of
-# one transition across runs have similar shapes, so xic sorts them next to each other.
+# Protein and peptide lookups read feature, pg and psm, run lookups feature and pg, and
+# run-by-run processing reads mz. feature and pg are sorted by protein within batches of
+# runs (see RUN_BATCH). Rows of one peptide sit together, which also makes feature and psm
+# about a third smaller on TMT data; pg keeps a group's runs together for the same reason.
+# The traces of one transition across runs have similar shapes, so xic sorts them next to
+# each other.
 DEFAULT_SORT_KEYS = {
-    "feature": ("anchor_protein", "peptidoform", "charge", "run_file_name"),
-    "pg": ("anchor_protein", "grouped_runs", "label"),
+    "feature": (RUN_BATCH, "anchor_protein", "peptidoform", "charge", "run_file_name"),
+    "pg": (RUN_BATCH, "anchor_protein", "grouped_runs", "label"),
     "psm": ("peptidoform", "charge", "run_file_name", "scan"),
     "mz": ("run_file_name", "scan"),
     "xic": ("peptidoform", "charge", "transition", "run_file_name", "label"),
+    "prsm": ("proteoform_composition_id", "run_file_name", "scan"),
+    "proteoform_composition": ("protein_accession", "sequence", "protein_start"),
 }
 SORT_ORDER_FOOTER_KEY = b"qpx.sort_order"
 
 # A sorted view's ids become 1, 2, 3, ... in its new row order. A hashed id is eight
 # random bytes per row that no encoding compresses; ordinals delta-encode to almost
-# nothing (MSV000085836 sorted pg 55.8 to 17.0 MB, psm 245.4 to 150.7 MB). Views are
+# nothing (MSV000085836 sorted pg 55.8 to 19.8 MB, psm 245.4 to 150.7 MB). Views are
 # sorted in this order, so a view's references to an earlier one are rewritten as it
 # is sorted.
 ORDINAL_IDS = {"pg": "pg_id", "feature": "feature_id", "psm": "psm_id"}
@@ -46,6 +51,7 @@ ID_REFERENCES = {
     "fragment": {"feature_id": "feature"},
     "site": {"pg_id": "pg", "best_psm_id": "psm"},
     "proteoform": {"pg_id": "pg", "best_psm_id": "psm"},
+    "prsm": {"proteoform_composition_id": "proteoform_composition"},
     "xic": {"feature_ids": "feature", "feature_scores.feature_id": "feature"},
 }
 
@@ -99,12 +105,25 @@ def _list_remap_join(column: str, field: str, source: Path, id_map: Path, alias:
     )
 
 
-def _select_sql(source: Path, schema: pa.Schema, remaps: dict[str, Path], order_by: str) -> str:
+def _run_column(source: Path, schema: pa.Schema) -> str:
+    """The run of a row of *source*: the first of ``grouped_runs``, or ``run_file_name``."""
+    if "grouped_runs" in schema.names:
+        return "grouped_runs[1]"
+    if "run_file_name" in schema.names:
+        return "run_file_name"
+    raise ValueError(f"{source.name} has no run column to sort by {RUN_BATCH}")
+
+
+def _select_sql(source: Path, schema: pa.Schema, remaps: dict[str, Path], order_by: str, batch_rows: int | None = None) -> str:
     """The rows of *source* in *order_by*, each reference of *remaps* holding the new ids its map gives.
 
-    A reference that its map does not name keeps its value.
+    A reference that its map does not name keeps its value. With *batch_rows*, ``b.batch``
+    is each row's run batch; a row without a run has none.
     """
     joins, replace = [], []
+    if batch_rows:
+        run = _run_column(source, schema)
+        joins.append(f"LEFT JOIN ({run_batches_sql(source, run, batch_rows)}) AS b ON b.run = v.{run}")
     for index, (reference, id_map) in enumerate(sorted(remaps.items())):
         column, _, field = reference.partition(".")
         name, alias = validate_identifier(column), f"m{index}"
@@ -150,7 +169,8 @@ class _Rewrite:
     *sorting* lists the flat keys of *order_by* that ``sorting_columns`` can state.
     *remaps* gives the id maps of the reference columns, and *renumber* names the
     primary key to number 1, 2, 3, ... in the new order and the file that receives
-    each old id with its new one. *mantissa_bits* gives the bits measured values keep.
+    each old id with its new one. *mantissa_bits* gives the bits measured values keep,
+    and *batch_rows* the rows of a run batch when the order starts with one.
     """
 
     order_by: str
@@ -159,40 +179,55 @@ class _Rewrite:
     remaps: dict[str, Path]
     renumber: tuple[str, Path] | None
     mantissa_bits: dict[str, int]
+    batch_rows: int | None = None
 
 
 def _identity_footer(source: Path, remaps: dict[str, Path]) -> dict[bytes, bytes]:
     """``identity_source`` ``provided`` when a reference *remaps* rewrites is part of *source*'s identity composite.
 
-    fragment hashes its ids from feature_id, so they no longer derive from the
-    composite once the feature ids are renumbered; merge() states the same.
+    Ids hashed from a reference no longer derive from the composite once the
+    referenced ids are renumbered; merge() states the same.
     """
     composite = (pq.read_metadata(source).metadata or {}).get(b"identity_composite", b"").decode().split(",")
     rewritten = {reference.partition(".")[0] for reference in remaps}
     return {b"identity_source": b"provided"} if rewritten & set(composite) else {}
 
 
-def _sorted(source: Path, sort_by: tuple[str, ...], *, remaps, renumber, mantissa_bits) -> _Rewrite:
-    """*source* sorted by *sort_by*, ties broken by the old id when its ids are renumbered.
-
-    Parquet's ``sorting_columns`` cannot name a list column, so it states the keys
-    before the first one; ``qpx.sort_order`` states them all.
-    """
-    schema = pq.read_schema(source)
-    unsortable = [column for column in sort_by if column not in schema.names or not _sortable(schema.field(column))]
-    if unsortable:
+def _require_sortable(source: Path, schema: pa.Schema, sort_by: tuple[str, ...]) -> None:
+    columns = [column for column in sort_by if column != RUN_BATCH]
+    if unsortable := [column for column in columns if column not in schema.names or not _sortable(schema.field(column))]:
         raise ValueError(f"{source.name} has no sortable column named {', '.join(unsortable)}")
+
+
+def _flat_keys(sort_by: tuple[str, ...], schema: pa.Schema) -> list[tuple[str, str]]:
+    """The keys before the first list column or run batch, which ``sorting_columns`` can state."""
     flat = []
     for column in sort_by:
-        if pa.types.is_nested(schema.field(column).type):
+        if column == RUN_BATCH or pa.types.is_nested(schema.field(column).type):
             break
         flat.append((column, "ascending"))
+    return flat
+
+
+def _sorted(source: Path, sort_by: tuple[str, ...], *, remaps, renumber, mantissa_bits, batch_rows: int) -> _Rewrite:
+    """*source* sorted by *sort_by*, ties broken by the old id when its ids are renumbered.
+
+    Parquet's ``sorting_columns`` cannot name a list column or the run batch, so it
+    states the keys before the first one; ``qpx.sort_order`` states them all.
+    """
+    schema = pq.read_schema(source)
+    # A view of one batch is sorted by the other keys alone, when there are others.
+    if RUN_BATCH in sort_by and len(sort_by) > 1 and pq.read_metadata(source).num_rows <= batch_rows:
+        sort_by = tuple(column for column in sort_by if column != RUN_BATCH)
+    _require_sortable(source, schema, sort_by)
+    flat = _flat_keys(sort_by, schema)
     keys = [*sort_by, renumber[0]] if renumber else list(sort_by)
     footer = {SORT_ORDER_FOOTER_KEY: ",".join(sort_by).encode(), **_identity_footer(source, remaps)}
     if renumber:
         footer[b"identity_source"] = b"provided"
-    order_by = ", ".join(f"v.{validate_identifier(column)}" for column in keys)
-    return _Rewrite(order_by, flat, footer, remaps, renumber, mantissa_bits)
+    order_by = ", ".join("b.batch" if column == RUN_BATCH else f"v.{validate_identifier(column)}" for column in keys)
+    batches = batch_rows if RUN_BATCH in sort_by else None
+    return _Rewrite(order_by, flat, footer, remaps, renumber, mantissa_bits, batches)
 
 
 def _kept_order(source: Path, remaps: dict[str, Path]) -> _Rewrite:
@@ -215,7 +250,7 @@ def _write_view(source: Path, destination: Path, rewrite: _Rewrite, *, row_group
     if plan:
         footer[MANTISSA_BITS_FOOTER_KEY] = mantissa_footer(plan)
     schema = schema.with_metadata(footer)
-    sql = _select_sql(source, schema, rewrite.remaps, rewrite.order_by)
+    sql = _select_sql(source, schema, rewrite.remaps, rewrite.order_by, rewrite.batch_rows)
     sorting_columns = pq.SortingColumn.from_ordering(schema, rewrite.sorting)
     renumber = rewrite.renumber
     id_index = schema.get_field_index(renumber[0]) if renumber else -1
@@ -278,13 +313,19 @@ def relayout_dataset(
             remaps = pending(view, source)
             renumber = (ORDINAL_IDS[view], Path(temporary) / f"{view}.parquet") if view in ORDINAL_IDS else None
             rewrite = _sorted(
-                source, sort_keys[view], remaps=remaps, renumber=renumber, mantissa_bits=MANTISSA_BITS.get(view, {})
+                source,
+                sort_keys[view],
+                remaps=remaps,
+                renumber=renumber,
+                mantissa_bits=MANTISSA_BITS.get(view, {}),
+                batch_rows=RUN_BATCH_GROUPS * row_group_size,
             )
             _write_view(source, staging / name, rewrite, row_group_size=row_group_size)
             remapped[view] = set(remaps)
             if renumber:
                 id_maps[view] = renumber[1]
-            done[name] = f"sorted by {', '.join(sort_keys[view])}" + ("; ids renumbered" if renumber else "")
+            order = rewrite.footer[SORT_ORDER_FOOTER_KEY].decode().replace(",", ", ")
+            done[name] = f"sorted by {order}" + ("; ids renumbered" if renumber else "")
 
         # References to a view sorted later, and in views that were not sorted.
         for view in ID_REFERENCES:

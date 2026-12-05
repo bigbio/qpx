@@ -6,8 +6,6 @@ import logging
 import re
 from collections.abc import Iterable
 
-import pandas as pd
-
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import (
     experiment_type_from_labels,
@@ -19,6 +17,7 @@ from qpx.converters.openms_consensus.feature_adapter import to_modifications, to
 from qpx.converters.quantms_msstats.queries import _NORMALIZED_SQL
 from qpx.converters.utils import canonical_accession
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
 from qpx.core.sdrf import validate_sdrf_data_files
 from qpx.core.sql import escape_path, sql_build, validate_identifier, validate_table
 from qpx.writers.feature import FeatureWriter

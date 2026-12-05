@@ -8,6 +8,8 @@ import click
 
 from qpx.cli.renamed import RenamedCommand
 
+from .protein_properties import _validate_destination
+
 
 def _accession_target_files(dataset: Path) -> list[str]:
     """Return the accession-bearing view files of a QPX dataset, relative to it."""
@@ -95,8 +97,7 @@ def transform_normalize_accessions_cmd(
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
-    if not in_place and output is None:
-        raise click.UsageError("Specify --in-place or --output-folder")
+    _validate_destination(dataset, in_place, output)
 
     from qpx.transforms.accession_normalizer import normalize_parquet
 

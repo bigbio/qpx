@@ -114,7 +114,9 @@ def validate_cmd(
     semantic = semantic or conformance
     check_identity = check_identity or conformance
     if file_path:
-        _validate_single_file(file_path, semantic, check_identity, conformance)
+        if len(structures) > 1:
+            raise click.UsageError("--file is validated as one --view")
+        _validate_single_file(file_path, structures[0] if structures else None, semantic, check_identity, conformance)
         return
 
     if dataset_path:
@@ -128,26 +130,28 @@ def _passes(result, conformance: bool) -> bool:
     return result.is_valid and not (conformance and result.warnings)
 
 
-def _validate_single_file(file_path: Path, semantic: bool, check_identity: bool, conformance: bool):
-    """Validate a single Parquet file by inferring its structure type."""
+def _validate_single_file(file_path: Path, name: str | None, semantic: bool, check_identity: bool, conformance: bool):
+    """Validate a single Parquet file as the view *name*, or the view its file name ends with."""
     from qpx.dataset import Dataset
 
-    structures = {name: Dataset.structure_for(name) for name in Dataset.structure_names()}
-    for name, (cls, suffix) in structures.items():
-        if file_path.name.endswith(suffix):
-            try:
-                result = cls.from_file(file_path).validate(strict=True, semantic=semantic, check_identity=check_identity)
-            except (OSError, ValueError, duckdb.Error) as exc:
-                result = ValidationResult(structure=name)
-                message = f"{file_path.name} could not be read: {exc}"
-                result.issues.append(ValidationIssue(name, "unreadable_structure", "error", None, message))
-            _print_result(result)
-            sys.exit(0 if _passes(result, conformance) else 1)
-
-    raise click.ClickException(
-        f"Cannot infer structure type from filename '{file_path.name}'. "
-        "Expected a filename ending with one of: " + ", ".join(suffix for _, suffix in structures.values())
-    )
+    structures = {view: Dataset.structure_for(view) for view in Dataset.structure_names()}
+    if name is None:
+        name = next((view for view, (_, suffix) in structures.items() if file_path.name.endswith(suffix)), None)
+    if name is None:
+        raise click.ClickException(
+            f"Cannot infer structure type from filename '{file_path.name}'. "
+            "Expected a filename ending with one of: "
+            + ", ".join(suffix for _, suffix in structures.values())
+            + ", or give --view"
+        )
+    try:
+        result = structures[name][0].from_file(file_path).validate(strict=True, semantic=semantic, check_identity=check_identity)
+    except (OSError, ValueError, duckdb.Error) as exc:
+        result = ValidationResult(structure=name)
+        message = f"{file_path.name} could not be read: {exc}"
+        result.issues.append(ValidationIssue(name, "unreadable_structure", "error", None, message))
+    _print_result(result)
+    sys.exit(0 if _passes(result, conformance) else 1)
 
 
 def _validate_dataset(dataset_path: Path, structures: list[str] | None, semantic: bool, check_identity: bool, conformance: bool):

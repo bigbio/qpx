@@ -395,7 +395,7 @@ _VIEW_FIELD_CV_MAP: dict[tuple[str, str], Optional[dict]] = {
         "ontology_name": "gene name",
         "ontology_accession": "MS:1000934",
         "ontology_source": "MS",
-        "description": "Gene symbol from the FASTA header (GN=)",
+        "description": "Gene symbol from the FASTA header (GN=); null for GN=unknown, which quantms contaminant databases write for a protein without a gene",
     },
     ("protein", "sequence"): None,
     ("pg", "is_decoy"): None,

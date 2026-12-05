@@ -8,12 +8,12 @@ from pathlib import Path
 
 import duckdb
 import numpy as np
-import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
 
 from qpx.converters.diann.feature_adapter import _ms_info_scans
 from qpx.core.engine import create_connection
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build
 from qpx.writers.mz import MzWriter
 

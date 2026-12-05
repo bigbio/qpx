@@ -264,7 +264,7 @@ twice, so `on_collision` decides what happens:
 | --- | --- |
 | `"error"` (default) | Refuses before writing, and names what the datasets share. |
 | `"namespace"` | Keeps both. Run names, sample accessions and the other names that link rows become `<source>:<name>`, and ids are rewritten per source, so links between views still resolve. |
-| `"dedupe-identical"` | For copies of the same data: a row whose key is already written is dropped if identical. A key with different values raises, and so do rows that are not identical in a run another dataset also has, which are two analyses of it. |
+| `"dedupe-identical"` | For copies of the same data: a row whose key is already written is dropped if identical. A key with different values raises, and so do rows that are not identical in a run another dataset also has, which are two analyses of it. Missing columns compare as null, and the comparison skips `anchor_run` and `pg_group_id` because the writers rebuild them. |
 
 Each view has its own merge rule:
 

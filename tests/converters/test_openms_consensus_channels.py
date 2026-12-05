@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pyarrow.parquet as pq
 import pytest
 
+import qpx
 from qpx.converters.openms_consensus.channels import column_labels
 from qpx.converters.openms_consensus.converter import OpenMSConsensusConverter
 from qpx.converters.openms_consensus.feature_adapter import _run_mz_fields
@@ -161,6 +165,28 @@ def test_runs_without_a_fraction_group_stay_separate(tmp_path, caplog, streaming
     assert {tuple(row["grouped_runs"]) for row in rows} == {(f"BSA{s}_F{f}",) for s in (1, 2, 3) for f in (1, 2)}
     assert {row["cv_params"][0]["cv_value"] for row in rows if row["cv_params"]} == {"unnormalized_unique_peptide_sum"}
     assert "its own pg quantification unit" in caplog.text
+
+
+def test_pg_rows_do_not_depend_on_the_hash_seed(tmp_path):
+    """A group's pg rows follow its units in sorted order, which a set of runs gives under no fixed hash seed."""
+    script = (
+        "import sys; from qpx.converters.openms_consensus.converter import OpenMSConsensusConverter; "
+        "OpenMSConsensusConverter().convert(sys.argv[1], sys.argv[2], output_prefix='t', structures=('pg',))"
+    )
+    # The conversions import the qpx this test imports.
+    path = os.pathsep.join(filter(None, [str(Path(qpx.__file__).parents[1]), os.environ.get("PYTHONPATH")]))
+    tables = []
+    for seed in ("0", "777"):
+        env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": path}
+        args = [sys.executable, "-c", script, str(TOPP / "ProteomicsLFQ_1_out.consensusXML"), str(tmp_path / seed)]
+        subprocess.run(args, env=env, check=True)
+        tables.append(pq.read_table(tmp_path / seed / "t.pg.parquet"))
+    assert tables[0].equals(tables[1])
+    units = {}
+    for row in tables[0].to_pylist():
+        units.setdefault(row["anchor_protein"], []).append(tuple(row["grouped_runs"]))
+    assert max(map(len, units.values())) > 1
+    assert all(group == sorted(group) for group in units.values())
 
 
 def _map(*labels, filename="run.mzML"):

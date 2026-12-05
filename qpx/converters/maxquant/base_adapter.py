@@ -8,16 +8,28 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Sequence
 
-import pandas as pd
+import duckdb
+import numpy as np
+import pyarrow as pa
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import label_unimod, normalize_label, plex_for_columns, read_sdrf_labels
-from qpx.converters.maxquant.constants import FixedMods, parameters_fixed_mods, sdrf_fixed_mods, summary_fixed_mods
+from qpx.converters.columnar import floats, joint_codes, value_codes
+from qpx.converters.maxquant.constants import (
+    PROTON_MASS,
+    FixedMods,
+    parameters_fixed_mods,
+    sdrf_fixed_mods,
+    summary_fixed_mods,
+)
 from qpx.converters.maxquant.protein_fields import parse_genes
+from qpx.converters.ptm import compute_precursor_mz
 from qpx.converters.utils import canonical_accession, safe_float
 from qpx.core.files import run_file_stem
+from qpx.core.lazy_pandas import pd
+from qpx.core.sql import sql_build
 
 _REPORTER_COLUMN = re.compile(r"Reporter intensity (?:corrected )?(\d+)(?: .+)?")
 
@@ -45,6 +57,81 @@ class MaxQuantBaseAdapter(BaseConverter):
             P55011  →  P55011  (returned as-is)
         """
         return canonical_accession(pid)
+
+    def _experiment_runs(self, evidence: str, params: Sequence = ()) -> dict[str, list[str]]:
+        """Map each MaxQuant *Experiment* to its member *Raw file* names, read from the relation *evidence*.
+
+        proteinGroups.txt reports intensities per Experiment (e.g. ``Intensity
+        <experiment>`` / ``Reporter intensity N <experiment>``), but a single
+        Experiment can span several raw files (fractions, technical replicates).
+        run.parquet, feature.parquet and psm.parquet are all keyed by the raw
+        file name, so ``grouped_runs`` must expand each Experiment to its raw
+        files to survive the sample join.
+
+        Without an ``Experiment`` column, MaxQuant was set up without experiment
+        names and all raw files are one experiment, keyed ``""``.
+
+        Experiments and their raw files come in name order: ``DISTINCT`` returns
+        them in an order that changes with DuckDB's threads, and the site rows
+        of each site follow the experiments.
+
+        Returns an empty dict when the evidence lacks the required columns, in
+        which case callers try the SDRF mapping.
+        """
+        try:
+            columns = self._conn.execute(sql_build("SELECT * FROM $evidence LIMIT 0", evidence=evidence), params).description
+            experiment = '"Experiment"' if "Experiment" in {column[0] for column in columns} else "''"
+            rows = self._conn.execute(
+                sql_build(
+                    'SELECT DISTINCT $experiment AS experiment, "Raw file" AS raw_file FROM $evidence '
+                    'WHERE $experiment IS NOT NULL AND "Raw file" IS NOT NULL',
+                    experiment=experiment,
+                    evidence=evidence,
+                ),
+                params,
+            ).fetchall()
+        except duckdb.Error:
+            self.logger.warning(
+                "Could not read Experiment/Raw file from evidence.txt; trying the SDRF mapping",
+                exc_info=True,
+            )
+            return {}
+
+        mapping: dict[str, list[str]] = {}
+        for experiment, raw_file in rows:
+            exp = str(experiment)
+            rf = str(raw_file)
+            bucket = mapping.setdefault(exp, [])
+            if rf not in bucket:
+                bucket.append(rf)
+        mapping = {experiment: sorted(mapping[experiment]) for experiment in sorted(mapping)}
+        self.logger.info("Mapped %d MaxQuant experiment(s) to raw files", len(mapping))
+        return mapping
+
+    @staticmethod
+    def _precursor_mz(
+        batch: pa.RecordBatch, peptidoforms: tuple[list, np.ndarray], charges: tuple[list, np.ndarray], mass: str
+    ) -> np.ndarray:
+        """Theoretical m/z of each row, NaN for none, once per distinct peptidoform, charge and *mass* column value.
+
+        *peptidoforms* and *charges* hold the distinct values and each row's index
+        among them. A peptidoform of no known mass takes MaxQuant's mass.
+        """
+        (peptidoform_values, peptidoform_rows), (charge_values, charge_rows) = peptidoforms, charges
+        precursors, first = joint_codes([value_codes(peptidoform_values)[peptidoform_rows], charge_rows], batch.num_rows)
+        values = [
+            compute_precursor_mz(peptidoform, charge) if peptidoform else None
+            for peptidoform, charge in (
+                (peptidoform_values[peptidoform_rows[row]], charge_values[charge_rows[row]]) for row in first
+            )
+        ]
+        calculated = np.array(values, dtype=np.float64)[precursors]
+        # MaxQuant's neutral mass, for a peptidoform of no known mass.
+        neutral = floats(batch, mass)
+        charge = np.array(charge_values, dtype=np.float64)[charge_rows]
+        known = np.isnan(calculated) & ~np.isnan(neutral) & (neutral != 0) & (charge != 0)
+        calculated[known] = (neutral[known] + charge[known] * PROTON_MASS) / charge[known]
+        return calculated
 
     @classmethod
     def _protein_list(cls, cell) -> list[str]:
@@ -87,10 +174,12 @@ class MaxQuantBaseAdapter(BaseConverter):
         empty = {"by_id": {}, "by_group": {}, "by_accession": {}, "columns": {}}
         if not protein_groups_path:
             return empty
-        df = self._conn.execute(
-            "SELECT * FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
-            [protein_groups_path],
-        ).df()
+        # On a connection of its own, as the maps may be built while the evidence loads into this one.
+        with self._conn.cursor() as conn:
+            df = conn.execute(
+                "SELECT * FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
+                [protein_groups_path],
+            ).df()
         acc_col, qval_col, gene_col = self._detect_pg_columns(df)
         if not acc_col:
             raise ValueError(f"{protein_groups_path} has no 'Protein IDs' or 'Majority protein IDs' column")

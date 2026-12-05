@@ -17,7 +17,9 @@ from qpx.writers import (
     RunWriter,
     SampleWriter,
     encoding,
+    parallel_parquet,
 )
+from qpx.writers.derived import _distinct_group_ids, _row_group_ids
 from tests.conftest import (
     make_dataset_record,
     make_feature_record,
@@ -61,7 +63,7 @@ def test_writer_footer_metadata(tmp_path):
     assert meta["file_type"] == "feature_file"
     assert meta["creator"] == "test_suite"
     # qpx_version is the on-disk SPEC version, not the package build version.
-    assert meta["qpx_version"] == QPX_SPEC_VERSION == "1.3"
+    assert meta["qpx_version"] == QPX_SPEC_VERSION == "1.4"
     # The package build version is stamped separately for provenance.
     assert "writer_version" in meta
     assert "uuid" in meta
@@ -402,7 +404,7 @@ class TestAtomicWrites:
         assert path.read_bytes() == good_bytes
         assert [p.name for p in tmp_path.iterdir()] == [path.name]
 
-    @pytest.mark.parametrize("failure_target", ["_validate_identity_uniqueness", "_promote_staged"])
+    @pytest.mark.parametrize("failure_target", ["_validate_identity_uniqueness", "promote"])
     def test_finalization_failure_discards_staging(self, tmp_path, monkeypatch, failure_target):
         """Validation and promotion failures both clean up staged output."""
         path = tmp_path / "finalization.feature.parquet"
@@ -415,12 +417,60 @@ class TestAtomicWrites:
             """Simulate a failure after the staged Parquet file is closed."""
             raise RuntimeError("finalization failed")
 
-        monkeypatch.setattr(writer, failure_target, fail_finalization)
+        monkeypatch.setattr(writer._staged if failure_target == "promote" else writer, failure_target, fail_finalization)
         with pytest.raises(RuntimeError, match="finalization failed"):
             writer.close()
 
         assert path.read_bytes() == good_bytes
         assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
+    @pytest.mark.parametrize("batches", [1, 2], ids=["at-close", "at-next-write"])
+    def test_write_thread_failure_raises_and_publishes_nothing(self, tmp_path, monkeypatch, batches):
+        """A row group that fails on the write thread raises in the caller, and nothing is published."""
+        path = tmp_path / "write-thread.feature.parquet"
+        self._write_one(path)
+        good_bytes = path.read_bytes()
+
+        def fail(writer, table, row_group_size=None):
+            """Simulate a full disk while a row group is written."""
+            raise OSError("disk full")
+
+        monkeypatch.setattr(encoding, "ROW_GROUP_ROWS", 1)
+        monkeypatch.setattr(pq.ParquetWriter, "write_table", fail)
+        with pytest.raises(OSError, match="disk full"):
+            with FeatureWriter(str(path), batch_size=self.BATCH) as writer:
+                for index in range(batches):
+                    writer.write_batch([make_feature_record(sequence=f"S{index}", peptidoform=f"S{index}")])
+
+        assert path.read_bytes() == good_bytes
+        assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
+    def test_write_thread_failure_raised_at_close_closes_the_staging_file(self, tmp_path, monkeypatch):
+        """A row group that fails on the write thread and raises at close still closes the staging file and its threads."""
+        closed = []
+        close = parallel_parquet.ParallelParquetWriter.close
+
+        def recording_close(writer):
+            closed.append(writer)
+            close(writer)
+
+        def fail(writer, table, schema):
+            """Simulate a full disk while a row group is encoded."""
+            raise OSError("disk full")
+
+        monkeypatch.setattr(encoding, "ROW_GROUP_ROWS", 1)
+        # On one encoding thread the second row group waits for the first, whose error the close then raises.
+        monkeypatch.setattr(parallel_parquet, "encoding_threads", lambda: 1)
+        monkeypatch.setattr(parallel_parquet.ParallelParquetWriter, "_encode", fail)
+        monkeypatch.setattr(parallel_parquet.ParallelParquetWriter, "close", recording_close)
+        path = tmp_path / "closed.feature.parquet"
+        with pytest.raises(OSError, match="disk full"):
+            with FeatureWriter(str(path), batch_size=self.BATCH) as writer:
+                for index in range(2):
+                    writer.write_batch([make_feature_record(sequence=f"S{index}", peptidoform=f"S{index}")])
+
+        assert len(closed) == 1
+        assert not list(tmp_path.iterdir())
 
     def test_two_writers_in_one_process_do_not_share_a_staging_file(self, tmp_path, monkeypatch):
         """The staging name must be unique per writer, not per process."""
@@ -429,5 +479,64 @@ class TestAtomicWrites:
         with FeatureWriter(str(path), batch_size=self.BATCH) as first, FeatureWriter(str(path), batch_size=self.BATCH) as second:
             first.write_batch([make_feature_record(sequence="FIRST", peptidoform="FIRST")])
             second.write_batch([make_feature_record(sequence="SECOND", peptidoform="SECOND")])
+            # The write thread opens each staging file with its first row group.
+            first._staged.wait()
+            second._staged.wait()
             staging_files = list(tmp_path.glob(f".{path.name}.*.tmp"))
             assert len(staging_files) == 2, "two writers share a staging file"
+
+
+_MEMBERSHIPS = [["P2", "P1"], ["P1", "P2"], [], None, ["P1"], ["P1", "P1"], ["P3;P4", "P5"], ["P1", "P2"]]
+
+
+@pytest.mark.parametrize("as_structs", [False, True], ids=["pg", "feature"])
+def test_distinct_group_ids_match_the_row_wise_ids(as_structs):
+    """Hashing each distinct membership once gives every row the group id the row-wise path gives it."""
+    if as_structs:
+        member = pa.struct([("accession", pa.string()), ("is_unique", pa.bool_())])
+        values = [None if entry is None else [{"accession": acc, "is_unique": None} for acc in entry] for entry in _MEMBERSHIPS]
+        array = pa.array(values, pa.list_(member))
+    else:
+        array = pa.array(_MEMBERSHIPS, pa.list_(pa.string()))
+    column = pa.chunked_array([array[:3], array[3:]])
+
+    assert _distinct_group_ids(column).to_pylist() == _row_group_ids(column).to_pylist()
+
+
+def test_distinct_group_ids_leave_a_separator_to_the_row_wise_ids():
+    assert _distinct_group_ids(pa.chunked_array([pa.array([["P1\x1fP2"]], pa.list_(pa.string()))])) is None
+
+
+def _qvalue(name, value):
+    """A q-value score under a name the writers read but keep in the scores."""
+    return {"score_name": name, "score_value": value, "higher_better": False}
+
+
+@pytest.mark.parametrize(
+    "writer_class, record, dropped, partition",
+    [
+        (PgWriter, {**make_pg_record(), "grouped_runs": ["001", "002"]}, ["pg_group_id", "anchor_run"], "anchor_protein"),
+        (
+            FeatureWriter,
+            {**make_feature_record(), "additional_scores": [_qvalue("q_value", 0.01)]},
+            ["precursor_qvalue", "pg_group_id"],
+            "run_file_name",
+        ),
+        (PsmWriter, {**make_psm_record(), "additional_scores": [_qvalue("q-value", 0.02)]}, ["qvalue"], "run_file_name"),
+    ],
+)
+def test_a_table_of_an_earlier_specification_gets_its_derived_columns(tmp_path, writer_class, record, dropped, partition):
+    """A table of specification 1.2 lacks columns later ones derive; the writer fills them, also partitioned."""
+    path = tmp_path / "written.parquet"
+    with writer_class(path) as writer:
+        writer.write_batch([record])
+    written = pq.read_table(path)
+    expected = written.select(dropped).to_pylist()
+    assert None not in expected[0].values()
+    old = written.drop_columns(dropped)
+    with writer_class(tmp_path / "rewritten.parquet") as writer:
+        writer.write_table(old)
+    writer_class.write_partitioned(old, tmp_path / "parts", partition_cols=[partition])
+    assert pq.read_table(tmp_path / "rewritten.parquet").select(dropped).to_pylist() == expected
+    parts = pq.ParquetDataset(tmp_path / "parts", partitioning="hive").read()
+    assert parts.select(dropped).to_pylist() == expected

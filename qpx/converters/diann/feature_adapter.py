@@ -3,7 +3,8 @@
 Performance strategy:
     - DuckDB VIEW over parquet for memory efficiency (no in-memory table)
     - Precursor lookup (peptidoform, mz, missed_cleavages) via DuckDB temp table JOIN
-    - All scalar and nested fields (scores, intensities, cv_params) constructed in SQL
+    - All scalar and nested fields (scores, intensities, cv_params) constructed in SQL,
+      the scores and cv_params in the writer's fixed structs
     - Only modifications built in Python (requires PTM parsing); pg_accessions
       split with Arrow kernels
     - Arrow tables written directly via write_table() — no Python dict intermediaries
@@ -13,29 +14,35 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
-import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from qpx.converters.base import resolve_columns
 from qpx.converters.diann.base_adapter import BATCH_ROWS, DiaNNBaseAdapter, run_name_sql
-from qpx.converters.diann.constants import occupancy_sites, to_modifications, to_proforma
+from qpx.converters.diann.constants import occupancy_sites, to_proforma
 from qpx.converters.diann.feature_sql import _SCORE_MAPPINGS, _build_batch_sql, build_pepmap_sql
 from qpx.converters.diann.fragment_sql import build_fragment_sql
 from qpx.converters.fragments import write_fragment_view
 from qpx.converters.localization import LOCALIZATION_SCORE, localize_modifications
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.utils import pg_accessions_array
+from qpx.core.data import FeatureSchema
+from qpx.core.lazy_pandas import pd
 from qpx.core.query import _escape_sql_string
 from qpx.core.scan import scan_from_native_id
 from qpx.core.sql import sql_build, validate_identifier
+from qpx.core.struct_tables import FIXED_STRUCT_TABLES
+from qpx.core.threads import map_on_threads
 from qpx.writers.feature import FeatureWriter
 from qpx.writers.pepmap import PepMapWriter
+from qpx.writers.struct_lists import struct_schema
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +52,52 @@ logger = logging.getLogger(__name__)
 # decoy's (all in feature.yaml). Passed to FeatureWriter so feature_id hashes exactly
 # these columns instead of the schema default.
 _FEATURE_IDENTITY_COMPOSITE = ("peptidoform", "charge", "run_file_name", "is_decoy", "is_library_decoy")
+
+# DuckDB returns a query's rows in no fixed order; a batch is sorted by protein and then
+# the feature identity, nulls last as in SQL, and rows sharing one (duplicate keys) by
+# report row. A batch of runs holds about BATCH_ROWS report rows, some eight row groups
+# (fewer under --max-memory), so a protein's rows sit in a group or two of each batch, as
+# relayout's run batches put them (see qpx.writers.run_batches.RUN_BATCH).
+_BATCH_ORDER = [(column, "ascending") for column in ("anchor_protein", *_FEATURE_IDENTITY_COMPOSITE, "_report_row")]
+
+
+def _in_batch_order(table: pa.Table) -> pa.Table:
+    """*table* with its rows in :data:`_BATCH_ORDER`.
+
+    Only the keys are sorted, and the columns then taken in that order, each on a
+    thread: sorting in the query has DuckDB hold every column of the batch's rows
+    for the sort.
+    """
+    order = pc.sort_indices(table, sort_keys=_BATCH_ORDER)
+    return pa.Table.from_arrays(map_on_threads(lambda column: column.take(order), table.columns), schema=table.schema)
+
+
+def _pepmap_table(rows: pa.Table, schema: pa.Schema) -> pa.Table:
+    """The pepmap table of the pepmap query's ``(peptidoform, sequence, accessions)`` rows.
+
+    A peptidoform without accessions maps to no protein: its ``pg_accessions`` and
+    ``is_unique`` are null. A member carries only its accession.
+    """
+    accessions = rows.column("accessions").combine_chunks()
+    counts = pc.list_value_length(accessions)
+    unmapped = pc.fill_null(pc.equal(counts, 0), True)
+    members = accessions.values
+    member_fields = list(schema.field("pg_accessions").type.value_type)
+    structs = pa.StructArray.from_arrays(
+        [members if field.name == "accession" else pa.nulls(len(members), field.type) for field in member_fields],
+        fields=member_fields,
+    )
+    columns = {
+        "sequence": rows.column("sequence"),
+        "peptidoform": rows.column("peptidoform"),
+        "pg_accessions": pa.ListArray.from_arrays(
+            accessions.offsets, structs, type=schema.field("pg_accessions").type, mask=unmapped
+        ),
+        "is_unique": pc.if_else(unmapped, pa.scalar(None, pa.bool_()), pc.equal(counts, 1)),
+    }
+    return pa.table(
+        [columns.get(field.name, pa.nulls(rows.num_rows, field.type)) for field in schema], schema=schema
+    ).combine_chunks()
 
 
 def _ms_info_scans(values: pd.Series) -> pd.Series:
@@ -91,6 +144,8 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
 
     # Pepmap query of the converted runs, run by write_pepmap().
     _pepmap_query: str | None = None
+    # Its rows, queried beside the writing of the last feature batch.
+    _pepmap_rows: Future | None = None
     # Modification masses declared in the DIA-NN log, set by convert().
     _mod_masses: tuple[tuple[str, float], ...] = ()
 
@@ -133,17 +188,15 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         channel_col = self._register_channel_labels(report_cols, sdrf_path)
         self._channel_col = channel_col
 
-        # 4. Pre-compute precursors: DuckDB temp table + Python modifications dict
-        mods_lookup = self._register_precursor_lookup(
-            self._resolved,
-            enzyme_name,
-            partial(to_proforma, mod_masses=mod_masses),
-            partial(to_modifications, mod_masses=mod_masses),
-        )
+        # 4. Pre-compute precursors: DuckDB temp table + the modifications of each, by precursor_index
+        precursors = self._register_precursors(self._resolved, enzyme_name, partial(to_proforma, mod_masses=mod_masses))
         self._mod_masses = mod_masses
 
-        # 5. Get target Arrow schema
-        target_schema = FeatureWriter._schema_class.get_arrow_schema()
+        # 5. Get target Arrow schema, with the fixed DIA-NN structs the writer stores
+        target_schema = struct_schema(
+            FeatureSchema.get_arrow_schema().with_metadata({}), FIXED_STRUCT_TABLES["diann"]["feature"]
+        ).remove_metadata()
+        modifications = pa.array([mods for _, mods in precursors], type=target_schema.field("modifications").type)
 
         # 6. Track discovered scores upfront (all score columns present in report)
         for diann_col, score_name, _ in _SCORE_MAPPINGS:
@@ -163,6 +216,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         # 8. Discover runs
         run_names = self._discover_runs(mzml_info_folder)
         self._pepmap_query = self._fill_runs(build_pepmap_sql(self._resolved, report_cols, qvalue_threshold), run_names)
+        self._pepmap_rows = None
 
         # 9. Process in batches → Arrow tables → write directly
         with FeatureWriter(
@@ -171,7 +225,9 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
             identity_composite=_FEATURE_IDENTITY_COMPOSITE,
             struct_tables="diann",
         ) as writer:
-            for table in self._feature_batches(run_names, batch_rows, sql_template, mods_lookup, target_schema, mzml_info_folder):
+            for table in self._feature_batches(
+                run_names, batch_rows, sql_template, modifications, target_schema, mzml_info_folder
+            ):
                 writer.write_table(table)
 
         self.logger.info(f"DIA-NN feature conversion complete -> {output_path}")
@@ -198,23 +254,20 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         ``Protein.Ids`` lists every protein the peptide maps to. Returns whether a
         file was written: not for a report without ``Protein.Ids`` or features.
         """
-        rows = self._conn.execute(self._pepmap_query).fetchall() if self._pepmap_query else []
-        if not rows:
+        if self._pepmap_rows is not None:
+            rows = self._pepmap_rows.result()
+        else:
+            rows = self._pepmap_arrow(self._conn) if self._pepmap_query else None
+        if rows is None or not rows.num_rows:
             return False
-        records = [
-            {
-                "sequence": sequence,
-                "peptidoform": peptidoform,
-                "pg_accessions": [{"accession": acc, "start": None, "end": None, "pre": None, "post": None} for acc in accessions]
-                or None,
-                "is_unique": len(accessions) == 1 if accessions else None,
-            }
-            for peptidoform, sequence, accessions in rows
-        ]
         with PepMapWriter(output_path, creator=creator) as writer:
-            writer.write_batch(records)
-        self.logger.info("Wrote %d pepmap entries to %s", len(records), output_path)
+            writer.write_table(_pepmap_table(rows, writer.arrow_schema))
+        self.logger.info("Wrote %d pepmap entries to %s", rows.num_rows, output_path)
         return True
+
+    def _pepmap_arrow(self, conn) -> pa.Table:
+        """The ``(peptidoform, sequence, accessions)`` rows of the pepmap query, run on *conn*."""
+        return conn.sql(self._pepmap_query).to_arrow_table()
 
     def _fill_runs(self, sql: str | None, run_names: list[str]) -> str | None:
         """*sql* restricted to the report runs of *run_names*; None without SQL or runs."""
@@ -226,26 +279,51 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         run_names: list[str],
         batch_rows: int,
         sql_template: str,
-        mods_lookup: dict,
+        modifications: pa.Array,
         target_schema: pa.Schema,
         mzml_info_folder: Optional[str],
     ) -> Iterator[pa.Table]:
-        """Yield assembled feature tables for consecutive batches of runs."""
+        """Yield assembled feature tables for consecutive batches of runs.
+
+        A worker thread queries and assembles the next batch, on its own cursor,
+        while the caller writes the one before it.
+        """
         run_col = validate_identifier(self._resolved["run_file_name"])
-        done = 0
-        for batch_runs in self._run_batches(run_col, self._report_runs(run_names), batch_rows):
-            self.logger.info("Processing runs %d-%d of %d", done + 1, done + len(batch_runs), len(run_names))
-            done += len(batch_runs)
-            table = self._process_batch_arrow(
-                batch_runs,
-                sql_template,
-                mods_lookup,
-                target_schema,
-                mzml_info_folder,
-            )
-            if table is not None:
-                # DuckDB's parallel GROUP BY returns rows in a different order on each run.
-                yield table.sort_by([(column, "ascending") for column in _FEATURE_IDENTITY_COMPOSITE])
+        batches = list(self._run_batches(run_col, self._report_runs(run_names), batch_rows))
+        with self._conn.cursor() as cursor, ThreadPoolExecutor(max_workers=1, thread_name_prefix="qpx-diann-batch") as pool:
+            pending = None
+            done = 0
+            for index, batch_runs in enumerate(batches):
+                if pending is None:
+                    pending = pool.submit(
+                        self._process_batch_arrow,
+                        cursor,
+                        batch_runs,
+                        sql_template,
+                        modifications,
+                        target_schema,
+                        mzml_info_folder,
+                    )
+                self.logger.info("Processing runs %d-%d of %d", done + 1, done + len(batch_runs), len(run_names))
+                done += len(batch_runs)
+                table = pending.result()
+                pending = None
+                if index + 1 < len(batches):
+                    pending = pool.submit(
+                        self._process_batch_arrow,
+                        cursor,
+                        batches[index + 1],
+                        sql_template,
+                        modifications,
+                        target_schema,
+                        mzml_info_folder,
+                    )
+                elif self._pepmap_query:
+                    # The worker is idle once the last batch is assembled, so write_pepmap's
+                    # query runs on its cursor while that batch is written.
+                    self._pepmap_rows = pool.submit(self._pepmap_arrow, cursor)
+                if table is not None:
+                    yield table
 
     # ------------------------------------------------------------------
     # Data loading helpers
@@ -323,36 +401,39 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
 
     def _process_batch_arrow(
         self,
+        conn,
         runs: list[str],
         sql_template: str,
-        mods_lookup: dict,
+        modifications: pa.Array,
         target_schema: pa.Schema,
         mzml_info_folder: Optional[str],
     ) -> Optional[pa.Table]:
-        """Execute SQL batch, add Python-only columns, cast to target schema."""
+        """Execute the SQL batch on *conn*, add Python-only columns, cast to target schema.
+
+        *modifications* holds each precursor's modifications, by ``precursor_index``.
+        """
         placeholders = ", ".join(f"'{_escape_sql_string(r)}'" for r in runs)
         sql = sql_template.replace("{run_placeholders}", placeholders)
 
         # Execute SQL — DuckDB pushes predicates to parquet, only reads needed data
-        table = self._conn.sql(sql).to_arrow_table()
+        table = conn.sql(sql).to_arrow_table()
 
         if len(table) == 0:
             return None
+        table = _in_batch_order(table)
 
         # --- Merge scan info from mzml files if available ---
         if mzml_info_folder:
             table = self._merge_scan_info_arrow(table, mzml_info_folder)
 
-        # --- Build modifications column from Python lookup ---
-        mod_seqs = table.column("_modified_sequence").to_pylist()
-        seqs = table.column("sequence").to_pylist()
-        charges = table.column("charge").to_pylist()
-
-        mods_list = [mods_lookup.get((str(ms), str(s), int(c))) for ms, s, c in zip(mod_seqs, seqs, charges)]
-        mods_list, candidates = self._localized(mods_list, seqs, table.column("_site_occupancy").to_pylist())
-        mods_array = pa.array(mods_list, type=target_schema.field("modifications").type)
-        candidates_type = target_schema.field("modification_candidates").type
-        table = table.append_column("modification_candidates", pa.array(candidates, type=candidates_type))
+        # --- Modifications of each row's precursor, localized where the row scores sites ---
+        mods_array, candidates = self._localized(
+            modifications.take(table.column("_precursor_index").combine_chunks()),
+            table.column("sequence"),
+            table.column("_site_occupancy"),
+            target_schema.field("modification_candidates").type,
+        )
+        table = table.append_column("modification_candidates", candidates)
 
         # --- Build pg_accessions column ---
         pg_array = pg_accessions_array(table.column("_pg_group"), target_schema.field("pg_accessions").type)
@@ -367,24 +448,46 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
 
         return self._assemble_feature_table(table, target_schema, mods_array, pg_array)
 
-    def _localized(self, modifications: list, sequences: list, occupancies: list) -> tuple[list, list]:
-        """Modifications with their site scores, and the candidates, from each row's occupancy probabilities."""
+    def _localized(
+        self, modifications: pa.Array, sequences: pa.ChunkedArray, occupancies: pa.ChunkedArray, candidates_type: pa.DataType
+    ) -> tuple[pa.Array, pa.Array]:
+        """Modifications with their site scores, and the candidates, from each row's occupancy probabilities.
+
+        Only a row whose occupancy names a site (``{``) is localized; the others keep
+        their modifications and have no candidates.
+        """
+        rows = np.flatnonzero(pc.fill_null(pc.match_substring(occupancies, "{"), False).to_numpy(zero_copy_only=False))
+        if rows.size == 0:
+            return modifications, pa.nulls(len(modifications), candidates_type)
+        picked = pa.array(rows)
         localized = [
             localize_modifications(mods, sequence, occupancy_sites(occupancy, sequence, self._mod_masses))
-            if occupancy and "{" in occupancy
-            else (mods, None)
-            for mods, sequence, occupancy in zip(modifications, sequences, occupancies)
+            for mods, sequence, occupancy in zip(
+                modifications.take(picked).to_pylist(), sequences.take(picked).to_pylist(), occupancies.take(picked).to_pylist()
+            )
         ]
         candidates = [row_candidates for _, row_candidates in localized]
         if any(candidates):
             self._discovered_scores.add(LOCALIZATION_SCORE)
-        return [mods for mods, _ in localized], candidates
+        # Row r keeps entry r, or takes entry n + k as the k-th localized row; a row without candidates takes the null after them.
+        total = len(modifications)
+        mods_rows = np.arange(total)
+        mods_rows[rows] = total + np.arange(len(rows))
+        localized_mods = pa.array([mods for mods, _ in localized], type=modifications.type)
+        candidate_rows = np.full(total, len(rows))
+        candidate_rows[rows] = np.arange(len(rows))
+        return (
+            pa.concat_arrays([modifications, localized_mods]).take(pa.array(mods_rows)),
+            pa.concat_arrays([pa.array(candidates, type=candidates_type), pa.nulls(1, candidates_type)]).take(
+                pa.array(candidate_rows)
+            ),
+        )
 
     def _merge_scan_info_arrow(self, table: pa.Table, mzml_info_folder: str) -> pa.Table:
         """Merge MS scan info from mzml files into the Arrow table.
 
         Only the columns the merge reads go through pandas; the merged ``scan``
-        column replaces the table's, with rows grouped by run.
+        column replaces the table's, in the table's row order.
         """
         df = table.select(["run_file_name", "rt", "calculated_mz", "observed_mz", "scan", "_ms2_index"]).to_pandas()
         rows: list[np.ndarray] = []
@@ -400,9 +503,13 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
             rows.append(group_df.index.to_numpy())
             scans.extend(group_df["scan"])
 
-        merged = table.take(pa.array(np.concatenate(rows), type=pa.int64()))
-        scan_field = merged.schema.field("scan")
-        return merged.set_column(merged.schema.get_field_index("scan"), scan_field, pa.array(scans, type=scan_field.type))
+        # The scans follow the run groups; put each back on its row.
+        grouped = np.concatenate(rows)
+        positions = np.empty_like(grouped)
+        positions[grouped] = np.arange(len(grouped))
+        scan_field = table.schema.field("scan")
+        merged = pa.array(scans, type=scan_field.type).take(pa.array(positions))
+        return table.set_column(table.schema.get_field_index("scan"), scan_field, merged)
 
     def _merge_scan_info(self, run_data: pd.DataFrame, ms_info_path: Path) -> pd.DataFrame:
         """Fill feature scans from one run's MS-info table.

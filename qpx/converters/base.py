@@ -10,15 +10,17 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
+from itertools import chain
 
 import duckdb
-import pandas as pd
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from qpx.converters.ptm import compute_precursor_mz
+from qpx.converters.ptm import compute_precursor_mz, from_proforma
 from qpx.core.cleavage import count_missed_cleavages
 from qpx.core.engine import create_converter_connection
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build, validate_identifier, validate_table
 from qpx.core.struct_lists import file_layouts, restore_sql
 from qpx.writers.pepmap import PepMapWriter
@@ -125,20 +127,28 @@ class BaseConverter(ABC):
         """Write ``{peptidoform: (sequence, proteins)}`` as the pepmap view; returns whether there was anything to write."""
         if not pepmap:
             return False
-        records = [
-            {
-                "sequence": sequence,
-                "peptidoform": peptidoform,
-                "pg_accessions": [
-                    {"accession": acc, "start": None, "end": None, "pre": None, "post": None} for acc in accessions
-                ],
-                "is_unique": len(accessions) == 1,
-            }
-            for peptidoform, (sequence, accessions) in pepmap.items()
-        ]
+        sequences, accessions = zip(*pepmap.values())
+        counts = np.fromiter(map(len, accessions), dtype=np.int32, count=len(accessions))
         with PepMapWriter(output_path, creator=creator) as writer:
-            writer.write_batch(records)
-        self.logger.info("Wrote %d pepmap entries to %s", len(records), output_path)
+            schema = writer.record_schema
+            proteins = schema.field("pg_accessions").type
+            names = pa.array(list(chain.from_iterable(accessions)), proteins.value_type.field("accession").type)
+            members = pa.StructArray.from_arrays(
+                [names if field.name == "accession" else pa.nulls(len(names), field.type) for field in proteins.value_type],
+                fields=list(proteins.value_type),
+            )
+            columns = {
+                "sequence": pa.array(sequences, schema.field("sequence").type),
+                "peptidoform": pa.array(list(pepmap), schema.field("peptidoform").type),
+                "pg_accessions": pa.ListArray.from_arrays(
+                    pa.array(np.concatenate([[0], np.cumsum(counts)], dtype=np.int32)), members, type=proteins
+                ),
+                "is_unique": pa.array(counts == 1),
+            }
+            writer.write_record_table(
+                pa.table([columns.get(field.name, pa.nulls(len(counts), field.type)) for field in schema], schema=schema)
+            )
+        self.logger.info("Wrote %d pepmap entries to %s", len(counts), output_path)
         return True
 
     @staticmethod
@@ -149,12 +159,22 @@ class BaseConverter(ABC):
         enzymes = SDRFHandler(sdrf_path).get_enzymes()
         return str(enzymes[0]) if enzymes else None
 
-    def _register_precursor_lookup(self, resolved: dict, enzyme_name: str | None, to_proforma, to_modifications) -> dict:
+    def _register_precursor_lookup(self, resolved: dict, enzyme_name: str | None, to_proforma) -> dict:
         """Register the distinct precursors of the ``report`` table as ``precursor_lookup``.
 
-        ``resolved`` maps the field names to the report columns; ``to_proforma`` and
-        ``to_modifications`` parse the tool's modified-sequence notation. Returns
-        ``(modified_seq, sequence, charge) -> modifications``.
+        ``resolved`` maps the field names to the report columns; ``to_proforma``
+        converts the tool's modified-sequence notation, whose modifications
+        :func:`from_proforma` reads. Returns ``(modified_seq, sequence, charge) -> modifications``.
+        """
+        return dict(self._register_precursors(resolved, enzyme_name, to_proforma))
+
+    def _register_precursors(
+        self, resolved: dict, enzyme_name: str | None, to_proforma
+    ) -> list[tuple[tuple[str, str, int], list | None]]:
+        """Register the precursors as :meth:`_register_precursor_lookup` does, numbered by ``precursor_index``.
+
+        Returns each precursor's ``(modified_seq, sequence, charge)`` and modifications,
+        in ``precursor_index`` order.
         """
         precursors = self._conn.execute(
             sql_build(
@@ -166,28 +186,37 @@ class BaseConverter(ABC):
         ).fetchall()
         self.logger.info("Pre-computing %d unique precursors", len(precursors))
 
-        mods_lookup: dict[tuple[str, str, int], list | None] = {}
+        registered: list[tuple[tuple[str, str, int], list | None]] = []
         rows = []
-        for modified_seq, sequence, charge in precursors:
+        for index, (modified_seq, sequence, charge) in enumerate(precursors):
             modified_seq = str(modified_seq)
             sequence = str(sequence)
             charge = int(charge)
             peptidoform = to_proforma(modified_seq)
-            _, modifications = to_modifications(modified_seq, sequence)
+            # As the tool's to_modifications reads them, without converting the sequence again.
+            _, modifications = from_proforma(peptidoform, sequence, meta=None)
             calculated_mz = compute_precursor_mz(peptidoform, charge)
             missed = count_missed_cleavages(sequence, enzyme_name) if enzyme_name else None
-            mods_lookup[(modified_seq, sequence, charge)] = modifications
-            rows.append((modified_seq, sequence, charge, peptidoform, calculated_mz, missed))
+            registered.append(((modified_seq, sequence, charge), modifications))
+            rows.append((modified_seq, sequence, charge, peptidoform, calculated_mz, missed, index))
 
         self._conn.execute("DROP TABLE IF EXISTS precursor_lookup")
         self._conn.from_df(
             pd.DataFrame(
                 rows,
-                columns=["modified_sequence", "sequence", "charge", "peptidoform", "calculated_mz", "missed_cleavages"],
+                columns=[
+                    "modified_sequence",
+                    "sequence",
+                    "charge",
+                    "peptidoform",
+                    "calculated_mz",
+                    "missed_cleavages",
+                    "precursor_index",
+                ],
             )
         ).create("precursor_lookup")
         self.logger.info("Registered precursor_lookup temp table in DuckDB")
-        return mods_lookup
+        return registered
 
     @staticmethod
     def _assemble_feature_table(table: pa.Table, target_schema: pa.Schema, mods_array: pa.Array, pg_array: pa.Array) -> pa.Table:
@@ -267,16 +296,22 @@ class BaseConverter(ABC):
         count = self._conn.execute(sql_build("SELECT COUNT(*) FROM $tbl", tbl=tbl)).fetchall()[0][0]
         self.logger.info(f"Loaded {count:,} rows into '{table_name}' from {path}")
 
-    def _query_batched(self, sql: str, batch_size: int = 500_000):
+    def _query_batched(self, sql: str, batch_size: int = 500_000, group_rows: int | None = None):
         """Execute *sql* and yield result batches as Arrow record batches.
 
         ``to_arrow_reader()`` returns a ``RecordBatchReader`` (iterable of
         ``RecordBatch``) that streams the query instead of materializing it.
+        With *group_rows*, a batch is also cut where a multiple of *group_rows* rows ends, so that a
+        writer of row groups that size gets each group as soon as its last row is converted.
         """
         reader = self._conn.sql(sql).to_arrow_reader(batch_size)
+        done = 0
         for batch in reader:
-            if batch.num_rows > 0:
-                yield batch
+            while batch.num_rows > 0:
+                rows = min(batch.num_rows, group_rows - done % group_rows) if group_rows else batch.num_rows
+                yield batch.slice(0, rows)
+                batch = batch.slice(rows)
+                done += rows
 
     # ------------------------------------------------------------------
     # Score tracking

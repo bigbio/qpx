@@ -40,7 +40,7 @@ from qpx.core.data.validation import (
     _vocabulary_issues,
     _xic_counts,
 )
-from qpx.core.sql import sql_build
+from qpx.core.sql import escape_path, sql_build
 
 # ---------------------------------------------------------------------------
 # Field and schema definitions
@@ -173,15 +173,21 @@ def _scan_format_issues(scan_format: str | None, count: int, structure: str, sev
 
 
 _PG_RUN_DOUBLE_COUNT_SQL = """
-        WITH exploded AS (
+        WITH keyed AS (
+            -- Key on the canonical (order-independent) group MEMBERSHIP, so
+            -- distinct groups sharing a leader are not conflated.
+            SELECT list_sort(list_distinct(pg_accessions)) AS members, label, grouped_runs
+            FROM pg_validate
+        ),
+        -- Only a key on several rows can repeat a run, so only those rows are exploded.
+        shared AS (SELECT members, label FROM keyed GROUP BY ALL HAVING COUNT(*) > 1),
+        exploded AS (
             -- Deduplicate each row's own grouped_runs first (a within-row
             -- duplicate is already reported by duplicate_grouped_run); this
             -- way run_double_count measures only cross-row disjointness.
-            -- Key on the canonical (order-independent) group MEMBERSHIP, so
-            -- distinct groups sharing a leader are not conflated.
-            SELECT list_sort(list_distinct(pg_accessions)) AS members, label,
-                   UNNEST(list_distinct(grouped_runs)) AS run
-            FROM pg_validate
+            SELECT members, label, UNNEST(list_distinct(grouped_runs)) AS run
+            FROM keyed SEMI JOIN shared
+            ON keyed.members IS NOT DISTINCT FROM shared.members AND keyed.label IS NOT DISTINCT FROM shared.label
         ),
         repeated AS (
             SELECT COUNT(*) AS c
@@ -256,9 +262,9 @@ def _pg_referential_issues(
     if not {"pg_accessions", "grouped_runs", "label"} <= names or len(table) == 0:
         return []
 
-    from qpx.core.engine import create_connection
+    from qpx.core.engine import scratch_connection
 
-    con = create_connection()
+    con = scratch_connection()
     try:
         con.register("pg_validate", table)
         return _query_pg_referential_issues(con, structure, severity)
@@ -272,15 +278,15 @@ def pg_referential_issues_from_parquet(
     severity: str,
 ) -> list[ValidationIssue]:
     """Validate PG referential invariants against a file-backed Parquet relation."""
-    from qpx.core.engine import create_connection
+    from qpx.core.engine import scratch_connection
 
-    con = create_connection()
+    con = scratch_connection()
     try:
-        relation = con.read_parquet(path)
-        if not {"pg_accessions", "grouped_runs", "label"} <= set(relation.columns):
+        if not {"pg_accessions", "grouped_runs", "label"} <= set(con.read_parquet(path).columns):
             return []
-        relation.create_view("pg_validate")
-        return _query_pg_referential_issues(con, structure, severity)
+        # A temporary view, as other checks may share the database.
+        query = sql_build("SELECT * FROM read_parquet('$path')", path=escape_path(path))
+        return pg_referential_issues_from_query(con, query, structure, severity)
     finally:
         con.close()
 
@@ -535,10 +541,6 @@ class ViewSchema:
         if not extra_fields:
             return base
         return pa.schema(list(base) + extra_fields)
-
-    def _iter_fields(self):
-        """Yield (name, FieldDef) pairs in definition order."""
-        yield from self._fields.items()
 
     # --- Validation --------------------------------------------------------
 

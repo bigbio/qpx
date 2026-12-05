@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+from qpx.writers.parallel_parquet import ParallelParquetWriter, encoding_threads, parquet_writer, release_freed_memory
 
 # ZSTD level 9 (vs the pyarrow default of 3) buys a few extra percent at modest
 # write-cost; only codecs that accept a level get one.
@@ -30,6 +33,8 @@ _INTEGER_ENCODINGS = (_DICTIONARY, _PLAIN, "DELTA_BINARY_PACKED")
 _OTHER_ENCODINGS = (_DICTIONARY, _PLAIN)
 # Strings keep the dictionary readers group and filter on unless PLAIN is more than 20% smaller.
 _STRING_PLAIN_RATIO = 0.8
+# Columns tried with one encoding share a trial write up to this many bytes, a wider one having its own.
+_TRIAL_BYTES = 1024 * 1024
 
 
 def _leaf_types(schema: pa.Schema) -> dict[str, pa.DataType]:
@@ -64,29 +69,69 @@ def _candidates(dtype: pa.DataType) -> tuple[str, ...]:
 
 
 def _leaf_sizes(sample: pa.Table, encoding: str, leaves: list[str], options: dict) -> dict[str, int]:
-    """Compressed bytes of each of *leaves* when *sample* is written as one row group with *encoding* on them."""
+    """Compressed bytes of each of *leaves* in *sample*, written as one row group with *encoding* on them."""
     trial = {**options, "write_page_index": False, "use_dictionary": encoding == _DICTIONARY}
     if encoding not in (_DICTIONARY, _PLAIN):
         trial["column_encoding"] = dict.fromkeys(leaves, encoding)
-        # Only the top-level columns holding such a leaf need writing.
-        sample = sample.select(sorted({leaf.split(".", 1)[0] for leaf in leaves}, key=sample.schema.get_field_index))
-    sink = pa.BufferOutputStream()
-    pq.write_table(sample, sink, row_group_size=sample.num_rows, **trial)
-    row_group = pq.read_metadata(pa.BufferReader(sink.getvalue())).row_group(0)
+    if len(leaves) < len(_leaf_types(sample.schema)):
+        # Each leaf is encoded apart, so the leaves not measured are left uncompressed and without statistics.
+        trial["compression"] = dict.fromkeys(leaves, options["compression"])
+        trial["write_statistics"] = leaves
+        if "compression_level" in options:
+            trial["compression_level"] = dict.fromkeys(leaves, options["compression_level"])
+    metadata = []
+    with pa.MockOutputStream() as sink:
+        pq.write_table(sample, sink, row_group_size=sample.num_rows, metadata_collector=metadata, **trial)
+    row_group = metadata[0].row_group(0)
+    release_freed_memory()
     written = {
         row_group.column(i).path_in_schema: row_group.column(i).total_compressed_size for i in range(row_group.num_columns)
     }
     return {leaf: written[leaf] for leaf in leaves}
 
 
+def _trial_groups(sample: pa.Table, tried: dict[str, dict[str, list[str]]]) -> list[tuple[int, str, list[str], list[str]]]:
+    """Group small columns tested with the same encoding and start the largest writes first."""
+    column_sizes = {name: sample.column(name).nbytes for name in sample.column_names}
+    groups = []
+    for encoding, columns in tried.items():
+        size, names, leaves = 0, [], []
+        for name, paths in columns.items():
+            column_size = column_sizes[name]
+            if names and size + column_size > _TRIAL_BYTES:
+                groups.append((size, encoding, names, leaves))
+                size, names, leaves = 0, [], []
+            size += column_size
+            names.append(name)
+            leaves.extend(paths)
+        if names:
+            groups.append((size, encoding, names, leaves))
+    return sorted(groups, key=lambda group: group[0], reverse=True)
+
+
 def _smallest_encodings(schema: pa.Schema, sample: pa.Table, options: dict) -> dict[str, str]:
-    """The encoding of each leaf of *schema* that measures smallest on *sample*."""
+    """The encoding of each leaf of *schema* that measures smallest on *sample*.
+
+    A column chunk is encoded on its own, so the columns tried with one
+    encoding share trial writes, the trials on as many threads as row groups
+    are encoded on: more threads gain no time, and each keeps an allocator
+    arena of its own.
+    """
     types = _leaf_types(schema)
-    tried: dict[str, list[str]] = {}
+    tried: dict[str, dict[str, list[str]]] = {}
     for leaf, dtype in types.items():
         for encoding in _candidates(dtype):
-            tried.setdefault(encoding, []).append(leaf)
-    sizes = {encoding: _leaf_sizes(sample, encoding, leaves, options) for encoding, leaves in tried.items()}
+            tried.setdefault(encoding, {}).setdefault(leaf.split(".", 1)[0], []).append(leaf)
+    sizes: dict[str, dict[str, int]] = {}
+    with ThreadPoolExecutor(max_workers=encoding_threads()) as pool:
+        trials = [
+            (encoding, pool.submit(_leaf_sizes, sample.select(columns), encoding, leaves, options))
+            for _, encoding, columns, leaves in _trial_groups(sample, tried)
+        ]
+        for encoding, trial in trials:
+            sizes.setdefault(encoding, {}).update(trial.result())
+    # The trial threads have exited: what they freed is returned from this one.
+    release_freed_memory()
     picked: dict[str, str] = {}
     for leaf, dtype in types.items():
         measured = {encoding: sizes[encoding][leaf] for encoding in _candidates(dtype)}
@@ -169,19 +214,19 @@ class RowGroupQueue:
 
 
 class SampledParquetWriter:
-    """A ``pq.ParquetWriter`` opened at the first table written, encoded as :func:`parquet_write_options` picks for it."""
+    """A Parquet writer opened at the first table written, encoded as :func:`parquet_write_options` picks for it."""
 
     def __init__(self, where, schema: pa.Schema, compression: str, **writer_options):
         self._where = str(where)
         self._schema = schema
         self._compression = compression
         self._writer_options = writer_options
-        self._writer: pq.ParquetWriter | None = None
+        self._writer: ParallelParquetWriter | None = None
         self._queue = RowGroupQueue(self._write)
 
-    def _open(self, sample: pa.Table | None) -> pq.ParquetWriter:
+    def _open(self, sample: pa.Table | None) -> ParallelParquetWriter:
         options = parquet_write_options(self._schema, self._compression, sample)
-        return pq.ParquetWriter(self._where, self._schema, **self._writer_options, **options)
+        return parquet_writer(self._where, self._schema, **self._writer_options, **options)
 
     def write_table(self, table: pa.Table, row_group_size: int | None = None) -> None:
         """Write *table* in row groups of *row_group_size* rows; without a size, tables fill row groups across calls."""

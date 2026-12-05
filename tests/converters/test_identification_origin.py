@@ -7,7 +7,8 @@ import pyarrow.parquet as pq
 import pytest
 
 from qpx.converters.cdap.psm_adapter import _parent_ion_fraction
-from qpx.converters.maxquant.evidence_fields import identification_fields
+from qpx.converters.maxquant.evidence_fields import identification_type
+from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 from qpx.converters.openms_consensus.feature_adapter import _feature_identification_fields
 from qpx.converters.openms_consensus.provenance import _step_parameters
 from qpx.converters.openms_consensus.quant_scan import quant_scan_fields
@@ -30,21 +31,36 @@ REPORT = Path(__file__).parents[1] / "examples" / "spectronaut" / "small" / "spe
     ],
 )
 def test_maxquant_type_gives_the_identification_type(evidence_type, expected):
-    assert identification_fields({}, evidence_type)["identification_type"] == expected
+    assert identification_type(evidence_type) == expected
 
 
-def test_maxquant_match_metadata_is_kept_in_spec_units():
-    row = {"Match score": 12.5, "Match q-value": 0.01, "Match time difference": -0.5, "Match m/z difference": 0.002}
-    fields = identification_fields(row, "MULTI-MATCH")
-    assert fields["match_score"] == 12.5
-    assert fields["match_qvalue"] == 0.01
-    assert fields["match_rt_delta"] == -30.0
-    assert fields["match_mz_delta"] == 0.002
+def _maxquant_features(tmp_path) -> dict:
+    """The features MaxQuantFeatureAdapter converts from a transferred and an identified evidence row, by sequence."""
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_text(
+        "Sequence\tModified sequence\tCharge\tRaw file\tType\tm/z\tCalibrated retention time\tLeading razor protein\t"
+        "Leading proteins\tIntensity\tMass\tid\tMatch score\tMatch q-value\tMatch time difference\tMatch m/z difference\tPIF\n"
+        "PEPTIDEA\t_PEPTIDEA_\t2\trun1\tMULTI-MATCH\t450.25\t30.0\tP1\tP1\t1000\t898.5\t1\t12.5\t0.01\t-0.5\t0.002\t0\n"
+        "PEPTIDEB\t_PEPTIDEB_\t2\trun1\tMSMS\t450.25\t40.0\tP1\tP1\t2000\t898.5\t2\t\t\t\t\t0.8\n"
+    )
+    output = tmp_path / "feature.parquet"
+    with MaxQuantFeatureAdapter() as adapter:
+        adapter.convert(str(evidence), str(output))
+    return {row["sequence"]: row for row in pq.read_table(output).to_pylist()}
 
 
-@pytest.mark.parametrize(("pif", "expected"), [(0.8, 0.8), (0.0, None), (float("nan"), None)])
-def test_maxquant_zero_pif_means_not_computed(pif, expected):
-    assert identification_fields({"PIF": pif}, "MSMS")["parent_ion_fraction"] == expected
+def test_maxquant_match_metadata_is_kept_in_spec_units(tmp_path):
+    transferred = _maxquant_features(tmp_path)["PEPTIDEA"]
+    assert transferred["match_score"] == pytest.approx(12.5)
+    assert transferred["match_qvalue"] == pytest.approx(0.01)
+    assert transferred["match_rt_delta"] == pytest.approx(-30.0)
+    assert transferred["match_mz_delta"] == pytest.approx(0.002)
+
+
+def test_maxquant_zero_pif_means_not_computed(tmp_path):
+    features = _maxquant_features(tmp_path)
+    assert features["PEPTIDEA"]["parent_ion_fraction"] is None
+    assert features["PEPTIDEB"]["parent_ion_fraction"] == pytest.approx(0.8)
 
 
 @pytest.mark.parametrize(

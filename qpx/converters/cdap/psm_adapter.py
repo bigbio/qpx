@@ -10,13 +10,12 @@ from __future__ import annotations
 
 from typing import Optional
 
-import pandas as pd
-
 from qpx.converters.base import resolve_columns
 from qpx.converters.cdap.base_adapter import CdapBaseAdapter
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.utils import safe_float
 from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
+from qpx.core.lazy_pandas import pd
 from qpx.writers.psm import PsmWriter
 
 _PSM_MAP = get_field_mappings("cdap", "psm")

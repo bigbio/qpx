@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterator
 
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -20,6 +19,7 @@ from qpx.core.data.footer_validation import (
 from qpx.core.data.label_validation import label_vocabulary_issues
 from qpx.core.data.schema import ValidationResult, pg_quantity_issues, pg_referential_issues_from_query
 from qpx.core.engine import DuckDBEngine, create_engine
+from qpx.core.lazy_pandas import pd
 from qpx.core.parquet_io import read_parquet_metadata
 from qpx.core.query import LazyQuery, _escape_sql_string
 from qpx.core.sql import sql_build, validate_identifier
@@ -193,6 +193,10 @@ class BaseStructure:
         referential += duplicate_composite_issues(self._engine, query, view, schema.names, footers, severity)
         if view.view_name == "pg":
             referential += self._pg_view_issues(query, set(schema.names), severity)
+        if view.view_name in ("prsm", "proteoform_composition"):
+            from qpx.core.dataset_validation import top_down_shape_issues
+
+            referential += top_down_shape_issues(self._engine, query, view.view_name, set(schema.names), severity)
         # Only the columns the row checks read are streamed; the constant keeps the
         # select valid for a view that has none of them.
         columns = ", ".join(["1 AS _validation_row", *map(validate_identifier, view.validation_columns(schema))])

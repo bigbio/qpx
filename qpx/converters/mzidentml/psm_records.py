@@ -18,6 +18,7 @@ from qpx.converters.mzidentml.crosslinks import (
 from qpx.converters.mzidentml.scores import _attach_site_localization_scores, _extract_pep, _extract_scores
 from qpx.core.cv_terms import MULTI_SPECTRA_ACCESSIONS
 from qpx.core.data.identity import derive_id
+from qpx.core.scan import scan_format_from_native_id, scan_from_native_id
 from qpx.core.scores import normalize_score_name
 
 logger = logging.getLogger(__name__)
@@ -263,10 +264,15 @@ def _parse_native_id(spectrum_id: str) -> tuple[list[int], str | None]:
       (``index=N``). This is NOT a scan number: it must be looked up by
       position, never by scan number, or peaks/RT from an unrelated spectrum
       whose ``SCANS=`` happens to equal the index get attached;
+    * ``"nativeId"`` — the values are every component of a multi-part native ID
+      (``frame=120 scan=475`` is ``[120, 475]``), in native order, as the scan
+      convention requires; its last ``scan=`` alone names no unique spectrum;
     * ``None``    — no numeric reference could be parsed.
 
     The scheme is what lets spectra attachment fetch the CORRECT spectrum.
     """
+    if scan_format_from_native_id(spectrum_id) == "nativeId":
+        return scan_from_native_id(spectrum_id), "nativeId"
     m = re.search(r"scan=(\d+)", spectrum_id)
     if m:
         return [int(m.group(1))], "scan"
