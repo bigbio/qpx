@@ -12,20 +12,29 @@ from qpx.core.sql import sql_build
 
 _log = logging.getLogger("qpx.dataset")
 
-# The distinct pg.grouped_runs elements that run.parquet does not list. pg is
-# reduced to its distinct runs before the anti-join: a lateral UNNEST per pg row
-# with a correlated lookup each ran out of memory on a fractionated TMT pg.
-_DANGLING_GROUPED_RUN_SQL = """
-                WITH pg_runs AS (
+# Views whose rows name a set of grouped runs rather than one run.
+_GROUPED_RUN_VIEWS = ("pg", "proteoform_composition", "site", "proteoform")
+
+# The distinct grouped_runs elements of a view that run.parquet does not list. The
+# view is reduced to its distinct runs before the anti-join: a lateral UNNEST per
+# row with a correlated lookup each ran out of memory on a fractionated TMT pg.
+_DANGLING_GROUPED_RUN_SQL = {
+    view: sql_build(
+        """
+                WITH view_runs AS (
                     SELECT DISTINCT grouped_run
-                    FROM (SELECT UNNEST(grouped_runs) AS grouped_run FROM pg)
+                    FROM (SELECT UNNEST(grouped_runs) AS grouped_run FROM $view)
                     WHERE grouped_run IS NOT NULL
                 )
                 SELECT g.grouped_run
-                FROM pg_runs g
+                FROM view_runs g
                 WHERE NOT EXISTS (SELECT 1 FROM run r WHERE r.run_file_name = g.grouped_run)
                 ORDER BY g.grouped_run
-                """
+                """,
+        view=view,
+    )
+    for view in _GROUPED_RUN_VIEWS
+}
 
 # run.samples as one row per (run, channel). It is unnested in the select list of
 # its own subquery: an UNNEST(r.samples) placed after a join to run is evaluated
@@ -129,7 +138,7 @@ _DUPLICATE_FEATURE_LABEL_SQL = """
                 """
 
 # Views whose rows name the acquisition run they were measured in.
-_RUN_KEYED_VIEWS = ("feature", "psm", "mz")
+_RUN_KEYED_VIEWS = ("feature", "psm", "mz", "prsm", "fragment", "xic")
 
 # Per view: the distinct run_file_name values that run.parquet does not list,
 # with the number of rows that carry each. The view is reduced to its distinct

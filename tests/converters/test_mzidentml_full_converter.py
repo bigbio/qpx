@@ -5,6 +5,8 @@ directory from an mzIdentML file (PSM, pepmap, provenance, ontology,
 dataset metadata).
 """
 
+import re
+
 import pytest
 
 lxml = pytest.importorskip("lxml", reason="lxml required for mzIdentML tests")
@@ -423,6 +425,23 @@ class TestScanSemantics:
         result = MzIdentMLConverter._attach_spectra(records, MgfSpectraIndex(mgf), runs=2)
         assert [r["scan"] for r in result] == [[999], [0]]
 
+    def test_a_multi_part_native_id_keeps_its_components_and_gets_no_mgf_peaks(self, tmp_path):
+        """frame=120 scan=N names one spectrum of the frame; an MGF, which records only N, attaches none to it."""
+        import gzip
+
+        with gzip.open(XL_EXAMPLES / "scores_and_thresholds_1_3_0_draft.mzid.gz", "rt", encoding="utf-8") as source:
+            text = re.sub(r'spectrumID="index=(\d+)"', r'spectrumID="frame=120 scan=\1"', source.read())
+        mzid = tmp_path / "frames.mzid"
+        mzid.write_text(text, encoding="utf-8")
+        mgf = tmp_path / "frames.mgf"
+        mgf.write_text("".join(f"BEGIN IONS\nSCANS={n}\nPEPMASS=500.0\n200.0 1000\nEND IONS\n" for n in (23414, 26630)))
+        MzIdentMLConverter().convert(mzid, tmp_path, output_prefix="mz", mgf_path=mgf, include_spectra=True)
+
+        table = pq.read_table(tmp_path / "mz.psm.parquet", columns=["scan", "mz_array"])
+        assert sorted({tuple(scan) for scan in table["scan"].to_pylist()}) == [(120, 23414), (120, 26630)]
+        assert table["mz_array"].null_count == table.num_rows
+        assert self._footer(tmp_path) == b"nativeId"
+
     def test_file_declares_the_format_of_its_references(self, tmp_path):
         mzid = Path(__file__).resolve().parent.parent / "examples/mzidentml/xl/scores_and_thresholds_1_3_0_draft.mzid.gz"
         MzIdentMLConverter().convert(mzid, tmp_path, output_prefix="mz")
@@ -449,3 +468,27 @@ def test_link_species_with_one_alpha_peptide_are_separate_identities(tmp_path):
         result = dataset.validate()["psm"]
 
     assert not result.errors
+
+
+@pytest.mark.usefixtures("process_memory")
+def test_mzidentml_convert_under_a_limit_too_low_says_what_it_needs(tmp_path):
+    """Under a --max-memory below the estimate of its peak, the conversion stops before it writes a view, saying what it needs."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+    args = [
+        "mzidentml",
+        "--mzid-path",
+        str(PXD054720_DIR / "F001234.mzid.gz"),
+        "--output-folder",
+        str(out),
+        "--max-memory",
+        "400MB",
+    ]
+
+    result = CliRunner().invoke(convert, args)
+    assert result.exit_code == 1
+    assert re.search(r"--max-memory 400MB is too low: this input needs about \d+MB$", result.output.strip())
+    assert not list(out.iterdir())

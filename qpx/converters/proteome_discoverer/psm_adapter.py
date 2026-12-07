@@ -28,16 +28,20 @@ class ProteomeDiscovererPsmAdapter(PdPsmTable):
 
     _site_columns: dict[str, str] = {}
 
-    def convert(self, output_path: str, *, rank1_only: bool = False, chunksize: int = 100_000) -> None:
+    def convert(self, output_path: str, *, rank1_only: bool = False, chunksize: int = 20_000) -> None:
         """Write the loaded PSMs; of the hits an engine repeats on one spectrum, the best one stays."""
         columns = self.get_table_columns("pd_psms")
         self._site_columns = {
             column: modification_tag(match.group(1)) for column in columns if (match := _SITE_PROBABILITIES.match(column))
         }
         rank_filter = "WHERE _rank = 1" if rank1_only else ""
-        query = f"""SELECT * FROM pd_psms {rank_filter}
-            QUALIFY row_number() OVER (
-                PARTITION BY _run, _scan, _sequence, _modifications, _charge ORDER BY {self._candidate_order()}) = 1"""
+        # A window holds the rows it orders, so it orders their keys alone; it returns them in
+        # no fixed order, so the PSMs it keeps are written in the order of the export.
+        query = f"""SELECT * FROM pd_psms WHERE _row IN (
+                SELECT _row FROM pd_psms {rank_filter}
+                QUALIFY row_number() OVER (
+                    PARTITION BY _run, _scan, _sequence, _modifications, _charge ORDER BY {self._candidate_order()}) = 1)
+            ORDER BY _row"""
         with PsmWriter(output_path, creator="proteome_discoverer", struct_tables="proteome_discoverer") as writer:
             for batch in self._query_batched(query, chunksize):
                 records = self._transform_rows_with_skip(batch.to_pylist(), self._record, "Proteome Discoverer PSM")

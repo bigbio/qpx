@@ -138,9 +138,9 @@ class _RowPruning:  # pylint: disable=too-few-public-methods
         # pylint: disable=no-member  # mixed into FeatureWriter / PsmWriter, which define these
         if self.drop_rows or self.feature_id_patch or self.remap_feature_id is not None or self.record_patches:
             _rewrite_parquet_rows(
-                self._validation_path,
+                self._staged.validation_path,
                 set(self.drop_rows),
-                self._compression,
+                self._staged.compression,
                 self.feature_id_patch,
                 self.remap_feature_id,
                 self.record_patches,

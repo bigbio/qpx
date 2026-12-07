@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
+
+from qpx.core.lazy_pandas import pd
 
 
 def _build_expression_adata(ds_path: Path, file_prefix: str | None = None):

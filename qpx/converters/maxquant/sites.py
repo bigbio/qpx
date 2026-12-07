@@ -6,11 +6,10 @@ import logging
 import re
 from pathlib import Path
 
-import pandas as pd
-
 from qpx.converters.maxquant.silac import multiplet_labels, ratio_letters
 from qpx.converters.ptm import name_to_unimod, unimod_mass, unimod_title
 from qpx.converters.utils import canonical_accession, safe_float
+from qpx.core.lazy_pandas import pd
 from qpx.writers import SiteWriter
 
 logger = logging.getLogger(__name__)

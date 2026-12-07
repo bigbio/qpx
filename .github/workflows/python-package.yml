@@ -1,4 +1,4 @@
-# This workflow installs dependencies with uv and runs the unit tests on Python 3.11 and the
+# This workflow installs dependencies with uv and runs the unit tests on Python 3.11 to 3.13 and the
 # integration and large-data tests on 3.10 and 3.11. Lint and the 3.10 unit tests run in python-app.yml.
 # For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-python
 
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11"]
+        python-version: ["3.11", "3.12", "3.13"]
     env:
       UV_PYTHON: ${{ matrix.python-version }}
 

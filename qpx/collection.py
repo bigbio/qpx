@@ -129,6 +129,8 @@ class DatasetCollection:
           link rows become ``<source>:<name>``, and ids are rewritten per source.
         - ``"dedupe-identical"``: for copies of the same data. Rows with an
           already written key are dropped if identical; a difference raises.
+          Missing columns compare as null, and the comparison skips
+          ``anchor_run`` and ``pg_group_id`` because the writers rebuild them.
         """
         from qpx.core.dataset_merge import merge_datasets
 

@@ -104,9 +104,10 @@ The `peptidoform` field is present in the following QPX views:
 | --------------------- | -------------- | -------------------------------------------------------------- |
 | PSM (`psm_file`)      | `peptidoform`  | The identified peptidoform for this spectrum match              |
 | Feature (`feature_file`) | `peptidoform` | The quantified peptidoform for this feature                   |
-| Peptide (`peptide_file`) | `peptidoform` | The peptidoform summarized across samples                     |
+| [PrSM](prsm.md) | `peptidoform` | The identified proteoform for this spectrum match |
+| [Top-down Proteoform Composition](proteoform-composition.md) | `peptidoform` | ProForma annotation of the representative PrSM |
 
-In all three views, the `peptidoform` string serves as a key component of the record identity alongside `charge` and `run_file_name`.
+The default identity of PSM, Feature and PrSM includes `peptidoform`, `charge` and `run_file_name`. See [Row Identity](identity.md) for the composition identity.
 
 ## Relationship to the modifications field
 

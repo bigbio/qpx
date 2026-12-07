@@ -5,6 +5,7 @@ Complete processing workflows for different analysis scenarios.
 ## Complete Label-Free Quantification (LFQ) Workflow
 
 Process a complete LFQ experiment from raw MaxQuant output to publication-ready results.
+Install `qpx[quantify]` for the DirectLFQ step.
 
 ```bash
 #!/bin/bash
@@ -32,7 +33,7 @@ qpxc convert maxquant \
 # Step 2: Protein quantification (DirectLFQ)
 echo "Running protein quantification..."
 qpxc transform quantify \
-    --feature-path $OUTPUT_DIR/diann.feature.parquet \
+    --feature-path $OUTPUT_DIR/maxquant.feature.parquet \
     --method directlfq \
     -o $OUTPUT_DIR/proteins_directlfq.parquet
 

@@ -13,7 +13,9 @@ from qpx.core.data.pepmap import PepMap, PepMapSchema
 from qpx.core.data.pg import PG, PgSchema
 from qpx.core.data.protein import Protein, ProteinSchema
 from qpx.core.data.proteoform import Proteoform, ProteoformSchema
+from qpx.core.data.proteoform_composition import ProteoformComposition, ProteoformCompositionSchema
 from qpx.core.data.provenance import Provenance, ProvenanceSchema
+from qpx.core.data.prsm import Prsm, PrsmSchema
 from qpx.core.data.psm import PSM, PsmSchema
 from qpx.core.data.run import Run, RunSchema
 from qpx.core.data.sample import Sample, SampleSchema
@@ -46,6 +48,8 @@ __all__ = [
     "Protein",
     "ProteinSchema",
     "Proteoform",
+    "Prsm",
+    "ProteoformComposition",
     "Xic",
     # Schemas
     "FeatureSchema",
@@ -60,5 +64,7 @@ __all__ = [
     "PepMapSchema",
     "SiteSchema",
     "ProteoformSchema",
+    "PrsmSchema",
+    "ProteoformCompositionSchema",
     "XicSchema",
 ]

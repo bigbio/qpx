@@ -9,8 +9,25 @@ import pyarrow.parquet as pq
 import pytest
 
 import qpx
-from qpx.writers import FeatureWriter, OntologyWriter, PepMapWriter, PgWriter, PsmWriter, XicExtraction, XicWriter
-from tests.conftest import make_feature_record, make_ontology_record, make_psm_record, make_xic_record
+from qpx.writers import (
+    FeatureWriter,
+    FragmentWriter,
+    OntologyWriter,
+    PepMapWriter,
+    PgWriter,
+    ProvenanceWriter,
+    PsmWriter,
+    RunWriter,
+    XicExtraction,
+    XicWriter,
+)
+from tests.conftest import (
+    make_feature_record,
+    make_ontology_record,
+    make_provenance_record,
+    make_psm_record,
+    make_xic_record,
+)
 
 
 def _copy(dataset_dir, tmp_path, name, accession):
@@ -112,9 +129,11 @@ class TestMergeCollisions:
             source.close()
 
         with qpx.open_dataset(str(tmp_path / "merged")) as merged:
-            pg_rows = merged.pg.to_arrow().select(["pg_id", "grouped_runs"]).to_pylist()
+            pg_rows = merged.pg.to_arrow().select(["pg_id", "grouped_runs", "anchor_run"]).to_pylist()
             pg_source = {row["pg_id"]: row["grouped_runs"][0].split(":")[0] for row in pg_rows}
             features = merged.feature.to_arrow().select(["run_file_name", "pg_ids"]).to_pylist()
+        # The writer fills anchor_run from the namespaced runs.
+        assert all(row["anchor_run"] == row["grouped_runs"][0] for row in pg_rows)
         assert {row["run_file_name"].split(":")[0] for row in features} == {"PXD000001", "PXD000002"}
         for row in features:
             assert [pg_source.get(pg_id) for pg_id in row["pg_ids"]] == [row["run_file_name"].split(":")[0]]
@@ -186,6 +205,75 @@ class TestMergeCollisions:
             assert merged.sample.count() == first.sample.count()
             assert merged.run.count() == first.run.count()
 
+    def test_namespace_keeps_every_field_of_a_run_sample(self, dataset_dir, tmp_path):
+        """Namespacing renames the samples of a run and keeps their other fields, such as channel_role."""
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        for source in sources:
+            runs = pq.read_table(source / "exp.run.parquet").to_pylist()
+            for run in runs:
+                for sample in run["samples"]:
+                    sample.update(channel_role="reference", mixture="plex1")
+            with RunWriter(source / "exp.run.parquet") as writer:
+                writer.write_batch(runs)
+        output = tmp_path / "merged"
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            collection.merge(output, on_collision="namespace")
+
+        runs = pq.read_table(next(output.glob("*.run.parquet"))).to_pylist()
+        samples = [sample for run in runs for sample in run["samples"]]
+        assert len({sample["sample_accession"] for sample in samples}) == 4
+        assert {(sample["channel_role"], sample["mixture"]) for sample in samples} == {("reference", "plex1")}
+
+    def test_dedupe_identical_ignores_a_column_a_source_lacks(self, dataset_dir, tmp_path):
+        """The writer rebuilds anchor_run, and an absent intensity list compares equal to a null list."""
+        names = (("one", "PXD000001"), ("two", "PXD000002"), ("three", "PXD000003"))
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in names]
+        path = sources[1] / "exp.pg.parquet"
+        pq.write_table(pq.read_table(path).drop_columns(["anchor_run", "additional_intensities"]), path)
+        output = tmp_path / "merged"
+        datasets = [qpx.open_dataset(str(source)) for source in sources]
+        with qpx.DatasetCollection(datasets) as collection:
+            collection.merge(output, structures=["pg"], on_collision="dedupe-identical")
+        for dataset in datasets:
+            dataset.close()
+
+        merged = pq.read_table(next(output.glob("*.pg.parquet")))
+        assert merged.num_rows == pq.read_metadata(sources[0] / "exp.pg.parquet").num_rows
+
+    def test_dedupe_identical_drops_copied_fragments_whose_key_holds_nulls(self, dataset_dir, tmp_path):
+        """A DIA-NN 1.x fragment has a null ion_type in its key; its copy is still the same row."""
+        feature = pq.read_table(next(dataset_dir.glob("*.feature.parquet"))).slice(0, 1).to_pylist()[0]
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        for source in sources:
+            with FragmentWriter(source / "exp.fragment.parquet") as writer:
+                writer.write_batch(
+                    [
+                        {
+                            "feature_id": feature["feature_id"],
+                            "run_file_name": feature["run_file_name"],
+                            "peptidoform": feature["peptidoform"],
+                            "charge": feature["charge"],
+                            "label": "LFQ",
+                            "fragment_index": index,
+                            "intensity": 10.0 * index,
+                        }
+                        for index in (1, 2)
+                    ]
+                )
+        output = tmp_path / "merged"
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            collection.merge(output, structures=["feature", "fragment"], on_collision="dedupe-identical")
+
+        assert pq.read_table(next(output.glob("*.fragment.parquet"))).column("fragment_index").to_pylist() == [1, 2]
+
     def test_dedupe_identical_raises_on_a_difference(self, dataset_dir, tmp_path):
         other = _copy(dataset_dir, tmp_path, "other", "PXD000002")
         path = next(other.glob("*.feature.parquet"))
@@ -204,6 +292,48 @@ class TestMergeCollisions:
             with pytest.raises(ValueError, match="not identical"):
                 collection.merge(tmp_path / "merged", on_collision="dedupe-identical")
 
+    @pytest.mark.parametrize(
+        "scores", [[{"score_name": "diann_cscore", "score_value": 0.5, "higher_better": True}], []], ids=["nonempty", "empty"]
+    )
+    def test_dedupe_identical_checks_differences_even_if_a_third_source_lacks_the_column(self, dataset_dir, tmp_path, scores):
+        """Two copies that disagree on a column raise, though a third lacks it; an empty list is not a null one."""
+        names = (("one", "PXD000001"), ("two", "PXD000002"), ("three", "PXD000003"))
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in names]
+        path = sources[1] / "exp.feature.parquet"
+        table = pq.read_table(path)
+        field = table.schema.field("additional_scores")
+        values = table.column(field.name).to_pylist()
+        values[0] = scores
+        pq.write_table(table.set_column(table.schema.get_field_index(field.name), field, pa.array(values, type=field.type)), path)
+        path = sources[2] / "exp.feature.parquet"
+        pq.write_table(pq.read_table(path).drop_columns([field.name]), path)
+
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.open_dataset(str(sources[2])) as third,
+            qpx.DatasetCollection([first, second, third]) as collection,
+            pytest.raises(ValueError, match="differ"),
+        ):
+            collection.merge(tmp_path / "merged", structures=["feature"], on_collision="dedupe-identical")
+
+    def test_dedupe_identical_checks_values_in_extra_sample_columns(self, dataset_dir, tmp_path):
+        """A column one copy lacks is null there, so a value the other copy has in it is a difference."""
+        first_path = _copy(dataset_dir, tmp_path, "one", "PXD000001")
+        second_path = _copy(dataset_dir, tmp_path, "two", "PXD000002")
+        path = second_path / "exp.sample.parquet"
+        table = pq.read_table(path).append_column("treatment", pa.array(["treated", None], type=pa.string()))
+        pq.write_table(table, path)
+        pq.write_table(table.drop_columns(["treatment"]), first_path / path.name)
+
+        with (
+            qpx.open_dataset(str(first_path)) as first,
+            qpx.open_dataset(str(second_path)) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+            pytest.raises(ValueError, match="differ"),
+        ):
+            collection.merge(tmp_path / "merged", structures=["sample"], on_collision="dedupe-identical")
+
     def test_dedupe_identical_refuses_two_analyses_of_one_run(self, dataset_dir, tmp_path):
         other = _copy(dataset_dir, tmp_path, "other", "PXD000002")
         path = next(other.glob("*.feature.parquet"))
@@ -219,6 +349,117 @@ class TestMergeCollisions:
         with qpx.DatasetCollection([first, second]) as collection:
             with pytest.raises(ValueError, match="in a run an earlier dataset also has"):
                 collection.merge(tmp_path / "merged", on_collision="dedupe-identical")
+
+    def test_default_refuses_a_shared_composite_key(self, dataset_dir, tmp_path):
+        """Fragments of two runs that share their whole key would be two rows of one id."""
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        for source, run in zip(sources, ("run_a", "run_b")):
+            with FragmentWriter(source / "exp.fragment.parquet") as writer:
+                writer.write_batch(
+                    [{"feature_id": 1, "run_file_name": run, "peptidoform": "PEPTIDEK", "charge": 2, "fragment_index": 1}]
+                )
+        output = tmp_path / "merged"
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            with pytest.raises(ValueError, match=r"1 feature_id, label, ion_type, .* value\(s\) in fragment"):
+                collection.merge(output, structures=["fragment"])
+        assert not output.exists()
+
+    @staticmethod
+    def _sparse_fragments(source, feature_id, run):
+        """Two fragments of a feature in a file without the optional key columns, as the specification allows."""
+        pq.write_table(
+            pa.table(
+                {
+                    "feature_id": pa.array([feature_id] * 2, pa.int64()),
+                    "run_file_name": [run] * 2,
+                    "peptidoform": ["PEPTIDEK"] * 2,
+                    "charge": pa.array([2, 2], pa.int16()),
+                    "fragment_index": pa.array([1, 2], pa.int32()),
+                }
+            ),
+            source / "exp.fragment.parquet",
+        )
+
+    @pytest.mark.parametrize(
+        ("ids", "runs", "mode", "rows"),
+        [((1, 2), ("run_a", "run_b"), "error", 4), ((1, 1), ("run_a", "run_a"), "dedupe-identical", 2)],
+        ids=["distinct", "copies"],
+    )
+    def test_merges_fragments_without_optional_key_columns(self, dataset_dir, tmp_path, ids, runs, mode, rows):
+        """A key column a file leaves out is null in every row of it: distinct keys merge, copies are written once."""
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        for source, feature_id, run in zip(sources, ids, runs):
+            self._sparse_fragments(source, feature_id, run)
+        output = tmp_path / "merged"
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            collection.merge(output, structures=["fragment"], on_collision=mode)
+        assert pq.read_metadata(next(output.glob("*.fragment.parquet"))).num_rows == rows
+
+    @pytest.mark.parametrize("both_sparse", [True, False], ids=["both-sparse", "one-sparse"])
+    def test_default_refuses_a_shared_key_of_fragments_without_optional_key_columns(self, dataset_dir, tmp_path, both_sparse):
+        """A file without the optional key columns shares a key with one that holds them null."""
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        self._sparse_fragments(sources[0], 1, "run_a")
+        if both_sparse:
+            self._sparse_fragments(sources[1], 1, "run_b")
+        else:
+            with FragmentWriter(sources[1] / "exp.fragment.parquet") as writer:
+                writer.write_batch(
+                    [
+                        {
+                            "feature_id": 1,
+                            "run_file_name": "run_b",
+                            "peptidoform": "PEPTIDEK",
+                            "charge": 2,
+                            "fragment_index": index,
+                        }
+                        for index in (1, 2)
+                    ]
+                )
+        output = tmp_path / "merged"
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            with pytest.raises(ValueError, match=r"2 feature_id, label, ion_type, .* value\(s\) in fragment"):
+                collection.merge(output, structures=["fragment"])
+        assert not output.exists()
+
+    def test_a_merged_dataset_merges_again(self, dataset_dir, tmp_path):
+        """A merged dataset has source_dataset already: merged again, its rows and steps keep the dataset they came from."""
+        names = (("one", "PXD000001"), ("two", "PXD000002"), ("three", "PXD000003"))
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in names]
+        for source in sources:
+            with ProvenanceWriter(source / "exp.provenance.parquet") as writer:
+                writer.write_batch([make_provenance_record()])
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            collection.merge(tmp_path / "merged", on_collision="namespace")
+        output = tmp_path / "again"
+        with (
+            qpx.open_dataset(str(tmp_path / "merged")) as merged,
+            qpx.open_dataset(str(sources[2])) as third,
+            qpx.DatasetCollection([merged, third]) as again,
+        ):
+            again.merge(output, on_collision="namespace")
+
+        with qpx.open_dataset(str(output)) as result:
+            assert set(result.feature.to_df()["source_dataset"]) == {"PXD000001", "PXD000002", "PXD000003"}
+            steps = pq.read_table(output / "merged.provenance.parquet").column("source_dataset").to_pylist()
+            assert steps == ["PXD000001", "PXD000002", "PXD000001;PXD000002", "PXD000003", None]
+            assert not {name: r.errors for name, r in result.validate().items() if r.errors}
 
     def test_unknown_mode_and_structure_raise(self, two_copies, tmp_path):
         _, _, collection = two_copies
@@ -284,6 +525,47 @@ class TestMergeOutput:
         assert [(row["source_column_name"], row["source_tool"]) for row in ontology] == [("a;z", "a;z")]
         pepmap = pq.read_table(tmp_path / "merged" / "merged.pepmap.parquet", columns=["peptidoform"]).column(0).to_pylist()
         assert pepmap == ["AAAK", "BBBK", "YYYK", "ZZZK"]
+
+    def test_optional_columns_no_source_has_are_left_null(self, dataset_dir, tmp_path):
+        """A pepmap without sequence_edits and a protein view of two columns are views the schema allows."""
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        for source, peptidoform in zip(sources, ("AAAK", "BBBK")):
+            pepmap = [{"sequence": peptidoform, "peptidoform": peptidoform, "pg_accessions": [{"accession": "P1"}]}]
+            pq.write_table(pa.Table.from_pylist(pepmap), source / "exp.pepmap.parquet")
+            pq.write_table(
+                pa.table({"accession": [f"P{peptidoform}"], "entry_name": ["X_HUMAN"]}), source / "exp.protein.parquet"
+            )
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            collection.merge(tmp_path / "merged", structures=["pepmap", "protein"], on_collision="namespace")
+
+        pepmap = pq.read_table(tmp_path / "merged" / "merged.pepmap.parquet")
+        assert pepmap.column("peptidoform").to_pylist() == ["AAAK", "BBBK"]
+        assert pepmap.column("sequence_edits").null_count == 2
+        protein = pq.read_table(tmp_path / "merged" / "merged.protein.parquet")
+        assert protein.column("accession").to_pylist() == ["PAAAK", "PBBBK"]
+        assert protein.column("description").null_count == 2
+
+    @pytest.mark.parametrize("view", ["run", "feature"])
+    def test_extension_columns_are_kept(self, dataset_dir, tmp_path, view):
+        """An x_<namespace>_<name> column is part of the view it is in, whichever view that is."""
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        for source in sources:
+            path = source / f"exp.{view}.parquet"
+            table = pq.read_table(path)
+            pq.write_table(table.append_column("x_lab_note", pa.array(["kept"] * table.num_rows)), path)
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            collection.merge(tmp_path / "merged", structures=[view], on_collision="namespace")
+
+        merged = pq.read_table(tmp_path / "merged" / f"merged.{view}.parquet")
+        assert set(merged.column("x_lab_note").to_pylist()) == {"kept"}
 
     def test_a_missing_accession_is_a_different_term(self, dataset_dir, tmp_path, caplog):
         """A migrated row that gained no accession does not silently take the term of a new file, or lose it."""
@@ -354,7 +636,7 @@ class TestOpening:
         table = pq.read_table(path)
         pq.write_table(pa.concat_tables([table, table]), path)
         with qpx.open_dataset(str(dataset_dir)) as ds:
-            assert any(issue.check == "single_row" for issue in ds.validate()["dataset"].errors)
+            assert [issue.check for issue in ds.validate()["dataset"].errors] == ["row_count"]
 
 
 class TestSaveStructure:
@@ -395,7 +677,7 @@ class TestSaveStructure:
     def test_a_typo_key_raises(self, tmp_path):
         with PgWriter(tmp_path / "x.pg.parquet") as writer:
             with pytest.raises(ValueError, match=r"keys outside the schema: \['anchr_protein'\]"):
-                writer.write_batch([{"anchr_protein": "P1"}] * writer._batch_size)
+                writer.write_batch([{"anchr_protein": "P1"}] * writer._buffered.batch_size)
 
     def test_an_unwritable_value_names_column_and_row(self, tmp_path):
         record = make_feature_record(sequence="PEPTIDEK", anchor_protein="P12345", run_file_name="run_a")
@@ -461,6 +743,19 @@ class TestWritePartitioned:
         metadata = pq.read_schema(next(output.rglob("*.parquet"))).metadata
         assert metadata[b"identity_composite"] == b"peptidoform,charge,run_file_name"
         assert metadata[b"file_type"] == b"feature_file"
+
+    def test_a_partitioned_view_is_read_with_the_footer_of_its_files(self, tmp_path):
+        """Validation, file_metadata and merge read the footer of the files in the directory, not the directory."""
+        dataset = tmp_path / "hive"
+        FeatureWriter.write_partitioned(self._table(tmp_path), dataset / "feature")
+        with qpx.open_dataset(str(dataset)) as first, qpx.open_dataset(str(dataset)) as second:
+            assert first.feature.file_metadata["identity_composite"] == "peptidoform,charge,run_file_name"
+            issues = first.validate(["feature"], check_identity=True)["feature"].issues
+            assert not [issue for issue in issues if issue.check == "stale_identity"]
+            with qpx.DatasetCollection([first, second]) as collection:
+                collection.merge(tmp_path / "merged", structures=["feature"], on_collision="namespace")
+        footer = pq.read_metadata(tmp_path / "merged" / "merged.feature.parquet").metadata
+        assert footer[b"identity_composite"] == b"peptidoform,charge,run_file_name"
 
     def test_second_write_refused_by_default(self, tmp_path):
         table = self._table(tmp_path)

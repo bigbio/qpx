@@ -24,6 +24,16 @@ class _DatasetMetadata:
     compute_integrity: bool
 
 
+def _ms_levels(ctx, param, value: str | None) -> list[int] | None:
+    """Parse a comma-separated list of MS levels."""
+    if not value:
+        return None
+    try:
+        return [int(level) for level in value.split(",")]
+    except ValueError:
+        raise click.BadParameter(f"expected comma-separated integers such as 1,2, got {value!r}", ctx=ctx, param=param) from None
+
+
 def _verbose_option(func):
     """Add the shared verbose flag."""
     return click.option("--verbose", help="Enable verbose logging", is_flag=True)(func)
@@ -58,7 +68,10 @@ def _max_memory_option(func):
     """Add the shared memory limit option."""
     return click.option(
         "--max-memory",
-        help="DuckDB memory limit (e.g. '16GB'); the converter's Python row batches come on top",
+        help=(
+            "Memory limit of the whole command (e.g. '16GB'), stopped above it on Linux; "
+            "converters other than spectronaut, diann-xic and mzidentml --top-down first check the input fits and say what it needs"
+        ),
     )(func)
 
 
@@ -168,6 +181,11 @@ def _dataset_metadata_options(func):
             enrich_pride=enrich_pride,
             compute_integrity=compute_integrity,
         )
+        if kwargs.get("max_memory") is None and kwargs.get("max_cpus") is None:
+            # Without limits, the inputs are hashed for the conversion record while they are converted.
+            from .postprocess import _start_input_digests  # pylint: disable=import-outside-toplevel,cyclic-import
+
+            _start_input_digests(click.get_current_context())
         return func(metadata=metadata, **kwargs)
 
     for option in reversed(options):

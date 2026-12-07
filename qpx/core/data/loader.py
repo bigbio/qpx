@@ -12,9 +12,9 @@ import re
 from pathlib import Path
 
 import pyarrow as pa
-import yaml
 
 from qpx.core.data.schema import FieldDef, ViewSchema
+from qpx.core.files import load_yaml
 
 SPECS_DIR = Path(__file__).parent / "schemas"
 
@@ -43,7 +43,7 @@ def _load_custom_types() -> dict[str, pa.DataType]:
         return _custom_types
 
     with open(SPECS_DIR / "types.yaml", encoding="utf-8") as f:
-        raw = yaml.safe_load(f)
+        raw = load_yaml(f)
 
     _custom_types = {}
     for type_name, type_def in raw.items():
@@ -72,7 +72,7 @@ def _value_range(fdef: dict) -> tuple[float | None, float | None] | None:
 def _custom_type_ranges() -> dict[str, dict[str, tuple[float | None, float | None]]]:
     """The declared value ranges of the custom struct types, by type and field name."""
     with open(SPECS_DIR / "types.yaml", encoding="utf-8") as f:
-        raw = yaml.safe_load(f)
+        raw = load_yaml(f)
     ranges = {}
     for type_name, type_def in raw.items():
         declared = {fname: _value_range(fdef) for fname, fdef in type_def["fields"].items()}
@@ -140,7 +140,7 @@ def load_schema(name: str) -> ViewSchema:
     custom_types = _load_custom_types()
 
     with open(SPECS_DIR / f"{name}.yaml", encoding="utf-8") as f:
-        spec = yaml.safe_load(f)
+        spec = load_yaml(f)
 
     fields: dict[str, FieldDef] = {}
     for fname, fdef in spec["fields"].items():

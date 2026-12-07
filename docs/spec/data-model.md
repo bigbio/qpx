@@ -87,9 +87,12 @@ erDiagram
     SAMPLE ||--o{ SAMPLE_CHANNEL : "sample_accession (FK)"
     RUN ||--|{ SAMPLE_CHANNEL : "run.samples[]"
     RUN ||--o{ PSM : "run_file_name"
+    RUN ||--o{ PRSM : "run_file_name"
     RUN ||--o{ FEATURE : "run_file_name"
     RUN ||--o{ MZ : "run_file_name"
     PG }o--|{ RUN : "grouped_runs[] contains run_file_name"
+    PROTEOFORM_COMPOSITION }o--|{ RUN : "grouped_runs[] contains run_file_name"
+    PRSM }o--o| PROTEOFORM_COMPOSITION : "proteoform_composition_id (FK)"
     FEATURE }o--o{ PG : "softlink: canonical(pg_accessions)+run+label"
     PEPMAP ||--o{ PSM : "peptidoform"
     PEPMAP ||--o{ FEATURE : "peptidoform"
@@ -163,6 +166,8 @@ The join keys, spelled out:
 | `psm` / `feature` | `pepmap` | shared `peptidoform` |
 | `site` / `proteoform` | `pg` | optional producer hardlink `pg_id = pg.pg_id`, checked by strict validation (a proteoform links to the pg row of its label and runs, a site to the null-label row of its runs) |
 | `site` / `proteoform` | `psm` | optional producer hardlink `best_psm_id = psm.psm_id`, checked by strict validation when the psm view is present |
+| `prsm` | `proteoform_composition` | `prsm.proteoform_composition_id = proteoform_composition.proteoform_composition_id` (top-down): the id is derived from the proteoform's composition and its quantification unit (`grouped_runs`, `label`), so localisation ranges do not break the link and a PrSM links to the row of its own run and label; checked by strict validation when both views are present. Null when the spectrum leaves a terminus undetermined. |
+| `prsm` / `proteoform_composition` | `run` | `run_file_name = run.run_file_name` (for a top-down proteoform: any file in `grouped_runs`) |
 | `mz` ↔ `psm`/`feature` | — | `run_file_name + scan` |
 
 ## Quantification units: fractions → one grouped_runs → one quantity per label
@@ -284,17 +289,19 @@ second.
 
 | Concept | Column(s) | View |
 |---------|-----------|------|
-| Raw file identity | `run_file_name` | run / feature / psm / mz |
-| Quantification unit | `grouped_runs` (`list<string>`) | pg |
-| Channel / label | `label` | run.samples[], feature.intensities[], pg |
-| Primary intensity | `intensities` (list) / `intensity` (scalar) | feature / pg |
+| Raw file identity | `run_file_name` | run / feature / psm / prsm / mz |
+| Quantification unit | `grouped_runs` (`list<string>`) | pg, proteoform_composition |
+| Channel / label | `label` | run.samples[], feature.intensities[], pg, prsm, proteoform_composition |
+| Primary intensity | `intensities` (list) / `intensity` (scalar) | feature / pg / prsm / proteoform_composition |
 | Derived intensity | `additional_intensities` | feature, pg |
 | Sample link | `run.samples[].sample_accession` → `sample.sample_accession` | run → sample |
 | Fraction | `run.fraction` | run |
 | Peptide identity | `peptidoform` (plus `charge` for PSM and feature) | psm, feature, pepmap |
 | Protein representative | `anchor_protein` | feature, pg |
 | Row identity | `psm_id` / `feature_id` / `pg_id` | psm / feature / pg |
+| Top-down row identity | `prsm_id` / `proteoform_composition_id` | prsm / proteoform_composition |
 | Explicit cross-reference | `psm.feature_id` (authoritative, persisted); `feature.psm_ids`, `feature.pg_ids` (optional producer hardlinks) | psm ↔ feature |
+| Top-down cross-reference | `prsm.proteoform_composition_id`, resolved within the PrSM's run and label | prsm → proteoform_composition |
 | Computed cross-reference | `Dataset.link_feature_psm()`, `Dataset.link_feature_pg()` softlinks | psm ↔ feature, feature → pg |
 
 ## Required, nullable and optional columns
@@ -323,5 +330,7 @@ The fields of a struct type follow the same rule: a field that `types.yaml` does
 - [Fragments](fragment.md) — fragment-level quantities of DIA features.
 - [Proteins](protein.md) — name, organism and sequence of each protein the dataset names.
 - [Proteoforms](proteoform.md) — canonical, isoform, variant and chain members of protein families.
+- [PrSM](prsm.md) — top-down proteoform-spectrum matches.
+- [Top-Down Proteoforms](proteoform-composition.md) — intact proteoforms quantified per run and label.
 - [API Views](views.md) — on-demand summaries derived by joining these views.
 - [Versioning](versioning.md) — the 1.1 flatten + primary-key changelog.

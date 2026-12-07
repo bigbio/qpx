@@ -6,7 +6,9 @@
 
 qpx defines a standardized Parquet-based format (QPX) for quantitative proteomics data and provides the `qpxc` command-line tool and a Python API to convert, query, transform, validate and migrate datasets.
 
-A QPX dataset is a folder of files named `{prefix}.{view}.{format}`, for example `PXD014414.feature.parquet`. The data views are psm, feature, pg (protein groups), mz (spectra), xic, pepmap, site, proteoform, protein and fragment; the metadata views are dataset, sample, run, ontology and provenance. Expression matrices are AnnData files (`.ae.h5ad`, `.de.h5ad`), and a conversion can write a MuData view (`.h5mu`).
+A QPX dataset is a folder of files named `{prefix}.{view}.{format}`, for example `PXD014414.feature.parquet`. The data views are psm, feature, pg (protein groups), mz (spectra), xic, pepmap, site, proteoform, protein, fragment, prsm and proteoform_composition. The metadata views are dataset, sample, run, ontology and provenance. Expression matrices are AnnData files (`.ae.h5ad`, `.de.h5ad`), and a conversion can write a MuData view (`.h5mu`).
+
+The top-down views are described at https://qpx.quantms.org/spec/prsm/ and https://qpx.quantms.org/spec/proteoform-composition/.
 
 ## Installation
 
@@ -29,6 +31,8 @@ qpxc convert spectronaut --report-path report.tsv --sdrf-file metadata.sdrf.tsv 
 qpxc convert proteome-discoverer --psm-file PSMs.txt --proteins-file Proteins.txt --input-files InputFiles.txt --output-folder qpx_output
 qpxc convert openms-consensus --consensusxml results.consensusXML --sdrf-file metadata.sdrf.tsv --output-folder qpx_output
 qpxc convert mzidentml --mzid-path results.mzid --output-folder qpx_output
+qpxc convert mzidentml --mzid-path top_down.mzid --top-down --output-folder qpx_output
+qpxc convert toppic --prsm-path results_prsm.xml --proteoform-path results_proteoform.xml --output-folder qpx_output
 qpxc convert quantms-msstats --msstats-file msstats_in.csv --sdrf-file metadata.sdrf.tsv --output-folder qpx_output
 qpxc convert cdap --psm-dir cdap_psm/ --output-folder qpx_output
 qpxc convert mz --mzml-dir mzml/ --output qpx_output/PXD014414.mz.parquet

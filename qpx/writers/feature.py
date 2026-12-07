@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from qpx.core.data import FeatureSchema
 from qpx.core.data.identity import derive_id
@@ -46,9 +47,25 @@ class FeatureWriter(BaseWriter):
     def _derive_columns(self, table: pa.Table) -> pa.Table:
         return fill_group_ids(fill_score_columns(table, FEATURE_SCORE_COLUMNS))
 
+    def _note_derived_rows(self, table: pa.Table) -> None:
+        """Count the unidentified rows, which derive their id from the composite as no producer id is given."""
+        super()._note_derived_rows(table)
+        if "peptidoform" not in table.column_names:
+            # derive_ids can receive only the identity columns, as in fragment conversion.
+            self._unidentified_fallback_count += table.num_rows
+            return
+        peptidoforms = table.column("peptidoform")
+        empty = pc.sum(pc.equal(peptidoforms, "")).as_py() or 0
+        self._unidentified_fallback_count += peptidoforms.null_count + empty
+
+    def _persisted_identity_values(self, table: pa.Table, fields: Sequence[str]) -> dict[str, list]:
+        """Include identification and producer-id namespace columns for the row-wise path."""
+        namespace = "quantification_unit_id" if "quantification_unit_id" in fields else "run_file_name"
+        return super()._persisted_identity_values(table, tuple(dict.fromkeys((*fields, "peptidoform", namespace))))
+
     def _should_override_provided_id(self, index: int, composite_values: dict[str, list]) -> bool:
         """Use the natural composite only for identified Features."""
-        return self._override_provided_ids and bool(composite_values["peptidoform"][index])
+        return self._identity.override_provided_ids and bool(composite_values["peptidoform"][index])
 
     def _identity_values(
         self,
@@ -65,7 +82,7 @@ class FeatureWriter(BaseWriter):
             not peptidoform and existing[index] is None for index, peptidoform in enumerate(peptidoforms)
         )
         ids = super()._identity_values(existing, composite_values, composite, cv_lists, id_field)
-        if not self._override_provided_ids:
+        if not self._identity.override_provided_ids:
             return ids
 
         for index, peptidoform in enumerate(peptidoforms):

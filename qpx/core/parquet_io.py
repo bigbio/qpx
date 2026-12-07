@@ -8,6 +8,17 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 
+def local_parquet_files(paths) -> list[Path]:
+    """The local Parquet files of *paths*: each file, and every file of a Hive-partitioned directory."""
+    files = []
+    for path in map(Path, paths):
+        if path.is_dir():
+            files += sorted(path.rglob("*.parquet"))
+        elif path.is_file():
+            files.append(path)
+    return files
+
+
 def read_parquet_metadata(file_path: str | Path) -> dict[str, str]:
     """Read key-value metadata from a Parquet file footer."""
     pf = pq.ParquetFile(file_path)

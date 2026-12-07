@@ -107,6 +107,7 @@ plugins:
 nav:
   - Introduction:
       - Home: index.md
+      - Quickstart: quickstart.md
       - Examples:
           - Overview: examples/index.md
           - Quick Start: examples/quickstart.md
@@ -134,10 +135,14 @@ nav:
           - Peptide-Protein Map: spec/pepmap.md
           - Modification Sites: spec/site.md
           - Proteoforms: spec/proteoform.md
+          - PrSM (top-down): spec/prsm.md
+          - Top-Down Proteoform Compositions: spec/proteoform-composition.md
           - Crosslinks (proposed): spec/crosslink.md
           - Proteins: spec/protein.md
           - Fragments: spec/fragment.md
           - API Views: spec/views.md
+          - Dataset Collections: spec/collection.md
+          - Collection Indexes: spec/collection-indexes.md
       - Expression Views:
           - AnnData Concepts: spec/anndata.md
           - Absolute Expression: spec/absolute.md
@@ -156,6 +161,7 @@ nav:
           - Versioning: spec/versioning.md
           - Producer Guide: spec/producer-guide.md
           - Tool Mappings: spec/tool-mappings.md
+          - Converter Coverage: spec/converter-coverage.md
           - Schemas: spec/schemas.md
           - Ontology Mapping: spec/ontology.md
   - API:

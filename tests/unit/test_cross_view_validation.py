@@ -17,8 +17,27 @@ import pytest
 from qpx.core.data.schema import ValidationResult
 from qpx.core.dataset_validation import _GROUPED_RUN_SAMPLE_MAPPING_SQL, _skipped_check_reason
 from qpx.dataset import Dataset
-from qpx.writers import DatasetWriter, FeatureWriter, MzWriter, PgWriter, PsmWriter, RunWriter
-from tests.conftest import make_dataset_record, make_feature_record, make_pg_record, make_psm_record, make_run_record
+from qpx.writers import (
+    DatasetWriter,
+    FeatureWriter,
+    FragmentWriter,
+    MzWriter,
+    PgWriter,
+    ProteoformWriter,
+    PsmWriter,
+    RunWriter,
+    SiteWriter,
+    XicWriter,
+)
+from tests.conftest import (
+    make_dataset_record,
+    make_feature_record,
+    make_pg_record,
+    make_psm_record,
+    make_run_record,
+    make_xic_record,
+)
+from tests.unit.test_site_proteoform import make_proteoform_record, make_site_record
 
 TMT = ("TMT126", "TMT127N", "TMT127C", "TMT128N")
 
@@ -282,6 +301,38 @@ def test_rows_naming_known_runs_pass_the_run_check(tmp_path, strict):
     for view in ("feature", "psm", "mz"):
         assert not _issues(results[view], "dangling_run_file_name")
         assert not [issue for issue in results[view].issues if issue.check.endswith("check_skipped")]
+
+
+def test_fragment_and_xic_rows_naming_an_unknown_run_are_errors(tmp_path):
+    """Fragments and traces name the run they were measured in, as features do."""
+    ds_dir = _write_run_keyed_dataset(tmp_path / "traces", feature_runs=[_run_name(0, 0)], psm_runs=[], mz_runs=[])
+    with FragmentWriter(ds_dir / "exp.fragment.parquet") as writer:
+        writer.write_batch(
+            [{"feature_id": 1, "run_file_name": "GHOST_RUN", "peptidoform": "PEPTIDEK", "charge": 2, "fragment_index": 1}]
+        )
+    with XicWriter(ds_dir / "exp.xic.parquet") as writer:
+        writer.write_batch([make_xic_record(1, run_file_name="GHOST_RUN")])
+    with Dataset(ds_dir) as ds:
+        results = ds.validate(structures=["fragment", "xic"])
+
+    for view in ("fragment", "xic"):
+        (dangling,) = _issues(results[view], "dangling_run_file_name")
+        assert dangling.message.startswith(f"1 {view} row(s) name 1 run_file_name value(s)"), view
+
+
+def test_sites_and_proteoforms_naming_an_unknown_grouped_run_are_errors(tmp_path):
+    """A site and a proteoform name the runs they span, as pg does."""
+    ds_dir = _write_dataset(tmp_path / "grouped", runs=_tmt_runs(1, 1), pg=[])
+    with SiteWriter(ds_dir / "exp.site.parquet") as writer:
+        writer.write_batch([make_site_record(grouped_runs=[_run_name(0, 0), "GHOST_RUN"])])
+    with ProteoformWriter(ds_dir / "exp.proteoform.parquet") as writer:
+        writer.write_batch([make_proteoform_record(grouped_runs=["GHOST_RUN"])])
+    with Dataset(ds_dir) as ds:
+        results = ds.validate(structures=["site", "proteoform"])
+
+    for view in ("site", "proteoform"):
+        (dangling,) = _issues(results[view], "dangling_grouped_run")
+        assert "GHOST_RUN" in dangling.message, view
 
 
 def test_dangling_run_message_counts_every_run_but_lists_five(tmp_path):

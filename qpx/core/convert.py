@@ -1,7 +1,10 @@
 """QueryResult — thin wrapper over DuckDB query results for materialization."""
 
-import pandas as pd
+from __future__ import annotations
+
 import pyarrow as pa
+
+from qpx.core.lazy_pandas import pd
 
 # Rows fetched per batch when a result is iterated.
 _BATCH_ROWS = 10_000

@@ -8,8 +8,8 @@ from qpx.converters.fragpipe.isobaric import load_channel_annotation, load_tmt_r
 from qpx.converters.fragpipe.pg_adapter import FragPipePgAdapter
 from qpx.converters.fragpipe.psm_adapter import FragPipePsmAdapter
 from qpx.converters.mappings import get_tool_meta
-from qpx.converters.orchestrator import BaseOrchestrator
-from qpx.core.constants import FEATURE, ONTOLOGY, PEPMAP, PG, PSM, RUN, SAMPLE
+from qpx.converters.orchestrator import BaseOrchestrator, newly_written_views, view_inodes
+from qpx.core.constants import FEATURE, PEPMAP, PG, PSM
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 
 logger = logging.getLogger(__name__)
@@ -53,21 +53,20 @@ class FragPipeConverter(BaseOrchestrator):
             raise ValueError("output_folder or output_directory required")
         out.mkdir(parents=True, exist_ok=True)
         prefix = output_prefix or "fragpipe"
+        earlier = view_inodes(out, prefix)
         if self._channels:
             if not psm_file:
                 raise ValueError("The annotation of a plex needs psm.tsv, whose spectrum ids name the plex's raw runs")
             experiment_to_runs = {prefix: plex_runs(str(psm_file))}
 
         ontology_entries: list[dict] = []
-        produced_structures: list[str] = []
 
         if psm_file:
             self._convert_psms(psm_file, out / f"{prefix}.psm.parquet", ontology_entries)
-            produced_structures.append(PSM)
             logger.info("FragPipe PSM conversion complete")
 
         if ion_file:
-            produced_structures += self._convert_features(
+            self._convert_features(
                 ion_file,
                 (psm_file, pg_file, sdrf_file),
                 (out, prefix),
@@ -84,15 +83,14 @@ class FragPipeConverter(BaseOrchestrator):
                 (experiment_to_runs, experiment_annotation_file),
                 ontology_entries,
             )
-            produced_structures.append(PG)
             logger.info("FragPipe PG conversion complete")
 
         if sdrf_file:
             self._convert_sdrf(sdrf_file, out / f"{prefix}.sample.parquet", out / f"{prefix}.run.parquet", ontology_entries)
 
-        self._write_conversion_metadata(out, prefix, produced_structures, project_accession, ontology_entries)
+        self._write_conversion_metadata(out, prefix, earlier, project_accession, ontology_entries)
 
-    def _build_provenance_records(self, structures: list[str]) -> list[dict]:
+    def _build_provenance_records(self, written: list[str]) -> list[dict]:
         """Build provenance records for FragPipe + QPX conversion steps."""
         return [
             {
@@ -104,7 +102,7 @@ class FragPipeConverter(BaseOrchestrator):
                 "tool_uri": None,
                 "parameters": None,
                 "config": None,
-                "output_views": structures,
+                "output_views": [view for view in written if view in (FEATURE, PEPMAP, PG, PSM)],
             },
             {
                 "step_order": 2,
@@ -115,7 +113,7 @@ class FragPipeConverter(BaseOrchestrator):
                 "tool_uri": None,
                 "parameters": None,
                 "config": None,
-                "output_views": structures + [SAMPLE, RUN, ONTOLOGY],
+                "output_views": written,
             },
         ]
 
@@ -130,11 +128,11 @@ class FragPipeConverter(BaseOrchestrator):
             ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=PSM))
             self._resolved_mappings_by_view[PSM] = adapter.get_resolved_columns()
 
-    def _convert_features(self, ion_file, sources, output, mapping, ontology_entries) -> list[str]:
+    def _convert_features(self, ion_file, sources, output, mapping, ontology_entries) -> None:
         """Write features, and the pepmap of their mapped proteins, using the supplied experiment mapping.
 
         The protein groups of ``pg_file`` give each feature its full group
-        membership. Returns the views written.
+        membership.
         """
         psm_file, pg_file, sdrf_file = sources
         out, prefix = output
@@ -156,9 +154,7 @@ class FragPipeConverter(BaseOrchestrator):
             )
             ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=FEATURE))
             self._resolved_mappings_by_view[FEATURE] = adapter.get_resolved_columns()
-            if adapter.write_pepmap(str(out / f"{prefix}.pepmap.parquet")):
-                return [FEATURE, PEPMAP]
-        return [FEATURE]
+            adapter.write_pepmap(str(out / f"{prefix}.pepmap.parquet"))
 
     def _convert_pg(self, pg_file, sdrf_file, output_path, mapping, ontology_entries):
         """Write protein groups using the supplied experiment mapping."""
@@ -189,7 +185,7 @@ class FragPipeConverter(BaseOrchestrator):
             ontology_entries.extend(conv.run_ontology_entries())
         logger.info("SDRF conversion complete")
 
-    def _write_conversion_metadata(self, out, prefix, produced_structures, project_accession, ontology_entries):
+    def _write_conversion_metadata(self, out, prefix, earlier, project_accession, ontology_entries):
         """Write field ontology, provenance, and dataset metadata."""
         for view_name, mappings in self._resolved_mappings_by_view.items():
             ontology_entries.extend(
@@ -201,7 +197,7 @@ class FragPipeConverter(BaseOrchestrator):
             )
 
         self._write_ontology(out, prefix, ontology_entries)
-        self._write_provenance(out, prefix, self._build_provenance_records(produced_structures))
+        self._write_provenance(out, prefix, self._build_provenance_records(newly_written_views(out, prefix, earlier)))
         self._write_dataset(
             out,
             prefix,

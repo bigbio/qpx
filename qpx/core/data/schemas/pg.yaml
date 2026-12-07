@@ -47,6 +47,11 @@ fields:
     type: "list<string>"
     required: true
     doc: "Raw files grouped into this quantification unit (fractions aggregated together; single-element for unfractionated/DIA)"
+  anchor_run:
+    type: string
+    nullable: true
+    optional: true
+    doc: "First run of grouped_runs, filled by the writer: a flat column for selecting runs by Parquet statistics and in readers that cannot filter a list. A fractionated unit is found by its first fraction only; use grouped_runs to find every unit holding a run."
 
   # Quality metrics
   global_qvalue:

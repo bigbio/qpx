@@ -10,7 +10,13 @@ import duckdb
 
 from qpx.core.anndata_validation import validate_anndata_view
 from qpx.core.data.schema import ValidationIssue, ValidationResult
-from qpx.core.data.validation import _LINK_CONTEXT_MESSAGE, _LINK_MEMBERSHIP_MESSAGE, _LINK_SQL, _issue
+from qpx.core.data.validation import (
+    _LINK_CONTEXT_MESSAGE,
+    _LINK_MEMBERSHIP_MESSAGE,
+    _LINK_SQL,
+    _issue,
+    prsm_proteoform_link_issues,
+)
 from qpx.core.files import sha256_file
 from qpx.core.label_validation import (
     _DANGLING_GROUPED_RUN_SQL,
@@ -34,8 +40,80 @@ from qpx.core.label_validation import (
     run_sample_issues,
 )
 from qpx.core.ontology_fields import ontology_field_issues
+from qpx.core.sql import sql_build
 
 _log = logging.getLogger("qpx.dataset")
+
+# Shape checks of the top-down views, as constant SQL templates over the view's
+# query, `$query`.
+_TOP_DOWN_SHAPE_SQL = {
+    "invalid_protein_span": (
+        "protein_end",
+        "SELECT count(*) FROM ($query) WHERE protein_start < 1 OR protein_end < protein_start "
+        "OR protein_end - protein_start + 1 <> length(sequence)",
+        "have a protein_start/protein_end that does not span their sequence",
+        ("protein_start", "protein_end", "sequence"),
+    ),
+    "modification_position_present": (
+        "modifications",
+        "SELECT count(*) FROM ($query) WHERE len(list_filter(coalesce(modifications, []), "
+        "lambda x: x.positions IS NOT NULL AND len(x.positions) > 0)) > 0",
+        "carry modification positions; the localisation belongs in mass_shifts",
+        ("modifications",),
+    ),
+    "invalid_mass_shift_range": (
+        "mass_shifts",
+        "SELECT count(*) FROM (SELECT v.sequence, UNNEST(v.mass_shifts) AS s FROM ($query) v "
+        "WHERE v.mass_shifts IS NOT NULL) t WHERE s.left_bp_pos < 1 OR s.right_bp_pos < s.left_bp_pos "
+        "OR s.right_bp_pos > length(sequence)",
+        "have a mass shift outside the proteoform or with a reversed range",
+        ("mass_shifts", "sequence"),
+    ),
+    "termini_flag_inconsistent": (
+        "termini_determined",
+        "SELECT count(*) FROM ($query) WHERE "
+        "((protein_start IS NULL OR protein_end IS NULL) AND coalesce(termini_determined, true)) "
+        "OR (protein_start IS NOT NULL AND protein_end IS NOT NULL AND termini_determined = false)",
+        "mark termini as determined that are not, or determine both and say they are not",
+        ("termini_determined", "protein_start", "protein_end"),
+    ),
+    "undetermined_termini_linked": (
+        "proteoform_composition_id",
+        "SELECT count(*) FROM ($query) WHERE termini_determined = false AND proteoform_composition_id IS NOT NULL",
+        "link to a proteoform composition although a terminus is undetermined",
+        ("termini_determined", "proteoform_composition_id"),
+    ),
+}
+
+
+def top_down_shape_issues(engine, query: str, view: str, columns: set[str], severity: str) -> list[ValidationIssue]:
+    """Issues for top-down rows of *query* whose termini, sequence or mass shifts do not agree.
+
+    The proteoform spans ``protein_start..protein_end`` inclusive, so the
+    sequence has ``protein_end - protein_start + 1`` residues; the composition
+    carries no positions (they are in ``mass_shifts``); and each mass shift is
+    1-based, ordered and inside the proteoform.
+    """
+    issues = []
+    for check, (column, template, what, needed) in _TOP_DOWN_SHAPE_SQL.items():
+        if not set(needed) <= columns:
+            continue
+        try:
+            count = engine.execute(sql_build(template, query=query)).fetchall()[0][0]
+        except duckdb.Error as exc:
+            reason = _skipped_check_reason(exc)
+            _log.warning("%s %s check could not run (%s): %s", view, check, reason, exc)
+            message = f"{view} {check} check could not run ({reason}): {exc}"
+            issues.append(
+                ValidationIssue(
+                    structure=view, check="referential_check_skipped", severity=severity, column=column, message=message
+                )
+            )
+            continue
+        if count:
+            message = f"{count} {view} row(s) {what}"
+            issues.append(ValidationIssue(structure=view, check=check, severity=severity, column=column, message=message))
+    return issues
 
 
 def _verify_one_file(
@@ -159,11 +237,6 @@ class _DatasetValidationMixin:
             for name in targets
         }
         present = {name for name in results if self._structures.get(name) is not None}
-        if "dataset" in present and (rows := self.dataset_meta.count()) != 1:
-            message = f"The dataset view describes one dataset, so it has one row; it has {rows}"
-            results["dataset"].issues.append(
-                ValidationIssue(structure="dataset", check="single_row", severity="error", column=None, message=message)
-            )
         self._check_run_resolution(results, present, strict=strict)
         self._check_cross_references(results, present, semantic=semantic, strict=strict)
         if structures is None and not self._is_s3:
@@ -198,8 +271,12 @@ class _DatasetValidationMixin:
             self._check_grouped_runs_referential(results["pg"], strict=strict)
             self._check_grouped_runs_sample_mapping(results["pg"], strict=strict)
             self._cross_view_issues(results["pg"], "fraction order", partial(fraction_order_issues, self._engine), strict)
-        # feature, psm and mz rows each name the run they were measured in, and
-        # each feature label must name exactly one sample of that run.
+        # A top-down proteoform, a site and a proteoform name the runs they span, like pg.
+        for view in ("proteoform_composition", "site", "proteoform"):
+            if view in present:
+                self._check_grouped_runs_referential(results[view], view=view, strict=strict)
+        # feature, psm, mz, prsm, fragment and xic rows each name the run they were
+        # measured in, and each feature label must name exactly one sample of that run.
         for view in _RUN_KEYED_VIEWS:
             if view in present:
                 self._check_run_file_names(view, results[view], strict=strict)
@@ -244,6 +321,13 @@ class _DatasetValidationMixin:
         for view in ("site", "proteoform"):
             if view in present:
                 self._check_pg_link(view, results[view], strict=strict)
+
+        # prsm.proteoform_id is the top-down PrSM -> proteoform reference: every
+        # populated id must resolve to a proteoform_composition row.
+        if {"prsm", "proteoform_composition"} <= present:
+            self._cross_view_issues(
+                results["prsm"], "proteoform link", partial(prsm_proteoform_link_issues, self._engine, severity), strict
+            )
 
     def _check_run_file_names(self, view: str, result: ValidationResult, *, strict: bool) -> None:
         """Flag ``run_file_name`` values of *view* that are not in run.run_file_name.
@@ -442,25 +526,25 @@ class _DatasetValidationMixin:
         psm_result.issues.extend(psm_reference_issues(dangling_feature_ids, desync, severity))
         feature_result.issues.extend(_feature_reference_issues(dangling_psm_ids, inverse_desync, severity))
 
-    def _check_grouped_runs_referential(self, pg_result: ValidationResult, *, strict: bool = False) -> None:
-        """Flag pg.grouped_runs values that are not present in run.run_file_name.
+    def _check_grouped_runs_referential(self, result: ValidationResult, *, view: str = "pg", strict: bool = False) -> None:
+        """Flag *view*.grouped_runs values that are not present in run.run_file_name.
 
-        Appends an ``error`` issue to *pg_result* for each dangling grouped-run
+        Appends an ``error`` issue to *result* for each dangling grouped-run
         token; each distinct token is looked up once. A query failure (e.g. a
         missing column) does not mask schema validation: it is reported as
         ``referential_check_skipped``.
         """
         try:
-            rows = self._engine.execute(_DANGLING_GROUPED_RUN_SQL).fetchall()
+            rows = self._engine.execute(_DANGLING_GROUPED_RUN_SQL[view]).fetchall()
         except duckdb.Error as exc:
             # Do not fail silently: a query error here can mean genuine schema
             # drift (a referenced pg/run column was removed/renamed), which is how
             # the last release's bug hid. Surface it in the validation result.
             reason = _skipped_check_reason(exc)
-            _log.warning("pg grouped_runs referential check could not run (%s): %s", reason, exc)
-            pg_result.issues.append(
+            _log.warning("%s grouped_runs referential check could not run (%s): %s", view, reason, exc)
+            result.issues.append(
                 ValidationIssue(
-                    structure="pg",
+                    structure=view,
                     check="referential_check_skipped",
                     severity="error" if strict else "warning",
                     column=None,
@@ -470,9 +554,9 @@ class _DatasetValidationMixin:
             return
 
         for (grouped_run,) in rows:
-            pg_result.issues.append(
+            result.issues.append(
                 ValidationIssue(
-                    structure="pg",
+                    structure=view,
                     check="dangling_grouped_run",
                     severity="error",
                     column="grouped_runs",

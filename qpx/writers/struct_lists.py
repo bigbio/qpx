@@ -56,23 +56,28 @@ def _pack_column(column: pa.ListArray, layout: list[dict], field: pa.Field, sour
     lengths = pc.fill_null(pc.call_function("list_value_length", [column]), 0).to_numpy()
     parents = np.repeat(np.arange(len(column)), lengths)
     codes = codes.to_numpy()
-    children = []
-    for code, child in enumerate(field.type):
-        positions = np.flatnonzero(codes == code)
-        rows = parents[positions]
-        if (np.diff(rows) == 0).any():
-            raise ValueError(f"{source} {field.name}: duplicate name {child.name!r} in one row")
-        indices = np.full(len(column), -1, dtype=np.int64)
-        indices[rows] = positions
-        children.append(pc.take(values, pa.array(indices, mask=indices < 0)))
+    # Row r of field c takes entry indices[c, r]; -1 where the row has no such entry.
+    indices = np.full((field.type.num_fields, len(column)), -1, dtype=np.int32 if len(codes) < 2**31 else np.int64)
+    indices[codes, parents] = np.arange(len(codes))
+    if np.count_nonzero(indices >= 0) != len(codes):
+        for code, child in enumerate(field.type):
+            if (np.diff(parents[codes == code]) == 0).any():
+                raise ValueError(f"{source} {field.name}: duplicate name {child.name!r} in one row")
+    children = [pc.take(values, pa.array(row, mask=row < 0)) for row in indices]
     return pa.StructArray.from_arrays(children, fields=list(field.type), mask=column.is_null())
 
 
 def pack_struct_lists(table: pa.Table, schema: pa.Schema, layouts: dict[str, list[dict]], source: str) -> pa.Table:
-    """Apply the selected layouts while keeping every other column as supplied."""
+    """Apply the selected layouts while keeping every other column as supplied.
+
+    A column already in its fixed struct is kept too, in one chunk as packing
+    gives it: chunk boundaries move the Parquet page and dictionary breaks.
+    """
     for column, layout in layouts.items():
         index = table.schema.get_field_index(column)
         field = schema.field(column)
-        packed = _pack_column(table.column(index).combine_chunks(), layout, field, source)
-        table = table.set_column(index, field, packed)
+        values = table.column(index).combine_chunks()
+        if not layout or values.type != field.type:
+            values = _pack_column(values, layout, field, source)
+        table = table.set_column(index, field, values)
     return table

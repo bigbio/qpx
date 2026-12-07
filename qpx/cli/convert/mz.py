@@ -8,7 +8,7 @@ from typing import Optional
 
 import click
 
-from .options import _verbose_option
+from .options import _ms_levels, _verbose_option
 from .postprocess import _describe_in_dataset
 
 
@@ -29,13 +29,14 @@ from .postprocess import _describe_in_dataset
 @click.option(
     "--ms-levels",
     default=None,
+    callback=_ms_levels,
     help="Comma-separated MS levels to include (e.g. '2' or '1,2'). Default: all levels.",
 )
 @_verbose_option
 def convert_mz_cmd(
     mzml_dir: Path,
     output: Path,
-    ms_levels: Optional[str],
+    ms_levels: Optional[list[int]],
     verbose: bool,
 ):
     """Convert a directory of mzML spectra to a QPX mz view (full spectra).
@@ -64,14 +65,12 @@ def convert_mz_cmd(
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
-    levels = [int(x.strip()) for x in ms_levels.split(",")] if ms_levels else None
-
     output.parent.mkdir(parents=True, exist_ok=True)
 
     from qpx.transforms.spectra_mapping import SpectraMappingTransform
 
     mapper = SpectraMappingTransform(mzml_directory=mzml_dir)
-    mapper.write_mz_parquet_from_dir(output, ms_levels=levels)
+    mapper.write_mz_parquet_from_dir(output, ms_levels=ms_levels)
     _describe_in_dataset(output, "mz")
 
     click.echo(f"mz conversion complete. Output: {output}")

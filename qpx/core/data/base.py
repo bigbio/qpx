@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterator
 
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -18,9 +17,10 @@ from qpx.core.data.footer_validation import (
     undeclared_column_issues,
 )
 from qpx.core.data.label_validation import label_vocabulary_issues
-from qpx.core.data.schema import ValidationResult, pg_quantity_issues, pg_referential_issues_from_query
+from qpx.core.data.schema import _SCAN_FORMAT_VIEWS, ValidationResult, pg_quantity_issues, pg_referential_issues_from_query
 from qpx.core.engine import DuckDBEngine, create_engine
-from qpx.core.parquet_io import read_parquet_metadata
+from qpx.core.lazy_pandas import pd
+from qpx.core.parquet_io import local_parquet_files, read_parquet_metadata
 from qpx.core.query import LazyQuery, _escape_sql_string
 from qpx.core.sql import sql_build, validate_identifier
 
@@ -82,6 +82,11 @@ class BaseStructure:
     @classmethod
     def schema(cls) -> pa.Schema:
         return cls._schema_class.get_arrow_schema()
+
+    @classmethod
+    def view_name(cls) -> str:
+        """The QPX view the structure reads, such as ``feature``."""
+        return cls._schema_class.view_name
 
     # --- Lazy query building (delegates to core.query.LazyQuery) ---
     def select(self, *columns: str) -> BaseStructure:
@@ -169,18 +174,19 @@ class BaseStructure:
         query = self._query.build_sql()
         schema = self._engine.connection.sql(sql_build("SELECT * FROM ($query) LIMIT 0", query=query)).to_arrow_table().schema
         # DuckDB drops footer metadata, so the footers are read from the local files.
-        footers = [(str(path), pq.read_metadata(path).metadata or {}) for path in self._file_paths if Path(path).is_file()]
-        # A single PSM file has one format; never apply the first shard's
+        footers = [(str(path), pq.read_metadata(path).metadata or {}) for path in local_parquet_files(self._file_paths)]
+        # A single PSM or PrSM file has one format; never apply the first shard's
         # declaration to a union of several files.
-        if view.view_name == "psm" and len(self._file_paths) == 1 and footers:
+        if view.view_name in _SCAN_FORMAT_VIEWS and len(footers) == 1:
             scan_format = footers[0][1].get(b"scan_format")
             if scan_format:
                 schema = schema.with_metadata({**(schema.metadata or {}), b"scan_format": scan_format})
         # Whole-view queries run before the batches stream: a new query on the
         # connection would end the stream.
         keys = None
-        if set(view.primary_key) <= set(schema.names):
-            columns = ", ".join(validate_identifier(name) for name in view.primary_key)
+        key_columns = view.key_columns(schema.names)
+        if key_columns:
+            columns = ", ".join(validate_identifier(name) for name in key_columns)
             keys = self._engine.connection.sql(
                 sql_build("SELECT $columns FROM ($query)", columns=columns, query=query)
             ).to_arrow_table()
@@ -193,6 +199,10 @@ class BaseStructure:
         referential += duplicate_composite_issues(self._engine, query, view, schema.names, footers, severity)
         if view.view_name == "pg":
             referential += self._pg_view_issues(query, set(schema.names), severity)
+        if view.view_name in ("prsm", "proteoform_composition"):
+            from qpx.core.dataset_validation import top_down_shape_issues
+
+            referential += top_down_shape_issues(self._engine, query, view.view_name, set(schema.names), severity)
         # Only the columns the row checks read are streamed; the constant keeps the
         # select valid for a view that has none of them.
         columns = ", ".join(["1 AS _validation_row", *map(validate_identifier, view.validation_columns(schema))])
@@ -219,7 +229,9 @@ class BaseStructure:
     # --- Parquet metadata (delegates to core.parquet_io) ---
     @property
     def file_metadata(self) -> dict[str, str]:
-        return read_parquet_metadata(self._file_path)
+        # A Hive-partitioned view is a directory: its files carry the footer of the writer that wrote them.
+        files = local_parquet_files([self._file_path])
+        return read_parquet_metadata(files[0] if files else self._file_path)
 
     # --- Internals ---
     def _with_query(self, new_query: LazyQuery) -> BaseStructure:
@@ -240,8 +252,12 @@ class BaseStructure:
             return "run_file_name"
         if "sample_accession" in common:
             return "sample_accession"
+        # The id column one view names of the other is their foreign key (prsm.proteoform_composition_id).
+        for view in (other.view_name(), self.view_name()):
+            if f"{view}_id" in common:
+                return f"{view}_id"
         if common:
-            return next(iter(common))
+            return min(common)
         raise ValueError("No common column found for auto-join. Specify 'on' explicitly.")
 
     def __repr__(self):

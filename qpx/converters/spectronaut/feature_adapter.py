@@ -22,7 +22,7 @@ from qpx.converters.fragments import write_fragment_view
 from qpx.converters.localization import LOCALIZATION_SCORE, localize_modifications
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.spectronaut.base_adapter import SpectronautBaseAdapter
-from qpx.converters.spectronaut.constants import localization_sites, to_modifications, to_proforma
+from qpx.converters.spectronaut.constants import localization_sites, to_proforma
 from qpx.converters.spectronaut.fragments import fragment_sql
 from qpx.converters.spectronaut.report_layout import channel_columns, channel_labels
 from qpx.converters.utils import pg_accessions_array
@@ -134,7 +134,7 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
         self._load_channel_labels(report_cols, sdrf_path)
 
         # 4. Pre-compute precursors: DuckDB temp table + Python modifications dict
-        mods_lookup = self._register_precursor_lookup(self._resolved, enzyme_name, to_proforma, to_modifications)
+        mods_lookup = self._register_precursor_lookup(self._resolved, enzyme_name, to_proforma)
 
         # 5. Get target Arrow schema
         target_schema = FeatureSchema.get_arrow_schema()

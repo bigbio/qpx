@@ -17,7 +17,9 @@ import pyarrow.parquet as pq
 from qpx.converters.channel_labels import normalize_label
 from qpx.converters.ontology_util import dedupe_ontology_entries, reconcile_ontology_entries, refresh_ontology_entries
 from qpx.converters.ptm import _add_nterm_dash, _unimod_title_of, name_to_unimod, normalize_peptidoform
+from qpx.converters.sdrf import _SAMPLE_TERM_FIELDS, _is_sentinel, _joined_terms, _sample_term
 from qpx.converters.utils import canonical_accession
+from qpx.core.data import SampleSchema
 from qpx.core.engine import create_connection
 from qpx.core.scores import field_ontology_entries
 from qpx.core.semantic_validation import _CANONICAL, _TAGS
@@ -45,7 +47,13 @@ _BATCH_ROWS = 50_000
 # Derived again from the rewritten rows, and computed links that are not stored any more.
 _DROPPED_ID_COLUMNS = ("feature_id", "psm_id", "pg_id", "psm_ids", "pg_ids")
 # The columns that hold another view's ids and follow them; the feature's own links are dropped.
-_ID_REFERENCES = {view: columns for view, columns in ID_REFERENCES.items() if view != "feature"}
+# Only the ids of _DROPPED_ID_COLUMNS are derived again: a reference to another view's id
+# (prsm.proteoform_id, the proteoform_composition id) keeps its value, as that id does.
+_ID_REFERENCES = {
+    view: {column: referenced for column, referenced in columns.items() if referenced in ORDINAL_IDS}
+    for view, columns in ID_REFERENCES.items()
+    if view != "feature"
+}
 # The feature composite each producer declares (docs/spec/identity.md), by footer `creator`.
 _PRODUCER_FEATURE_COMPOSITES = {
     "diann": ("peptidoform", "charge", "run_file_name", "is_decoy", "is_library_decoy"),
@@ -116,12 +124,13 @@ def _batches(path: Path):
         source.close()
 
 
-def _keep_schema_fields(writer, records: list[dict]) -> list[dict]:
-    """Drop columns the current schema no longer has, naming them once."""
+def _keep_schema_fields(writer, records: list[dict], named: set[str]) -> list[dict]:
+    """Drop columns the current schema no longer has, naming those not in *named* and adding them to it."""
     names = set(writer.arrow_schema.names)
     dropped = {key for record in records for key in record} - names
-    if dropped:
-        logger.warning("Dropping columns outside the schema: %s", sorted(dropped))
+    if dropped - named:
+        logger.warning("Dropping columns outside the schema: %s", sorted(dropped - named))
+        named |= dropped
     return [{key: value for key, value in record.items() if key in names} for record in records]
 
 
@@ -273,6 +282,65 @@ def _mz_row(record: dict) -> dict:
     return {**record, "scan": [scan] if isinstance(scan, int) else scan}
 
 
+# The SDRF converter kept characteristics[cellosaurus accession] as an extra sample column.
+_CELLOSAURUS = "cellosaurus_accession"
+_SAMPLE_FIELDS = frozenset(SampleSchema.get_arrow_schema().names)
+# A key of an SDRF term, such as the AC= of NT=Homo sapiens;AC=NCBITaxon:9606.
+_TERM_KEY = re.compile(r"[A-Z]{2}=")
+# The separator of the keys of an SDRF cell, a ';' without the space of the old join.
+_KEY_SEPARATOR = re.compile(r";(?! )")
+
+
+def _old_cells(value: str) -> list[str]:
+    """The SDRF cells an old conversion joined with ``; `` into *value*, kept as the SDRF gave them.
+
+    When the cells separate their keys with ``;`` alone, every ``; `` is a join, whichever key a cell gives
+    first. Otherwise a key such as ``AC=`` belongs to the term before it unless that term has the key already.
+    """
+    if _KEY_SEPARATOR.search(value):
+        return [cell for cell in (cell.strip() for cell in value.split("; ")) if cell]
+    cells: list[list[str]] = []
+    for part in filter(None, (part.strip() for part in value.split(";"))):
+        key = _TERM_KEY.match(part)
+        term = cells[-1] if cells and _TERM_KEY.match(cells[-1][0]) else None
+        if key and term and not any(given.startswith(key.group()) for given in term):
+            term.append(part)
+        else:
+            cells.append([part])
+    return [";".join(cell) for cell in cells]
+
+
+def _split_terms(row: dict, name: str, *, omit_sentinels: bool) -> None:
+    """Write the names of a value holding SDRF terms to *name* and their accessions to its companion, as a conversion does."""
+    value = row.get(name)
+    if not isinstance(value, str) or "NT=" not in value:
+        return
+    row[name], accession = _joined_terms((_sample_term(cell, None) for cell in _old_cells(value)), omit_sentinels=omit_sentinels)
+    if accession is not None:
+        row[f"{name}_accession"] = accession
+
+
+def _sample_row(record: dict) -> dict:
+    """A sample's terms are split into names and accessions, and its old ``cellosaurus_accession`` moves.
+
+    Conversions before specification 1.4 kept a term as the SDRF gave it, such as
+    ``NT=Homo sapiens;AC=NCBITaxon:9606``; the characteristics outside the schema are terms too,
+    the factor values are not. The old ``cellosaurus_accession`` becomes ``cell_line_accession`` for a
+    sample with one cell line: the old converter collected the accessions apart from the ``cell_line``
+    names and dropped missing ones, so with several names it cannot tell which accession belongs to which name.
+    """
+    row = dict(record)
+    for name in list(row):
+        if name in _SAMPLE_TERM_FIELDS or (name not in _SAMPLE_FIELDS and not name.startswith("factor_")):
+            _split_terms(row, name, omit_sentinels=name not in _SAMPLE_TERM_FIELDS)
+    accession = row.pop(_CELLOSAURUS, None)
+    if _is_sentinel(accession) or not _is_sentinel(row.get("cell_line_accession")):
+        return row
+    if "; " not in (row.get("cell_line") or "") and "; " not in accession:
+        row["cell_line_accession"] = accession
+    return row
+
+
 _ROW_MIGRATIONS = {
     "feature": lambda record: [_identity_row(record)],
     "psm": lambda record: [_psm_row(record)],
@@ -280,6 +348,7 @@ _ROW_MIGRATIONS = {
     "run": lambda record: [_run_row(record)],
     "dataset": lambda record: [_dataset_row(record)],
     "mz": lambda record: [_mz_row(record)],
+    "sample": lambda record: [_sample_row(record)],
 }
 
 
@@ -329,7 +398,11 @@ def _extra_column_options(writer_class, source: Path) -> dict:
     """The writer option keeping the source columns outside the schema, such as the SDRF characteristics of a sample."""
     schema = writer_class.view_schema()
     known = set(schema.get_arrow_schema().names)
-    extra = [name for name in pq.read_schema(source).names if name not in known]
+    names = pq.read_schema(source).names
+    if schema.view_name == "sample":
+        # With the accessions split from the values of the characteristics outside the schema.
+        names = list(dict.fromkeys(name for record in pq.read_table(source).to_pylist() for name in _sample_row(record)))
+    extra = [name for name in names if name not in known and name != _CELLOSAURUS]
     refused = schema.undeclared_columns(extra)
     kept = [name for name in extra if name not in refused]
     if not kept:
@@ -454,6 +527,7 @@ def _migrate_view(view: str, source: Path, target: Path, ids: dict[str, dict[int
     old_ids = []
     rows = source_rows = 0
     options = {**_writer_options(view, footer), **_extra_column_options(writer_class, source)}
+    dropped: set[str] = set()
     with writer_class(target, **options) as writer:
         # Added before the rows, the keys are in the Arrow schema too.
         if kept := _kept_footer(footer):
@@ -464,7 +538,7 @@ def _migrate_view(view: str, source: Path, target: Path, ids: dict[str, dict[int
             _follow_ids(pairs, references, keep_ids)
             if track:
                 old_ids.extend(record.get(ORDINAL_IDS[view]) for record, _ in pairs)
-            writer.write_batch(_keep_schema_fields(writer, [row for _, row in pairs]))
+            writer.write_batch(_keep_schema_fields(writer, [row for _, row in pairs], dropped))
             rows += len(pairs)
             source_rows += len(records)
     if view == "feature" and source_rows > rows:

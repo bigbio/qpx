@@ -9,7 +9,7 @@ import click
 
 from qpx.cli.resources import convert_resource_options
 
-from .options import _dataset_metadata_options, _output_folder_option, _verbose_option
+from .options import _dataset_metadata_options, _max_cpus_option, _max_memory_option, _output_folder_option, _verbose_option
 from .postprocess import _finish_conversion
 
 
@@ -33,9 +33,15 @@ from .postprocess import _finish_conversion
 )
 @click.option(
     "--include-spectra",
-    help="Attach mz_array and intensity_array from MGF to PSM records",
+    help="Attach mz_array and intensity_array from MGF to PSM records (bottom-up) or from the mzML of each SpectraData location to prsm records (--top-down)",
     is_flag=True,
     default=False,
+)
+@click.option(
+    "--mzml-dir",
+    help="Directory holding the mzML files of a top-down file, when their SpectraData locations are not readable (with --top-down --include-spectra)",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=None,
 )
 @click.option(
     "--rank1-only",
@@ -44,9 +50,17 @@ from .postprocess import _finish_conversion
     default=False,
 )
 @click.option(
+    "--top-down",
+    help="Top-down results: write the prsm and proteoform_composition views instead of psm, pg and pepmap",
+    is_flag=True,
+    default=False,
+)
+@click.option(
     "--project-accession",
     help="PRIDE / ProteomeXchange accession (e.g. PXD054720)",
 )
+@_max_memory_option
+@_max_cpus_option
 @convert_resource_options
 @_verbose_option
 @_dataset_metadata_options
@@ -98,6 +112,30 @@ def convert_mzidentml_cmd(**kwargs):
 
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
+    if kwargs["top_down"] and mgf_path is not None:
+        raise click.UsageError("--mgf-path reads bottom-up spectra; a --top-down conversion takes its spectra from mzML")
+    if kwargs["mzml_dir"] is not None and not (kwargs["top_down"] and include_spectra):
+        raise click.UsageError("--mzml-dir is read only with --top-down --include-spectra")
+
+    if kwargs["top_down"]:
+        from qpx.converters.mzidentml.topdown import MzIdentMLTopDownConverter
+        from qpx.core.memory import active_limit, hold_less_freed_memory
+
+        # No estimate of a top-down peak to check the limit against: keep to two arenas, as the commands without one do.
+        if active_limit() is not None:
+            hold_less_freed_memory()
+        MzIdentMLTopDownConverter().convert(
+            mzid_path=mzid_path,
+            output_folder=output_folder,
+            output_prefix=output_prefix,
+            rank1_only=kwargs["rank1_only"],
+            include_spectra=include_spectra,
+            mzml_dir=kwargs["mzml_dir"],
+            project_accession=project_accession,
+        )
+        _finish_conversion(output_folder, output_prefix, project_accession, metadata)
+        click.echo(f"Top-down mzIdentML conversion complete. Output: {output_folder}")
+        return
 
     from qpx.converters.mzidentml.converter import MzIdentMLConverter
 

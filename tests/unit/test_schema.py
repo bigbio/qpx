@@ -1,11 +1,13 @@
 """Tests for QPX schema layer: FieldDef, ViewSchema, and all schema classes."""
 
 import pyarrow as pa
+import pytest
 
 from qpx.core.data import (
     DatasetSchema,
     FeatureSchema,
     FieldDef,
+    FragmentSchema,
     MzSchema,
     OntologySchema,
     PgSchema,
@@ -83,11 +85,11 @@ def test_field_def():
 
 
 def test_view_schema_basic():
-    """ViewSchema: arrow schema, iter_fields, field names match, is_optional."""
+    """ViewSchema: arrow schema, field definitions, field names match, is_optional."""
     schema = FeatureSchema.get_arrow_schema()
     assert isinstance(schema, pa.Schema)
 
-    fields = list(FeatureSchema._iter_fields())
+    fields = list(FeatureSchema._fields.items())
     assert len(fields) > 0
     for name, field in fields:
         assert isinstance(name, str)
@@ -95,8 +97,7 @@ def test_view_schema_basic():
 
     # Field names match
     field_names_from_schema = set(schema.names)
-    field_names_from_iter = {name for name, _ in FeatureSchema._iter_fields()}
-    assert field_names_from_schema == field_names_from_iter
+    assert field_names_from_schema == {name for name, _ in fields}
 
     # is_optional
     assert FeatureSchema._is_optional("pg_global_qvalue") is True
@@ -207,6 +208,22 @@ def test_mz_and_psm_with_optional_columns_absent():
         for strict in (False, True):
             issues = schema_class.validate_full(table, strict=strict).issues
             assert not any(issue.check == "missing_column" for issue in issues)
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_fragment_key_without_an_optional_column_is_checked(duplicate):
+    """A fragment file without its optional label column is keyed on the key columns it has, label being null in every row."""
+    fields = [f for f in FragmentSchema.get_arrow_schema() if f.name != "label"]
+    arrays = {
+        f.name: (pa.nulls(2, type=f.type) if f.nullable else pa.array([_placeholder(f.type)] * 2, type=f.type)) for f in fields
+    }
+    if not duplicate:
+        arrays["fragment_index"] = pa.array([1, 2], type=FragmentSchema.get_arrow_schema().field("fragment_index").type)
+    table = pa.table(arrays, schema=pa.schema(fields))
+
+    issues = FragmentSchema.validate_full(table, strict=True).issues
+
+    assert any(issue.check == "duplicate_pk" and issue.severity == "error" for issue in issues) == duplicate
 
 
 def test_all_schemas_have_valid_primary_keys():

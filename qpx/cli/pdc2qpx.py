@@ -7,6 +7,7 @@ from pathlib import Path
 
 import click
 
+from qpx.cli.convert.options import _ms_levels
 from qpx.cli.resources import convert_resource_options
 
 
@@ -44,6 +45,7 @@ from qpx.cli.resources import convert_resource_options
 @click.option(
     "--ms-levels",
     default=None,
+    callback=_ms_levels,
     help="MS levels for the mz view (e.g. '2' or '1,2'). Default: all levels.",
 )
 @click.option("--max-cpus", type=int, help="Threads for the CDAP conversion")
@@ -100,8 +102,6 @@ def pdc2qpx_cmd(**kwargs):
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
-    levels = [int(x.strip()) for x in ms_levels.split(",")] if ms_levels else None
-
     from qpx.pipeline.pdc2qpx import parse_accessions, run_pdc2qpx, run_pdc2qpx_batch
 
     studies = parse_accessions(accession)
@@ -109,7 +109,7 @@ def pdc2qpx_cmd(**kwargs):
     common = {
         "include_spectra": include_spectra,
         "include_metadata": not no_metadata,
-        "ms_levels": levels,
+        "ms_levels": ms_levels,
         "max_cpus": max_cpus,
         "max_memory": max_memory,
         "skip_download": skip_download,

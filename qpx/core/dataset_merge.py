@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 
 from qpx._version import __version__
 from qpx.core.data.schema import SOURCE_DATASET_COLUMN
+from qpx.core.parquet_io import local_parquet_files
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
 from qpx.writers.xic import XIC_FOOTER_KEYS
@@ -27,19 +28,32 @@ ON_COLLISION = ("error", "namespace", "dedupe-identical")
 SOURCE_COLUMN = SOURCE_DATASET_COLUMN
 _BATCH_ROWS = 100_000
 _METADATA_VIEWS = ("dataset", "ontology", "provenance", "pepmap", "protein")
+# Writers rebuild these columns from grouped_runs and pg_accessions.
+_REBUILT_COLUMNS = {"pg": {"anchor_run", "pg_group_id"}, "feature": {"pg_group_id"}}
 _RUN_VIEWS = {
     "feature": "run_file_name",
     "psm": "run_file_name",
     "mz": "run_file_name",
     "fragment": "run_file_name",
+    "prsm": "run_file_name",
     "run": "run_file_name",
     "xic": "run_file_name",
     "pg": "unnest(grouped_runs)",
     "site": "unnest(grouped_runs)",
     "proteoform": "unnest(grouped_runs)",
+    "proteoform_composition": "unnest(grouped_runs)",
 }
 # Namespacing: every id and every name that links rows of one source to each other.
-_NAMESPACED_IDS = ("feature_id", "psm_id", "pg_id", "site_id", "proteoform_id", "best_psm_id", "fragment_id")
+_NAMESPACED_IDS = (
+    "feature_id",
+    "psm_id",
+    "pg_id",
+    "site_id",
+    "proteoform_id",
+    "proteoform_composition_id",
+    "prsm_id",
+    "best_psm_id",
+)
 _NAMESPACED_ID_LISTS = ("psm_ids", "pg_ids", "feature_ids")
 _NAMESPACED_NAMES = (
     "run_file_name",
@@ -100,7 +114,12 @@ class _Merge:
 
     def _columns(self, name: str, index: int) -> list[str]:
         """The columns of a source's view."""
-        return [row[0] for row in self._conn.execute(sql_build("DESCRIBE $view", view=_quoted(f"{name}_{index}"))).fetchall()]
+        return list(self._column_types(name, index))
+
+    def _column_types(self, name: str, index: int) -> dict[str, str]:
+        """The columns and DuckDB types of a source's view."""
+        rows = self._conn.execute(sql_build("DESCRIBE $view", view=_quoted(f"{name}_{index}"))).fetchall()
+        return {row[0]: row[1] for row in rows}
 
     def _writer_class(self, name: str):
         return self._datasets[0].writer_for(name)[0]
@@ -110,10 +129,49 @@ class _Merge:
 
     # --- Collisions ---
 
-    def _key_sql(self, name: str) -> str:
-        """The view's primary key columns, as SQL."""
-        view = self._writer_class(name).view_schema()
-        return ", ".join(_quoted(column) for column in view.primary_key)
+    def _key_types(self, name: str) -> dict[str, str]:
+        """The primary-key columns some source of view *name* has, with their types.
+
+        An optional key column a file leaves out, as a fragment's label, is null in every row of it; one that no
+        source has is null everywhere and tells no rows apart, so it is left out.
+        """
+        present: dict[str, str] = {}
+        for index in self._sources(name):
+            for column, dtype in self._column_types(name, index).items():
+                present.setdefault(column, dtype)
+        return {column: present[column] for column in self._writer_class(name).view_schema().primary_key if column in present}
+
+    def _key_values(self, name: str, index: int) -> list[str]:
+        """A source's primary-key values as SQL, in one order for every source; a key column it lacks is null."""
+        columns = self._column_types(name, index)
+        return [
+            _quoted(column) if column in columns else f"CAST(NULL AS {dtype})" for column, dtype in self._key_types(name).items()
+        ]
+
+    def _key_value(self, name: str, index: int) -> str:
+        """A source's primary key as one SQL value: its column, or the columns of a composite key in a row."""
+        values = self._key_values(name, index)
+        return values[0] if len(values) == 1 else f"row({', '.join(values)})"
+
+    def _key_sql(self, name: str, index: int) -> str:
+        """A source's primary-key columns as a SELECT list, every source's under the same names."""
+        return ", ".join(
+            f"{value} AS {_quoted(column)}" for column, value in zip(self._key_types(name), self._key_values(name, index))
+        )
+
+    def _key_match(self, name: str, left: str, right: str, left_index: int | None = None) -> str:
+        """The join condition of equal primary keys of *left* and *right*; a null key column, as a fragment ion_type, matches.
+
+        *left_index* names the source whose own rows *left* is, so a key column it lacks is null there.
+        """
+        columns = self._key_types(name)
+        lacking = set() if left_index is None else set(columns) - set(self._columns(name, left_index))
+        return " AND ".join(
+            f"{right}.{_quoted(column)} IS NULL"
+            if column in lacking
+            else f"{left}.{_quoted(column)} IS NOT DISTINCT FROM {right}.{_quoted(column)}"
+            for column in columns
+        )
 
     def _shared(self, values_sql: dict[int, str]) -> tuple[int, list[str]]:
         """The values seen in more than one source, as (count, examples)."""
@@ -131,7 +189,7 @@ class _Merge:
     def _run_values(self, views: list[str], index: int) -> str | None:
         """SQL of the run names a source has in *views*, if any."""
         parts = [
-            f'SELECT {expression} FROM "{name}_{index}"'
+            sql_build("SELECT $expression FROM $view", expression=expression, view=_quoted(f"{name}_{index}"))
             for name, expression in _RUN_VIEWS.items()
             if name in views and index in self._sources(name)
         ]
@@ -147,12 +205,15 @@ class _Merge:
         for name in views:
             if name in _METADATA_VIEWS:
                 continue
-            key = self._key_sql(name)
-            if "," in key:
-                continue
-            count, examples = self._shared({i: f'SELECT {key} FROM "{name}_{i}"' for i in self._sources(name)})
+            primary_key = self._writer_class(name).view_schema().primary_key
+            count, examples = self._shared(
+                {
+                    i: sql_build("SELECT $key FROM $view", key=self._key_value(name, i), view=_quoted(f"{name}_{i}"))
+                    for i in self._sources(name)
+                }
+            )
             if count:
-                found.append(f"{count} {key.strip(chr(34))} value(s) in {name}, e.g. {examples}")
+                found.append(f"{count} {', '.join(primary_key)} value(s) in {name}, e.g. {examples}")
         return found
 
     # --- Row sources ---
@@ -180,19 +241,19 @@ class _Merge:
                 parts.append(f"list_transform({quoted}, lambda value: {prefix} || value) AS {quoted}")
             elif column == "samples":
                 parts.append(
-                    f"list_transform({quoted}, lambda value: struct_pack("
-                    f"sample_accession := {prefix} || value.sample_accession, label := value.label, "
-                    "biological_replicate := value.biological_replicate, "
-                    f"technical_replicate := value.technical_replicate)) AS {quoted}"
+                    f"list_transform({quoted}, lambda value: struct_update(value, "
+                    f"sample_accession := {prefix} || value.sample_accession)) AS {quoted}"
                 )
             else:
                 parts.append(quoted)
         return ", ".join(parts)
 
     def _rows_sql(self, name: str, index: int) -> str:
-        """SQL of a source's rows as they are written."""
+        """SQL of a source's rows as they are written; a merged source keeps its own source_dataset values."""
         columns = self._columns(name, index)
         select = self._namespaced_select(columns, index) if self._on_collision == "namespace" else "*"
+        if SOURCE_COLUMN in columns:
+            return sql_build("SELECT $select FROM $view", select=select, view=_quoted(f"{name}_{index}"))
         return sql_build(
             "SELECT $select, $label AS $column FROM $view",
             select=select,
@@ -203,20 +264,23 @@ class _Merge:
 
     def _deduplicated_rows(self, name: str, index: int, first: bool) -> str:
         """Rows of a source not already written; a key seen with different values raises."""
-        key = self._key_sql(name)
+        key = self._key_sql(name, index)
         seen = _quoted(f"merge_seen_{name}")
         source = _quoted(f"{name}_{index}")
+        values = self._comparison_values(name, index)
         if first:
-            create_seen = "CREATE OR REPLACE TEMP TABLE $seen AS SELECT $key, hash(t) AS row_hash FROM $source t"
-            self._conn.execute(sql_build(create_seen, seen=seen, key=key, source=source))
+            create_seen = "CREATE OR REPLACE TEMP TABLE $seen AS SELECT $key, hash($values) AS row_hash FROM $source"
+            self._conn.execute(sql_build(create_seen, seen=seen, key=key, values=values, source=source))
             return self._rows_sql(name, index)
         different = self._conn.execute(
             sql_build(
-                "SELECT COUNT(*) FROM (SELECT $key, hash(t) AS row_hash FROM $source t) a "
-                "JOIN $seen b USING ($key) WHERE a.row_hash <> b.row_hash",
+                "SELECT COUNT(*) FROM (SELECT $key, hash($values) AS row_hash FROM $source) a "
+                "JOIN $seen b ON $match WHERE a.row_hash <> b.row_hash",
                 key=key,
+                values=values,
                 source=source,
                 seen=seen,
+                match=self._key_match(name, "a", "b"),
             )
         ).fetchall()[0][0]
         if different:
@@ -225,10 +289,10 @@ class _Merge:
                 "they are not identical, so on_collision='dedupe-identical' cannot merge them. Use on_collision='namespace'."
             )
         rows = sql_build(
-            "SELECT r.* FROM ($source) r ANTI JOIN $seen USING ($key)",
+            "SELECT r.* FROM ($source) r ANTI JOIN $seen s ON $match",
             source=self._rows_sql(name, index),
             seen=seen,
-            key=key,
+            match=self._key_match(name, "r", "s", left_index=index),
         )
         run = _RUN_VIEWS.get(name)
         if run:
@@ -248,28 +312,56 @@ class _Merge:
                 )
         return rows
 
+    def _comparison_columns(self, name: str) -> dict[str, str]:
+        """The columns of every source of view *name*, with their types, in one order; not those the writers rebuild.
+
+        Nor source_dataset, which only a merged source has: it names where a row came from, not what it is.
+        """
+        rebuilt = {*_REBUILT_COLUMNS.get(name, ()), SOURCE_COLUMN}
+        columns: dict[str, str] = {}
+        for index in self._sources(name):
+            for column, dtype in self._column_types(name, index).items():
+                if column not in rebuilt:
+                    columns.setdefault(column, dtype)
+        return columns
+
+    def _comparison_values(self, name: str, index: int) -> str:
+        """The values of a source's rows that tell whether two rows of a key are identical, as SQL.
+
+        Every source gives the columns of all sources, in one order: a column it lacks is null there, and the columns
+        the writers rebuild are left out.
+        """
+        present = set(self._columns(name, index))
+        parts = []
+        for column, dtype in self._comparison_columns(name).items():
+            value = _quoted(column) if column in present else f"CAST(NULL AS {dtype})"
+            parts.append(value)
+            # DuckDB hashes a null list like an empty one and a null struct like one of null fields: add the null flag.
+            if dtype.endswith("]") or dtype.startswith("STRUCT("):
+                parts.append(f"{value} IS NULL")
+        return ", ".join(parts)
+
     def _record_seen(self, name: str, index: int) -> None:
         """Remember the keys and row hashes of a written source."""
-        key = self._key_sql(name)
+        key = self._key_sql(name, index)
         self._conn.execute(
             sql_build(
-                "INSERT INTO $seen SELECT a.* FROM (SELECT $key, hash(t) AS row_hash FROM $source t) a "
-                "ANTI JOIN $seen USING ($key)",
+                "INSERT INTO $seen SELECT a.* FROM (SELECT $key, hash($values) AS row_hash FROM $source) a "
+                "ANTI JOIN $seen s ON $match",
                 seen=_quoted(f"merge_seen_{name}"),
                 key=key,
+                values=self._comparison_values(name, index),
                 source=_quoted(f"{name}_{index}"),
+                match=self._key_match(name, "a", "s"),
             )
         )
 
     # --- Data views ---
 
     def _footer(self, name: str, index: int) -> dict[bytes, bytes]:
-        """The footer of a source's view when it is one local file, else nothing."""
-        struct = getattr(self._datasets[index], name)
-        first = str(struct.file_paths[0]) if struct.file_paths else ""
-        if first.endswith(".parquet") and not first.startswith("s3://") and "*" not in first:
-            return pq.read_metadata(first).metadata or {}
-        return {}
+        """The footer of a source's view when it is local: of its file, or the first of a Hive-partitioned directory."""
+        files = local_parquet_files(getattr(self._datasets[index], name).file_paths[:1])
+        return (pq.read_metadata(files[0]).metadata or {}) if files else {}
 
     def _composite_groups(self, name: str, sources: list[int]) -> dict[tuple[str, ...] | None, list[int]]:
         """Sources by the identity composite their footers declare; only one composite fits one file's footer."""
@@ -281,14 +373,20 @@ class _Merge:
         return groups
 
     def _keep_shared_footer(self, writer, name: str, members: list[int]) -> None:
-        """Keep rounding and xic trace-selection keys that every source of *members* states with one value."""
-        keys = (MANTISSA_BITS_FOOTER_KEY, *XIC_FOOTER_KEYS) if name == "xic" else (MANTISSA_BITS_FOOTER_KEY,)
+        """Keep the rounding, scan format, spectrum content and xic trace-selection keys that every source of *members* states with one value."""
+        keys = (MANTISSA_BITS_FOOTER_KEY, b"scan_format", b"spectrum_content")
+        if name == "xic":
+            keys = (*keys, *XIC_FOOTER_KEYS)
         footers = [self._footer(name, index) for index in members]
         shared = {
             key: footers[0][key]
             for key in keys
             if key in footers[0] and all(footer.get(key) == footers[0][key] for footer in footers)
         }
+        # The scan format is also in the Arrow schema, which only the writer's own setter keeps in step.
+        scan_format = shared.pop(b"scan_format", None)
+        if scan_format:
+            writer.set_scan_format(scan_format.decode())
         if shared:
             writer.add_footer_metadata(shared)
 
@@ -330,10 +428,10 @@ class _Merge:
                     "pg groups, q-values, coverage and across-run quantities are computed per analysis, so they "
                     "may differ between the merged sources (docs/spec/intensities.md#scope-of-a-value)"
                 )
-        extra = [SOURCE_COLUMN]
-        if name == "sample":
-            known = set(self._writer_class(name).view_schema().get_arrow_schema().names)
-            extra = sorted({c for i in sources for c in self._columns(name, i)} - known) + extra
+        # The columns beyond the schema that the view allows: x_<namespace>_<name> extensions, any column of sample.
+        schema = self._writer_class(name).view_schema()
+        beyond = {c for i in sources for c in self._columns(name, i)} - {*schema.get_arrow_schema().names, SOURCE_COLUMN}
+        extra = sorted(beyond - schema.undeclared_columns(beyond)) + [SOURCE_COLUMN]
         dedupe = self._on_collision == "dedupe-identical"
         run = _RUN_VIEWS.get(name)
         if dedupe and run:
@@ -415,7 +513,7 @@ class _Merge:
         rows: list[dict] = []
         for index in self._sources("provenance"):
             steps = self._conn.sql(f'SELECT * FROM "provenance_{index}" ORDER BY step_order').to_arrow_table().to_pylist()
-            rows.extend({**step, SOURCE_COLUMN: self._labels[index]} for step in steps)
+            rows.extend({**step, SOURCE_COLUMN: step.get(SOURCE_COLUMN) or self._labels[index]} for step in steps)
         rows.append(
             {
                 "step_category": "format_conversion",
@@ -437,11 +535,14 @@ class _Merge:
 
     def _write_pepmap_view(self) -> None:
         """One row per peptidoform, mapping to the proteins of every source."""
-        union = " UNION ALL BY NAME ".join(f'SELECT * FROM "pepmap_{i}"' for i in self._sources("pepmap"))
+        sources = self._sources("pepmap")
+        union = " UNION ALL BY NAME ".join(f'SELECT * FROM "pepmap_{i}"' for i in sources)
+        # sequence_edits is optional: a view no source has it in is written without it.
+        edits = any("sequence_edits" in self._columns("pepmap", i) for i in sources)
         table = self._conn.sql(
-            "SELECT first(sequence) AS sequence, peptidoform, list_distinct(flatten(list(pg_accessions))) AS pg_accessions, "
-            "list_distinct(flatten(list(sequence_edits))) AS sequence_edits "
-            f"FROM ({union}) GROUP BY peptidoform ORDER BY peptidoform"
+            "SELECT first(sequence) AS sequence, peptidoform, list_distinct(flatten(list(pg_accessions))) AS pg_accessions"
+            + (", list_distinct(flatten(list(sequence_edits))) AS sequence_edits" if edits else "")
+            + f" FROM ({union}) GROUP BY peptidoform ORDER BY peptidoform"
         )
         reader = table.to_arrow_reader(_BATCH_ROWS)
         with self._writer_class("pepmap")(self._output_dir / f"{self._prefix}{self._suffix('pepmap')}") as writer:
@@ -450,9 +551,12 @@ class _Merge:
 
     def _write_protein_view(self) -> None:
         """One row per accession; a source's value fills what the others lack."""
-        union = " UNION ALL BY NAME ".join(f'SELECT * FROM "protein_{i}"' for i in self._sources("protein"))
+        sources = self._sources("protein")
+        union = " UNION ALL BY NAME ".join(f'SELECT * FROM "protein_{i}"' for i in sources)
+        present = {column for i in sources for column in self._columns("protein", i)}
         with self._writer_class("protein")(self._output_dir / f"{self._prefix}{self._suffix('protein')}") as writer:
-            columns = [name for name in writer.arrow_schema.names if name != "accession"]
+            # An optional column no source has is left to the writer to fill.
+            columns = [name for name in writer.arrow_schema.names if name != "accession" and name in present]
             values = ", ".join(f"any_value({validate_identifier(name)}) AS {validate_identifier(name)}" for name in columns)
             reader = self._conn.sql(f"SELECT accession, {values} FROM ({union}) GROUP BY accession ORDER BY accession")
             for batch in reader.to_arrow_reader(_BATCH_ROWS):

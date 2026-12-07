@@ -19,12 +19,66 @@ from qpx.converters.mzidentml.pg_adapter import MzIdentMLPgAdapter
 from qpx.converters.mzidentml.psm_adapter import MzIdentMLPsmAdapter, modification_identity_param
 from qpx.converters.mzidentml.psm_records import declare_scan_format, scan_schemes
 from qpx.converters.orchestrator import BaseOrchestrator
-from qpx.core.files import run_file_stem
+from qpx.core.engine import set_command_resources
+from qpx.core.files import decompressed_sizes, run_file_stem
+from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 from qpx.writers.pepmap import PepMapWriter
 from qpx.writers.psm import PsmWriter
 
 logger = logging.getLogger(__name__)
+
+# Memory an mzIdentML conversion holds beside DuckDB, from runs with 256MiB for DuckDB on two threads,
+# 167MB at the start: a part per byte before the first spectrum identification result, where the sequences,
+# modifications and peptide evidence it keeps whole are, and one per byte of the file, decompressed.
+# PXD033330, PXD053176, PXD058253, PXD052929, PXD054797 (two files), PXD056910, PXD033333 and PXD058551,
+# of 0.1 to 1.1 GB, peaked at 1.02, 0.93, 0.93, 1.01, 2.23, 2.85, 1.14, 1.67 and 4.78 GB, 1 to 22% below these.
+# Thirteen files of 1 to 51MB peaked at 0.29 to 0.53GB, 17 to 54% below, and PXD021417, of 226MB, nine
+# tenths of them spectrum identification results, at 0.61GB, 52% below.
+_CONVERSION_BYTES_PER_HEADER_BYTE = 7.3
+_CONVERSION_BYTES_PER_BYTE = 2.3
+
+# Indexing an MGF file, per byte of it decompressed, and keeping its peaks, a fixed part and a part per
+# byte. PXD054720 F001234 peaked at 0.44GB alone, at 0.45GB with its MGF file of 63MB indexed and 0.67GB with
+# its peaks kept, and at 0.48GB and 1.25GB with an MGF file of 474MB of another dataset.
+_MGF_BYTES_PER_BYTE = 0.4
+_MGF_PEAKS_BYTES = 130_000_000
+_MGF_PEAKS_BYTES_PER_BYTE = 1.5
+
+
+def _fit_to_limit(mzid_path: Path, mgf_path: str | Path | None, include_spectra: bool) -> None:
+    """Under a --max-memory, give DuckDB the memory that an estimate of the command's peak leaves of it, for the mzIdentML file and the MGF file.
+
+    Raises MemoryLimitExceeded, with the limit the input needs, when the estimate with DuckDB at its
+    floor passes the limit less its reserve; the connections the command opens after this get the same.
+    """
+    limit = active_limit()
+    if limit is None:
+        return
+    with limit.deferred():
+        _fit_mzid(mzid_path, mgf_path, include_spectra, limit)
+
+
+def _fit_mzid(mzid_path: Path, mgf_path: str | Path | None, include_spectra: bool, limit: MemoryLimit) -> None:
+    """:func:`_fit_to_limit` under *limit*."""
+    header, size = decompressed_sizes(mzid_path, b"SpectrumIdentificationResult")
+    conversion = _CONVERSION_BYTES_PER_HEADER_BYTE * header + _CONVERSION_BYTES_PER_BYTE * size
+    if mgf_path is not None:
+        mgf = decompressed_sizes(mgf_path)[1]
+        conversion += _MGF_BYTES_PER_BYTE * mgf
+        if include_spectra:
+            conversion += _MGF_PEAKS_BYTES + _MGF_PEAKS_BYTES_PER_BYTE * mgf
+
+    def peak(share: int) -> int:
+        return share + int(conversion)
+
+    limit.require(peak(DUCKDB_FLOOR))
+    share = limit.share(peak)
+    threads = limit.duckdb_threads(share)
+    set_command_resources(f"{share}B", threads)
+    logger.info(
+        "Under --max-memory %s, DuckDB gets %s on %d threads for the mzIdentML file", limit.text, megabytes(share), threads
+    )
 
 
 class MzIdentMLConverter(BaseOrchestrator):
@@ -63,6 +117,8 @@ class MzIdentMLConverter(BaseOrchestrator):
         mzid_path = Path(mzid_path)
         output_folder = Path(output_folder)
         output_folder.mkdir(parents=True, exist_ok=True)
+
+        _fit_to_limit(mzid_path, mgf_path, include_spectra)
 
         # 1. Stream the file once: PSM records in batches, the other sections in one tree
         document = MzidDocument()
@@ -167,13 +223,16 @@ class MzIdentMLConverter(BaseOrchestrator):
             scans = rec.get("scan") or []
             if not scans or (runs > 1 and rec.get("run_file_name") != mgf_run):
                 continue
+            scheme = rec.get("_spectrum_id_scheme")
+            if scheme == "nativeId":
+                # An MGF records one scan number, which does not tell apart the spectra a multi-part native ID names.
+                continue
             value = scans[0]
             # Honour the nativeID scheme: an ``index=`` value is a 0-based file
             # position, NOT a scan number. Looking it up by scan number would
             # match an unrelated spectrum whose ``SCANS=`` equals the index and
             # attach the wrong peaks/RT. A ``scan=`` value must never be treated
             # as an index either — use the lookup that matches the scheme only.
-            scheme = rec.get("_spectrum_id_scheme")
             if scheme == "index":
                 spectrum = mgf_index.get_spectrum_by_index(value)
                 if spectrum is not None:

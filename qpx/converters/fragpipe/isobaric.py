@@ -5,10 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import duckdb
-import pandas as pd
 
 from qpx.converters.channel_labels import normalize_label
 from qpx.converters.utils import safe_float
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path
 
 TMT_REPORT_INTENSITY = "tmt_integrator_log2_abundance"

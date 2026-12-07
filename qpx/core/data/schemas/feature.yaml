@@ -226,6 +226,8 @@ fields:
     type: float32
     nullable: true
     optional: true
+    minimum: 0
+    maximum: 1
     doc: "The tool's q-value for the match of a transferred identification"
   match_rt_delta:
     type: float32
@@ -246,6 +248,8 @@ fields:
     type: float32
     nullable: true
     optional: true
+    minimum: 0
+    maximum: 1
     doc: "Fraction of the isolation window's signal from the target precursor (0-1); isolation interference is one minus this"
   quant_scan:
     type: "list<int32>"

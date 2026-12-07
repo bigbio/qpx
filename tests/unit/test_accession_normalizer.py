@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
+
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 
 from qpx.transforms.accession_normalizer import normalize_dataset_accessions, normalize_parquet, to_bare
 
@@ -211,3 +215,99 @@ def test_cli_refreshes_an_existing_integrity_record(tmp_path):
     with Dataset(str(tmp_path), file_prefix="t") as ds:
         record = ds.dataset_meta.to_df().iloc[0].to_dict()
     assert dict(record["file_checksums"])["t.pg.parquet"] == hashlib.sha256((tmp_path / "t.pg.parquet").read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("bare", [False, True], ids=["post-pass", "written-bare"])
+def test_the_group_id_follows_the_rewritten_members(tmp_path, bare):
+    """pg_group_id hashes the stored members, so the pg and feature rows of a rewritten decoy group still join on it."""
+    from qpx.core.data.identity import derive_id
+    from qpx.transforms.accession_normalizer import written_bare
+    from qpx.writers import FeatureWriter, PgWriter
+    from tests.conftest import make_feature_record, make_pg_record
+
+    decoy = "DECOY_sp|A6NGW2|STRCL_HUMAN"
+    feature = {**make_feature_record(anchor_protein=decoy), "pg_accessions": [{"accession": decoy, "start": None, "end": None}]}
+    with written_bare(tmp_path, "x") if bare else contextlib.nullcontext():
+        with PgWriter(tmp_path / "x.pg.parquet") as writer:
+            writer.write_batch([make_pg_record(anchor_protein=decoy, pg_accessions=[decoy])])
+        with FeatureWriter(tmp_path / "x.feature.parquet") as writer:
+            writer.write_batch([feature])
+        normalize_dataset_accessions(tmp_path, "x")
+
+    for view in ("pg", "feature"):
+        table = pq.read_table(tmp_path / f"x.{view}.parquet")
+        assert table.column("anchor_protein").to_pylist() == ["DECOY_A6NGW2"]
+        assert table.column("pg_group_id").to_pylist() == [derive_id([["DECOY_A6NGW2"]])]
+
+
+def _unstamped(path):
+    """A Parquet file's pages, row groups and footer keys, apart from its uuid and creation date."""
+    stamp = (b"uuid", b"creation_date")
+    data = path.read_bytes()
+    metadata = pq.read_metadata(path)
+    keys = []
+    for key, value in metadata.metadata.items():
+        if key == b"ARROW:schema":
+            schema = pa.ipc.read_schema(pa.py_buffer(base64.b64decode(value)))
+            value = (schema.remove_metadata(), [item for item in schema.metadata.items() if item[0] not in stamp])
+        keys.append((key, None if key in stamp else value))
+    groups = [metadata.row_group(index).to_dict() for index in range(metadata.num_row_groups)]
+    return data[: -8 - int.from_bytes(data[-8:-4], "little")], groups, keys
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        pa.array([["sp|P02768|ALBU_HUMAN", "P1"], None, ["P01308"]] * 20, pa.list_(pa.string())),
+        pa.array(
+            [[{"accession": "sp|P02768|ALBU_HUMAN", "start": 3}], None, [{"accession": "P01308", "start": None}]] * 20,
+            pa.list_(_MEMBER),
+        ),
+    ],
+    ids=["strings", "structs"],
+)
+def test_the_members_of_a_sliced_table_are_normalized(members):
+    """A table sliced out of a larger one, as a writer may be given, has the members of its own rows mapped."""
+    from qpx.transforms.accession_normalizer import _normalize_table, table_changes
+
+    sliced = pa.table({"pg_accessions": members}).slice(21, 30)
+    copied = sliced.take(pa.array(range(sliced.num_rows)))
+    changes, _ = table_changes(copied)
+
+    assert changes
+    assert _normalize_table(sliced, changes).equals(_normalize_table(copied, changes))
+
+
+@pytest.mark.parametrize("first", ["sp|P04637|P53_HUMAN", "P04637"])
+def test_a_view_written_bare_is_the_file_its_normalization_writes(tmp_path, monkeypatch, first):
+    """Inside ``written_bare``, a writer stores the file the normalization post-pass makes of its output.
+
+    With an accession to change in the row groups it writes first the writer normalizes each group as
+    it writes it; without one it leaves the file to the post-pass. Either way the file is the same.
+    """
+    from qpx.transforms.accession_normalizer import written_bare
+    from qpx.writers import PgWriter
+    from tests.conftest import make_pg_record
+
+    monkeypatch.setattr("qpx.writers.encoding.ROW_GROUP_ROWS", 2)
+    anchors = [first, "P01308", "P02768", "P05787", "tr|Q15149|PLEC_HUMAN"]
+    records = [make_pg_record(anchor_protein=anchor, pg_accessions=[anchor, "P01308"]) for anchor in anchors]
+    two_pass, fused = tmp_path / "two_pass", tmp_path / "fused"
+    for folder in (two_pass, fused):
+        folder.mkdir()
+    with PgWriter(two_pass / "x.pg.parquet") as writer:
+        writer.write_batch(records)
+    assert normalize_dataset_accessions(two_pass, "x") == 1
+    written = fused / "x.pg.parquet"
+    with written_bare(fused, "x"):
+        with PgWriter(written) as writer:
+            writer.write_batch(records)
+        as_written = pq.read_table(written).column("anchor_protein").to_pylist()
+        assert normalize_dataset_accessions(fused, "x") == 1
+
+    # The writer writes its first two row groups at once; only a file with an accession to change in them is written bare.
+    assert (as_written[4] == "Q15149") == (first != "P04637")
+    assert pq.read_metadata(written).num_row_groups == 3
+    assert pq.read_table(written).column("anchor_protein").to_pylist() == ["P04637", "P01308", "P02768", "P05787", "Q15149"]
+    assert pq.read_metadata(written).metadata[b"identity_source"] == b"provided"
+    assert _unstamped(written) == _unstamped(two_pass / "x.pg.parquet")

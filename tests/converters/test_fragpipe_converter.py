@@ -9,6 +9,8 @@ raises.
 
 from __future__ import annotations
 
+import re
+
 import pyarrow.parquet as pq
 import pytest
 
@@ -36,6 +38,40 @@ def _write_input(tmp_path):
     path = tmp_path / "combined_protein.tsv"
     path.write_text(_COMBINED_PROTEIN_TSV)
     return path
+
+
+def test_fragpipe_provenance_omits_unwritten_sdrf_views(tmp_path):
+    from qpx.converters.fragpipe.converter import FragPipeConverter
+
+    annotation = tmp_path / "experiment_annotation.tsv"
+    annotation.write_text(_EXPERIMENT_ANNOTATION_TSV)
+    output = tmp_path / "out"
+    FragPipeConverter().convert(pg_file=_write_input(tmp_path), experiment_annotation_file=annotation, output_folder=output)
+
+    assert (output / "fragpipe.pg.parquet").is_file()
+    assert not (output / "fragpipe.sample.parquet").exists()
+    assert not (output / "fragpipe.run.parquet").exists()
+    steps = pq.read_table(output / "fragpipe.provenance.parquet").to_pylist()
+    assert steps[0]["output_views"] == ["pg"]
+    assert set(steps[1]["output_views"]) == {"pg", "ontology"}
+
+
+@pytest.mark.usefixtures("process_memory")
+def test_fragpipe_convert_under_a_limit_too_low_says_what_it_needs(tmp_path):
+    """Reject an insufficient limit before writing any views."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert import convert
+
+    out = tmp_path / "out"
+    result = CliRunner().invoke(
+        convert,
+        ["fragpipe", "--pg-file", str(_write_input(tmp_path)), "--output-folder", str(out), "--max-memory", "300MB"],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert re.search(r"--max-memory 300MB is too low: this input needs about \d+MB$", result.output.strip())
+    assert not list(out.iterdir())
 
 
 def _grouped_runs_by_intensity(table):
@@ -68,17 +104,18 @@ def test_grouped_runs_expand_to_member_run_files(tmp_path):
     assert grouped[2000.0] == ["run_C"]
 
 
-def test_no_mapping_raises_instead_of_dangling_token(tmp_path):
-    """With no results mapping and no SDRF, conversion raises rather than emitting
-    a dangling [experiment] token (bigbio/qpx#220 review item #5)."""
-    import pytest
-
+def test_no_mapping_groups_each_experiment_as_its_own_run(tmp_path):
+    """With no results mapping and no SDRF, an experiment stands for one run of its name,
+    which the features of the experiment name too."""
     protein_path = _write_input(tmp_path)
     out_path = tmp_path / "fragpipe.pg.parquet"
 
     with FragPipePgAdapter() as adapter:
-        with pytest.raises(ValueError, match="grouped_runs.*experiment|experiment.*mapping"):
-            adapter.convert(protein_path=str(protein_path), output_path=str(out_path))
+        adapter.convert(protein_path=str(protein_path), output_path=str(out_path))
+
+    grouped = _grouped_runs_by_intensity(pq.read_table(str(out_path)))
+    assert grouped[1000.0] == ["exp1"]
+    assert grouped[2000.0] == ["exp2"]
 
 
 def test_sdrf_fallback_maps_experiment_to_runs(tmp_path):
@@ -126,6 +163,17 @@ def test_fragpipe_orchestrator_passes_sdrf_to_pg_adapter(tmp_path):
     grouped = _grouped_runs_by_intensity(pq.read_table(output / "fragpipe.pg.parquet"))
     assert grouped[1000.0] == ["run_A1", "run_A2"]
     assert grouped[2000.0] == ["run_B1"]
+    steps = pq.read_table(output / "fragpipe.provenance.parquet").to_pylist()
+    assert steps[0]["output_views"] == ["pg"]
+    assert set(steps[1]["output_views"]) == {"pg", "ontology", "sample", "run"}
+
+    FragPipeConverter(output_directory=output).convert(pg_file=protein_path)
+
+    assert (output / "fragpipe.sample.parquet").is_file()
+    assert (output / "fragpipe.run.parquet").is_file()
+    steps = pq.read_table(output / "fragpipe.provenance.parquet").to_pylist()
+    assert steps[0]["output_views"] == ["pg"]
+    assert set(steps[1]["output_views"]) == {"pg", "ontology"}
 
 
 def test_experiment_annotation_expands_and_normalizes_member_runs(tmp_path):
@@ -475,12 +523,32 @@ def test_feature_rows_are_keyed_by_the_experiment_run(tmp_path):
     assert rows["expB"]["calculated_mz"] == pytest.approx(500.0)
 
 
-def test_feature_experiment_without_runs_raises(tmp_path):
-    """An experiment no mapping resolves cannot name a run, so conversion fails."""
+def test_feature_experiment_left_out_of_the_mapping_raises(tmp_path):
+    """An experiment a given mapping leaves out cannot name a run, so conversion fails."""
     ion, _ = _write_feature_inputs(tmp_path, experiment="sampleA", spectrum_source="run_01")
     with FragPipeFeatureAdapter() as adapter:
         with pytest.raises(ValueError, match="No raw runs for FragPipe experiment.*sampleA"):
-            adapter.convert(feature_path=str(ion), output_path=str(tmp_path / "feature.parquet"))
+            adapter.convert(
+                feature_path=str(ion), output_path=str(tmp_path / "feature.parquet"), experiment_to_runs={"other": ["run_01"]}
+            )
+
+
+def test_experiments_without_a_mapping_are_their_own_runs(tmp_path, caplog):
+    """Without experiment_annotation.tsv or an SDRF, combined_ion.tsv and combined_protein.tsv
+    convert alone, each experiment standing for a run of its name, with a warning."""
+    from qpx.converters.fragpipe.converter import FragPipeConverter
+
+    ion, _ = _write_feature_inputs(tmp_path, experiment="sampleA", spectrum_source="run_01")
+    protein = tmp_path / "combined_protein.tsv"
+    protein.write_text("Protein\tProtein ID\tsampleA Total Intensity\nsp|P12345|PROT_HUMAN\tP12345\t5000\n")
+    out = tmp_path / "out"
+    FragPipeConverter(output_directory=out).convert(ion_file=ion, pg_file=protein, output_prefix="fp")
+
+    feature = pq.read_table(out / "fp.feature.parquet").to_pylist()[0]
+    pg = pq.read_table(out / "fp.pg.parquet").to_pylist()[0]
+    assert (feature["run_file_name"], feature["id_run_file_name"], feature["quantification_unit_id"]) == ("sampleA",) * 3
+    assert pg["grouped_runs"] == ["sampleA"]
+    assert "each is written as a run of its own name (sampleA)" in caplog.text
 
 
 def test_features_carry_their_group_and_mapped_proteins(tmp_path):

@@ -40,7 +40,7 @@ from qpx.core.data.validation import (
     _vocabulary_issues,
     _xic_counts,
 )
-from qpx.core.sql import sql_build
+from qpx.core.sql import escape_path, sql_build
 
 # ---------------------------------------------------------------------------
 # Field and schema definitions
@@ -125,6 +125,8 @@ def _canonicalize_primary_key_column(column: pa.ChunkedArray) -> pa.Array | pa.C
 
 
 _SCAN_FORMATS = ("scan", "index", "nativeId")
+# The views whose footer may declare the scan_format of their scan column.
+_SCAN_FORMAT_VIEWS = ("psm", "prsm")
 # The column a physical merge adds, naming the dataset a row came from.
 SOURCE_DATASET_COLUMN = "source_dataset"
 # The columns any view may carry beyond its schema: x_<namespace>_<name>.
@@ -132,8 +134,8 @@ EXTENSION_COLUMN_PREFIX = "x_"
 
 
 def _declared_scan_format(schema: pa.Schema, structure: str) -> str | None:
-    """The scan_format a PSM view declares in its footer; None when there is nothing to check."""
-    if structure != "psm" or "scan" not in schema.names:
+    """The scan_format a PSM or PrSM view declares in its footer; None when there is nothing to check."""
+    if structure not in _SCAN_FORMAT_VIEWS or "scan" not in schema.names:
         return None
     declared = (schema.metadata or {}).get(b"scan_format")
     return declared.decode(errors="replace") if declared else None
@@ -173,15 +175,21 @@ def _scan_format_issues(scan_format: str | None, count: int, structure: str, sev
 
 
 _PG_RUN_DOUBLE_COUNT_SQL = """
-        WITH exploded AS (
+        WITH keyed AS (
+            -- Key on the canonical (order-independent) group MEMBERSHIP, so
+            -- distinct groups sharing a leader are not conflated.
+            SELECT list_sort(list_distinct(pg_accessions)) AS members, label, grouped_runs
+            FROM pg_validate
+        ),
+        -- Only a key on several rows can repeat a run, so only those rows are exploded.
+        shared AS (SELECT members, label FROM keyed GROUP BY ALL HAVING COUNT(*) > 1),
+        exploded AS (
             -- Deduplicate each row's own grouped_runs first (a within-row
             -- duplicate is already reported by duplicate_grouped_run); this
             -- way run_double_count measures only cross-row disjointness.
-            -- Key on the canonical (order-independent) group MEMBERSHIP, so
-            -- distinct groups sharing a leader are not conflated.
-            SELECT list_sort(list_distinct(pg_accessions)) AS members, label,
-                   UNNEST(list_distinct(grouped_runs)) AS run
-            FROM pg_validate
+            SELECT members, label, UNNEST(list_distinct(grouped_runs)) AS run
+            FROM keyed SEMI JOIN shared
+            ON keyed.members IS NOT DISTINCT FROM shared.members AND keyed.label IS NOT DISTINCT FROM shared.label
         ),
         repeated AS (
             SELECT COUNT(*) AS c
@@ -256,9 +264,9 @@ def _pg_referential_issues(
     if not {"pg_accessions", "grouped_runs", "label"} <= names or len(table) == 0:
         return []
 
-    from qpx.core.engine import create_connection
+    from qpx.core.engine import scratch_connection
 
-    con = create_connection()
+    con = scratch_connection()
     try:
         con.register("pg_validate", table)
         return _query_pg_referential_issues(con, structure, severity)
@@ -272,15 +280,15 @@ def pg_referential_issues_from_parquet(
     severity: str,
 ) -> list[ValidationIssue]:
     """Validate PG referential invariants against a file-backed Parquet relation."""
-    from qpx.core.engine import create_connection
+    from qpx.core.engine import scratch_connection
 
-    con = create_connection()
+    con = scratch_connection()
     try:
-        relation = con.read_parquet(path)
-        if not {"pg_accessions", "grouped_runs", "label"} <= set(relation.columns):
+        if not {"pg_accessions", "grouped_runs", "label"} <= set(con.read_parquet(path).columns):
             return []
-        relation.create_view("pg_validate")
-        return _query_pg_referential_issues(con, structure, severity)
+        # A temporary view, as other checks may share the database.
+        query = sql_build("SELECT * FROM read_parquet('$path')", path=escape_path(path))
+        return pg_referential_issues_from_query(con, query, structure, severity)
     finally:
         con.close()
 
@@ -322,14 +330,14 @@ def _primary_key_issues(
 ) -> list[ValidationIssue]:
     """Return a duplicate-key issue for the primary-key columns of a whole view.
 
-    *keys* is None when a primary-key column is missing.
+    *keys* holds the key columns the view has (see ViewSchema.key_columns), or is None when it lacks a required one.
     """
     if keys is None or keys.num_rows == 0:
         return []
 
-    key_table = pa.table({column: _canonicalize_primary_key_column(keys.column(column)) for column in primary_key})
+    key_table = pa.table({column: _canonicalize_primary_key_column(keys.column(column)) for column in keys.column_names})
     total_count = len(key_table)
-    unique_count = key_table.group_by(list(primary_key)).aggregate([]).num_rows
+    unique_count = key_table.group_by(keys.column_names).aggregate([]).num_rows
     if unique_count == total_count:
         return []
 
@@ -472,6 +480,16 @@ class ViewSchema:
         """The view's primary-key column(s)."""
         return self._primary_key
 
+    def key_columns(self, names) -> list[str] | None:
+        """The primary-key columns of a file with columns *names*; None when it lacks a required one.
+
+        An optional key column left out of a file is null in every row, so the key columns
+        the file has tell its rows apart as the whole key does.
+        """
+        if any(not self._fields[name].optional for name in self._primary_key if name not in names):
+            return None
+        return [name for name in self._primary_key if name in names]
+
     @property
     def view_name(self) -> str:
         """The schema view name."""
@@ -536,10 +554,6 @@ class ViewSchema:
             return base
         return pa.schema(list(base) + extra_fields)
 
-    def _iter_fields(self):
-        """Yield (name, FieldDef) pairs in definition order."""
-        yield from self._fields.items()
-
     # --- Validation --------------------------------------------------------
 
     def validation_columns(self, schema: pa.Schema) -> list[str]:
@@ -579,7 +593,8 @@ class ViewSchema:
                 errors regardless of ``strict``.
         """
         severity = "error" if strict else "warning"
-        keys = table.select(list(self._primary_key)) if set(self._primary_key) <= set(table.schema.names) else None
+        columns = self.key_columns(table.schema.names)
+        keys = table.select(columns) if columns else None
         referential = _pg_referential_issues(table, self._view_name, severity) if self._view_name == "pg" else []
         return self.validate_batches(table.schema, [table], keys, referential, strict=strict)
 
@@ -596,8 +611,8 @@ class ViewSchema:
 
         The checks that read one row at a time are summed batch by batch, so the
         whole view is never held at once. Those that span rows or files are passed
-        in for the whole view: *keys* holds its primary-key columns (None when one
-        is missing) and *referential* the issues of its pg references, footers and
+        in for the whole view: *keys* holds its primary-key columns (see
+        key_columns) and *referential* the issues of its pg references, footers and
         identity composites.
         """
         result = ValidationResult(structure=self._view_name)

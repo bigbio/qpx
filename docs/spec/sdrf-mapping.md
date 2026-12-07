@@ -15,16 +15,19 @@ Sample columns describe biological properties of the specimen. These are dedupli
 | SDRF Column | QPX Field Name | Target File |
 |---|---|---|
 | `source name` | `sample_accession` | sample.parquet |
-| `characteristics[organism]` | `organism` | sample.parquet |
-| `characteristics[organism part]` | `organism_part` | sample.parquet |
-| `characteristics[disease]` | `disease` | sample.parquet |
-| `characteristics[cell line]` | `cell_line` | sample.parquet |
-| `characteristics[cell type]` | `cell_type` | sample.parquet |
-| `characteristics[sex]` | `sex` | sample.parquet |
+| `characteristics[organism]` | `organism`, `organism_accession` | sample.parquet |
+| `characteristics[organism part]` | `organism_part`, `organism_part_accession` | sample.parquet |
+| `characteristics[disease]` | `disease`, `disease_accession` | sample.parquet |
+| `characteristics[cell line]` | `cell_line`, `cell_line_accession` | sample.parquet |
+| `characteristics[cellosaurus accession]` | `cell_line_accession` | sample.parquet |
+| `characteristics[cell type]` | `cell_type`, `cell_type_accession` | sample.parquet |
+| `characteristics[sex]` | `sex`, `sex_accession` | sample.parquet |
 | `characteristics[age]` | `age` | sample.parquet |
-| `characteristics[developmental stage]` | `developmental_stage` | sample.parquet |
-| `characteristics[ancestry category]` | `ancestry` | sample.parquet |
+| `characteristics[developmental stage]` | `developmental_stage`, `developmental_stage_accession` | sample.parquet |
+| `characteristics[ancestry category]` | `ancestry`, `ancestry_accession` | sample.parquet |
 | `characteristics[individual]` | `individual` | sample.parquet |
+
+For `NT=…;AC=…` values, the characteristic column stores the name from `NT=` and its companion column stores the accession from `AC=`. See [Sample Metadata](sample.md#standard-fields) for missing and multiple accessions.
 
 ### Run Columns (→ run.parquet)
 
@@ -33,7 +36,7 @@ Run columns describe technical and instrument-related properties of the data acq
 | SDRF Column | QPX Field Name | Target File |
 |---|---|---|
 | `comment[data file]` (stem) | `run_accession`, `run_file_name` | run.parquet |
-| `comment[data file]` | `run_file_name` | run.parquet |
+| `comment[data file]` (with extension) | `file_name` | run.parquet |
 | `comment[label]` | label (inside `samples` list) | run.parquet |
 | `comment[fraction identifier]` | `fraction` | run.parquet |
 | `characteristics[biological replicate]` | `biological_replicate` (inside `samples` list) | run.parquet |
@@ -46,7 +49,7 @@ Run columns describe technical and instrument-related properties of the data acq
 | `comment[modification parameters]` | `modification_parameters` (as list of MODIFICATION) | run.parquet |
 | Other `comment[X]` columns | `x_sdrf_<x>` (lower-case snake case) | run.parquet |
 
-Unmapped SDRF comment columns are retained as nullable string extension columns on each run. For example, `comment[roi id]` becomes `x_sdrf_roi_id`.
+Unmapped SDRF comment columns are retained as nullable string extension columns on each run. For example, `comment[roi id]` becomes `x_sdrf_roi_id`. A repeated column, such as one `comment[sdrf template]` per template, fills one extension column, its values joined by `; `.
 
 `acquisition_start` is optional and nullable. SDRF missing values such as `not available` and `not applicable` are ignored. Only `qpxc convert sdrf --mzml-dir` also reads mzML `run/@startTimeStamp`, and only when the SDRF has no valid value for that run. Both sources are saved as text without parsing, timezone conversion or added time components; see [Run Metadata](run.md#per-run-fields).
 
@@ -66,7 +69,7 @@ Factor columns capture experimental design variables from `factor value[X]` colu
 
 ## Multi-valued Metadata
 
-In rare cases a single SDRF row may describe a sample derived from multiple organisms (e.g. a spike-in experiment) or multiple cell lines (pooled samples). QPX handles this natively using **list columns**.
+An SDRF can describe a sample derived from multiple organisms (e.g. a spike-in experiment) or multiple cell lines (pooled samples). QPX stores those values in a delimited string.
 
 ### Convention
 

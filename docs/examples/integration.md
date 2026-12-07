@@ -2,40 +2,6 @@
 
 Examples of integrating qpx with other tools and frameworks.
 
-## Nextflow Pipeline Integration
-
-Real production Nextflow pipeline from the QPX project for processing MaxQuant PSM data.
-
-### Pipeline Features
-
-- Converts Thermo RAW files to mzML format using ThermoRawFileParser
-- Processes MaxQuant PSM data to QPX parquet format
-- Extracts spectral information from mzML files
-- Supports containerization (Docker/Singularity)
-- Configurable resource allocation for HPC environments
-- Automatic error handling and completion reporting
-
-### Run the Pipeline
-
-```bash
-# Using Docker
-nextflow run nf-mq-psm.nf -profile docker
-
-# Using Singularity
-nextflow run nf-mq-psm.nf -profile singularity
-
-# With custom parameters
-nextflow run nf-mq-psm.nf \
-    --raw_dir ./raw_files \
-    --mzml_dir ./mzml_output \
-    --output_dir ./results \
-    --msms_file ./maxquant/msms.txt \
-    --chunksize 2000000 \
-    -profile docker
-```
-
-**Full pipeline source**: [nextflow/nf-mq-psm/](https://github.com/bigbio/qpx/tree/main/nextflow/nf-mq-psm)
-
 ## Python API Usage
 
 Use qpx programmatically in Python scripts. The central entry point is `qpx.open_dataset()`, which discovers all Parquet structures in a dataset directory and registers them in a DuckDB engine for fast analytical queries.

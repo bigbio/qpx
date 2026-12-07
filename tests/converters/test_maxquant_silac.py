@@ -1,7 +1,11 @@
 """MaxQuant SILAC conversion: one feature per multiplet, labelled PSMs, per-label protein groups."""
 
+from pathlib import Path
+
 import pyarrow.parquet as pq
 import pytest
+
+_SIMPLE = Path(__file__).resolve().parent.parent / "examples" / "maxquant" / "maxquant_simple"
 
 
 def _write_silac_inputs(tmp_path):
@@ -210,3 +214,40 @@ def test_silac_sdrf_without_multiplets_is_rejected():
         multiplet_labels("", {"r1": {"SILAC light", "SILAC heavy"}}, "SILAC")
     with pytest.raises(ValueError, match="SILAC multiplets L/M/H"):
         multiplet_labels("LMH", {"r1": {"SILAC light", "SILAC heavy"}}, "SILAC")
+
+
+@pytest.mark.parametrize("quantification", ["silac", "tmt", "lfq"])
+def test_features_of_the_loaded_evidence_columns_are_those_of_every_column(tmp_path, monkeypatch, quantification):
+    """Only the evidence columns the features read are loaded: loading every column changes nothing.
+
+    The SILAC inputs carry every label's intensity and ratio columns; the simple TMT evidence, read with its SDRF,
+    the reporter and site probability columns, and without, the LFQ ones.
+    """
+    from qpx.converters.maxquant import feature_adapter
+
+    evidence, paths = _SIMPLE / "evidence.txt", {}
+    if quantification == "silac":
+        evidence, _, protein_groups = _write_silac_inputs(tmp_path)
+        paths = {"protein_groups_path": str(protein_groups)}
+    elif quantification == "tmt":
+        paths = {"sdrf_path": str(_SIMPLE / "sdrf.tsv")}
+
+    def convert(name):
+        with feature_adapter.MaxQuantFeatureAdapter() as adapter:
+            adapter.convert(str(evidence), str(tmp_path / f"{name}.parquet"), link_evidence=True, **paths)
+            adapter.write_pepmap(str(tmp_path / f"{name}.pepmap.parquet"))
+            return (
+                pq.read_table(tmp_path / f"{name}.parquet"),
+                pq.read_table(tmp_path / f"{name}.pepmap.parquet"),
+                adapter.evidence_feature_ids,
+                adapter.experiment_runs(),
+                adapter.get_resolved_columns(),
+                adapter.get_discovered_scores(),
+            )
+
+    loaded = convert("loaded")
+    monkeypatch.setattr(feature_adapter, "LOADED_EVIDENCE_COLUMN", "true")
+    every = convert("every")
+    assert loaded[0].equals(every[0])
+    assert loaded[1].equals(every[1])
+    assert loaded[2:] == every[2:]

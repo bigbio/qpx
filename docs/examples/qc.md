@@ -22,7 +22,7 @@ ds = qpx.open_dataset(str(OUTPUT_DIR))
 report_lines = ["QPX Quality Control Report", "=" * 50, ""]
 
 # PSM statistics
-if hasattr(ds, "psm") and ds.psm.count() > 0:
+if ds.psm is not None and ds.psm.count() > 0:
     psm_df = ds.psm.to_df()
     report_lines.append("PSM Statistics:")
     report_lines.append(f"  Total PSMs: {len(psm_df):,}")
@@ -32,13 +32,13 @@ if hasattr(ds, "psm") and ds.psm.count() > 0:
     report_lines.append("")
 
 # Feature statistics
-if hasattr(ds, "feature") and ds.feature.count() > 0:
+if ds.feature is not None and ds.feature.count() > 0:
     report_lines.append("Feature Statistics:")
     report_lines.append(f"  Total features: {ds.feature.count():,}")
     report_lines.append("")
 
 # Protein group statistics
-if hasattr(ds, "pg") and ds.pg.count() > 0:
+if ds.pg is not None and ds.pg.count() > 0:
     report_lines.append("Protein Group Statistics:")
     report_lines.append(f"  Total protein groups: {ds.pg.count():,}")
     report_lines.append("")
@@ -51,7 +51,7 @@ print(report_text)
 # See the Visualization Guide for more plot types:
 #   https://bigbio.github.io/qpx/guide/visualize/
 
-if hasattr(ds, "feature") and ds.feature.count() > 0:
+if ds.feature is not None and ds.feature.count() > 0:
     feature_df = ds.feature.to_df()
 
     # Explode nested intensities (list<struct{label, intensity}>)

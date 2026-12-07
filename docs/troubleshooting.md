@@ -60,12 +60,12 @@ pip install qpx
 
 ### Missing dependencies
 
-**Problem**: Import errors for packages like `venn` or `pyopenms`.
+**Problem**: An import error for `pyopenms`.
 
 **Solution**: Install the missing package (`anndata` / `mudata` / `scipy` ship with core `qpx`):
 
 ```bash
-pip install venn pyopenms
+pip install pyopenms
 ```
 
 ## Conversion Issues
@@ -94,7 +94,7 @@ pip install venn pyopenms
 
 **Problem**: `MemoryError` or system becomes unresponsive with large datasets.
 
-Each converter uses memory differently, and for most of them a larger `--max-memory` makes the peak higher, not lower. See [Memory](guide/convert.md#memory) for what to do with each one.
+`--max-memory` limits the whole command: above it the command stops with an error that gives the memory it held, and every converter but `convert spectronaut` says what its input needs before it writes a view. Each converter uses memory differently; see [Memory](guide/convert.md#memory) for what to do with each one.
 
 ### Invalid file format errors
 
@@ -202,13 +202,13 @@ with qpx.open_dataset("./PXD014414") as ds:
 
 ## SDRF Issues
 
-### Sample name mismatches
+### Run name mismatches
 
-**Problem**: Samples in data files don't match SDRF sample names.
+**Problem**: Runs in the tool output do not match the data files listed in the SDRF.
 
 **Solutions**:
 
-1. Ensure `source name` column in SDRF matches file names (without extension)
+1. Compare the run names to the file names in `comment[data file]` after removing the extensions. Use `source name` to identify biological samples.
 
 2. Check for whitespace or case sensitivity issues:
 
@@ -216,7 +216,7 @@ with qpx.open_dataset("./PXD014414") as ds:
    import pandas as pd
 
    sdrf = pd.read_csv("experiment.sdrf.tsv", sep="\t")
-   print(sdrf["source name"].unique())
+   print(sdrf["comment[data file]"].unique())
    ```
 
 ### Missing factor values
@@ -267,7 +267,7 @@ qpxc convert sdrf \
 
 **Solutions**:
 
-1. Use `--max-memory` to increase DuckDB memory; every command that opens DuckDB takes it, with `--max-cpus` for threads:
+1. Use `--max-memory` to give the command more memory, of which DuckDB gets about half; every command that opens DuckDB takes it, with `--max-cpus` for threads:
 
    ```bash
    qpxc query sql \

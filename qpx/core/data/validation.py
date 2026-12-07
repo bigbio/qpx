@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 
@@ -139,8 +140,13 @@ def _bad_score_names(column: pa.ChunkedArray | pa.Array) -> pa.ChunkedArray | pa
     names = _range_values(column, ("additional_scores", "score_name"))
     if names is None or not pa.types.is_string(names.type):
         return pa.array([], pa.string())
-    snake = pc.call_function("match_substring_regex", [names], pc.MatchSubstringOptions(_SCORE_NAME_PATTERN))
-    return names.filter(pc.call_function("invert", [snake]))
+    # Matched once per distinct name: a view repeats a handful of names on every row.
+    distinct = pc.call_function("unique", [names])
+    snake = pc.call_function("match_substring_regex", [distinct], pc.MatchSubstringOptions(_SCORE_NAME_PATTERN))
+    bad = distinct.filter(pc.call_function("invert", [snake]))
+    if len(bad) == 0:
+        return bad
+    return names.filter(pc.call_function("is_in", [names], pc.SetLookupOptions(bad)))
 
 
 def _score_name_issues(count: int, example: str | None, structure: str) -> list[ValidationIssue]:
@@ -274,11 +280,9 @@ def _rt_monotonic_counts(values: pa.Array | pa.ChunkedArray) -> int:
             continue
         previous = None
         for rt in trace:
-            if rt is None:
+            if rt is None or (previous is not None and rt <= previous):
                 bad += 1
-                continue
-            if previous is not None and rt <= previous:
-                bad += 1
+                break
             previous = rt
     return bad
 
@@ -514,9 +518,11 @@ def _anchor_outside_membership(table: pa.Table | pa.RecordBatch) -> int:
     if pa.types.is_struct(members.type):
         members = members.field("accession")
     parents = pc.list_parent_indices(groups)
-    matched = pc.equal(members, pc.take(anchor, parents))
-    rows_with_anchor = pc.count_distinct(parents.filter(pc.fill_null(matched, False))).as_py()
-    rows_with_both = pc.count_distinct(parents.filter(pc.is_valid(pc.take(anchor, parents)))).as_py()
+    # Parents ascend, so the rows with a matching member are the runs of equal parents among the matches.
+    matching = parents.filter(pc.fill_null(pc.equal(members, pc.take(anchor, parents)), False)).to_numpy()
+    rows_with_anchor = int(np.count_nonzero(matching[1:] != matching[:-1])) + 1 if len(matching) else 0
+    has_members = pc.greater(pc.fill_null(pc.list_value_length(groups), 0), 0)
+    rows_with_both = pc.sum(pc.and_(pc.is_valid(anchor), has_members)).as_py()
     return rows_with_both - rows_with_anchor
 
 
@@ -584,3 +590,31 @@ _LINK_MEMBERSHIP_MESSAGE = {
     "site": "link to a pg row whose pg_accessions do not hold the protein_accession",
     "proteoform": "link to a pg row whose pg_accessions do not hold the family",
 }
+
+# A prsm row names the proteoform composition of its own run and label; every
+# populated id must resolve to that quantification unit's row (top-down
+# proteoform-spectrum match).
+_DANGLING_PRSM_PROTEOFORM_SQL = (
+    'SELECT count(*) FROM "prsm" p WHERE p.proteoform_composition_id IS NOT NULL '
+    "AND NOT EXISTS (SELECT 1 FROM proteoform_composition t "
+    "WHERE t.proteoform_composition_id = p.proteoform_composition_id "
+    "AND list_contains(t.grouped_runs, p.run_file_name) "
+    "AND t.label IS NOT DISTINCT FROM p.label)"
+)
+
+
+def prsm_proteoform_link_issues(engine, severity: str) -> list[ValidationIssue]:
+    """Issues for prsm rows whose proteoform_composition_id names no row of their run and label."""
+    count = engine.execute(_DANGLING_PRSM_PROTEOFORM_SQL).fetchall()[0][0]
+    if not count:
+        return []
+    return [
+        _issue(
+            "prsm",
+            "dangling_proteoform_composition_id",
+            severity,
+            "proteoform_composition_id",
+            f"{count} prsm row(s) have a proteoform_composition_id that does not resolve to the "
+            "proteoform_composition row of their run and label",
+        )
+    ]

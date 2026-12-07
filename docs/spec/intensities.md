@@ -164,14 +164,6 @@ A label normally has a primary entry too, whose `intensity` may be null: a label
       {"intensity_name": "lfq", "intensity_value": 23456.7},
       {"intensity_name": "ibaq", "intensity_value": 4567.8}
     ]
-  },
-  {
-    "label": "LFQ",
-    "intensities": [
-      {"intensity_name": "normalize_intensity", "intensity_value": 0.1456},
-      {"intensity_name": "lfq", "intensity_value": 25890.2},
-      {"intensity_name": "ibaq", "intensity_value": 5102.3}
-    ]
   }
 ]
 ```
@@ -184,6 +176,8 @@ Each `intensity_name` has one meaning, including its level: a name on a feature 
 |---|---|---|
 | `normalize_intensity` | DIA-NN | The tool's normalised precursor quantity (`Precursor.Normalised`) |
 | `ms1_area` | DIA-NN | MS1 area of the precursor |
+| `precursor_translated` | DIA-NN 1.8 | The tool's translated precursor quantity (`Precursor.Translated`) |
+| `ms1_translated` | DIA-NN 1.8 | The tool's translated MS1 area (`Ms1.Translated`) |
 | `spectral_count` | MaxQuant, Proteome Discoverer | MS/MS scans of the evidence row (`MS/MS count`), or the precursor's PSMs |
 | `reporter_intensity_corrected` | MaxQuant (TMT/iTRAQ) | Isotope-purity-corrected reporter intensity |
 | `ms1_intensity` | FragPipe, Proteome Discoverer (TMT/iTRAQ) | MS1 intensity of the precursor, once per feature under its first quantified channel |
@@ -229,7 +223,7 @@ The primary intensities' processing is stated on the tool's step in the [provena
 | ----------------------------- | :---------------: | :----------------------: | ----- |
 | Feature (`feature_file`)      | `intensities` (list) | Yes                   | Per-feature, per-run; one struct element per label |
 | Protein Group (`pg_file`)     | `intensity` (scalar) | Yes                   | **Flattened since QPX 1.1**: one row per label, scalar `label` + `intensity` — no `intensities` list |
-| Protein Summary (`protein_file`) | `abundance`       | --                       | Uses a single float per sample instead |
+| Protein abundance API (`Dataset.intensity("protein")`) | `intensity` | -- | One quantity per sample, protein group and quantification unit |
 
 !!! warning "PG is flattened — no `intensities` list"
     The `intensities: list<{label, intensity}>` struct on this page describes the
@@ -239,8 +233,7 @@ The primary intensities' processing is stated on the tool's step in the [provena
     identification-only groups. See [Protein Group](pg.md) and the
     [Data Model](data-model.md).
 
-!!! note
-    The Protein Summary view uses a simpler `abundance` field (a single float per sample) rather than the full intensities struct, since it serves as a lightweight report format.
+See [Abundance matrices](views.md#abundance-matrices) for selecting and aggregating protein quantities.
 
 ## Further reading
 

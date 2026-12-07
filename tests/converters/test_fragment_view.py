@@ -29,8 +29,9 @@ def _assert_links(tmp_path):
     table = read_view_table(tmp_path / "x.fragment.parquet")
     assert table.num_rows
     assert set(table.column("feature_id").to_pylist()) <= features
-    assert table.column("fragment_id").combine_chunks().unique().to_pylist()
-    assert len(set(table.column("fragment_id").to_pylist())) == table.num_rows
+    assert "fragment_id" not in table.column_names
+    key = ["feature_id", "label", "ion_type", "fragment_charge", "neutral_loss", "fragment_index"]
+    assert table.group_by(key).aggregate([]).num_rows == table.num_rows
     return table
 
 

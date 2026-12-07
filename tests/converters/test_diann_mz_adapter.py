@@ -138,6 +138,27 @@ def test_adapter_fills_scan_start_time_from_ms_info(tmp_path):
     assert abs(rt - 301.2 / 60.0) < 1e-4
 
 
+def test_a_failed_conversion_leaves_no_file(tmp_path, monkeypatch):
+    """An unreadable spectrum file stops the conversion with neither the mz view nor its staging file left behind."""
+    import duckdb
+
+    # One-row row groups, so the spectrum of the first file reaches the staging file before the second fails.
+    monkeypatch.setattr("qpx.writers.encoding.ROW_GROUP_ROWS", 1)
+    stats_dir = tmp_path / "mzml_statistics"
+    stats_dir.mkdir()
+    mz, it = _one_spectrum()
+    _write_ms2_info(stats_dir / "a_ms2_info.parquet", [(1, 2, mz, it)])
+    truncated = stats_dir / "b_ms2_info.parquet"
+    _write_ms2_info(truncated, [(2, 2, mz, it)])
+    truncated.write_bytes(truncated.read_bytes()[:-8])
+    out = tmp_path / "out"
+    out.mkdir()
+
+    with pytest.raises(duckdb.Error):
+        DiannMzAdapter(batch_size=1).convert(str(stats_dir), str(out / "x.mz.parquet"))
+    assert list(out.iterdir()) == []
+
+
 def test_adapter_empty_folder_raises(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()

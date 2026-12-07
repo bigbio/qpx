@@ -15,6 +15,21 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
+def view_inodes(output_folder: Path, prefix: str) -> dict[str, int]:
+    """Snapshot the published Parquet views for one conversion prefix."""
+    start = f"{prefix}."
+    return {
+        path.stem[len(start) :]: path.stat().st_ino
+        for path in output_folder.glob("*.parquet")
+        if path.name.startswith(start) and path.is_file()
+    }
+
+
+def newly_written_views(output_folder: Path, prefix: str, earlier: dict[str, int]) -> list[str]:
+    """List new or replaced views. Writers publish by replacing the file with a staged one."""
+    return sorted(view for view, inode in view_inodes(output_folder, prefix).items() if earlier.get(view) != inode)
+
+
 def build_dataset_record(
     *,
     project_accession: str | None = None,

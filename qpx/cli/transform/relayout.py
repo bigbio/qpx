@@ -80,7 +80,9 @@ def _relayout_into(
     type=click.Path(file_okay=False, path_type=Path),
 )
 @click.option("--view", "views", multiple=True, help="View to sort; repeatable (default: every one of feature, pg, psm, mz, xic)")
-@click.option("--sort-by", default=None, help="Comma-separated sort columns; needs exactly one --view")
+@click.option(
+    "--sort-by", default=None, help="Comma-separated sort columns, run_batch for batches of runs; needs exactly one --view"
+)
 @click.option(
     "--row-group-size",
     default=None,
@@ -94,9 +96,10 @@ def transform_relayout_cmd(**options):
 
     Rows are sorted within each view, written in row groups with a page index,
     and the order is recorded in the footer (``sorting_columns`` and
-    ``qpx.sort_order``). By default feature is sorted by protein, peptidoform,
-    charge and run, pg by protein, its runs and label, and psm by peptidoform,
-    charge, run and scan, which suits protein and peptide lookups; mz is sorted
+    ``qpx.sort_order``). By default psm is sorted by peptidoform, charge, run and
+    scan, which suits peptide lookups; feature and pg are sorted by batches of
+    runs and within one by protein, then feature by peptidoform, charge and run
+    and pg by its runs and label, which suits protein and run lookups; mz is sorted
     by run then scan, and xic by peptidoform, charge, transition, run and label,
     which keeps the traces of one transition across runs together. A sorted
     feature, pg or psm view gets the ids 1, 2, 3, ... in its new row order

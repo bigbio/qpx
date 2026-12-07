@@ -56,9 +56,8 @@ def test_scan_format_can_be_declared_after_multiple_batches(tmp_path, monkeypatc
         writer.set_scan_format("index")
     parquet = pq.ParquetFile(path)
     assert parquet.metadata.num_row_groups == 2
-    expected = b"index" if hasattr(pq.ParquetWriter, "add_key_value_metadata") else None
-    assert parquet.metadata.metadata.get(b"scan_format") == expected
-    assert parquet.schema_arrow.metadata.get(b"scan_format") == expected
+    assert parquet.metadata.metadata.get(b"scan_format") == b"index"
+    assert parquet.schema_arrow.metadata.get(b"scan_format") == b"index"
     assert parquet.read().column("scan").to_pylist() == [[1], [2]]
 
 
@@ -71,7 +70,7 @@ def test_metadata_failure_keeps_previous_destination(tmp_path, monkeypatch):
     def fail_metadata_update(*_args):
         raise RuntimeError("metadata update failed")
 
-    monkeypatch.setattr(pq.ParquetWriter, "add_key_value_metadata", fail_metadata_update, raising=False)
+    monkeypatch.setattr(pq.ParquetWriter, "add_key_value_metadata", fail_metadata_update)
     monkeypatch.setattr(encoding, "ROW_GROUP_ROWS", 1)
     with PsmWriter(path, batch_size=1) as writer:
         writer.write_batch([make_psm_record(scan=[2])])
@@ -79,22 +78,6 @@ def test_metadata_failure_keeps_previous_destination(tmp_path, monkeypatch):
             writer.set_scan_format("scan")
     assert path.read_bytes() == previous
     assert not list(tmp_path.glob(".*.tmp"))
-
-
-@pytest.mark.parametrize("flushed", [False, True])
-def test_older_arrow_preserves_output_without_late_metadata(tmp_path, monkeypatch, caplog, flushed):
-    """Older Arrow still writes rows, and supports declarations before opening."""
-    monkeypatch.delattr(pq.ParquetWriter, "add_key_value_metadata", raising=False)
-    monkeypatch.setattr(encoding, "ROW_GROUP_ROWS", 1)
-    path = tmp_path / "test.psm.parquet"
-    with PsmWriter(path, batch_size=1 if flushed else 10) as writer:
-        writer.write_batch([make_psm_record(scan=[1])])
-        writer.set_scan_format("scan")
-        expected = None if flushed else b"scan"
-        assert writer.arrow_schema.metadata.get(b"scan_format") == expected
-    assert pq.read_schema(path).metadata.get(b"scan_format") == expected
-    assert pq.read_table(path).column("scan").to_pylist() == [[1]]
-    assert len([record for record in caplog.records if "Cannot add scan_format" in record.message]) == int(flushed)
 
 
 @pytest.mark.parametrize(
@@ -128,9 +111,6 @@ def test_valid_declared_cardinalities_pass(tmp_path, scan_format, scan):
     assert PsmSchema.validate_full(pq.read_table(path), strict=True).is_valid
 
 
-@pytest.mark.skipif(
-    not hasattr(pq.ParquetWriter, "add_key_value_metadata"), reason="Creating a footer-only fixture requires PyArrow 17+"
-)
 def test_footer_only_declaration_is_validated(tmp_path):
     """External producers may update footer keys without updating ARROW:schema."""
     path = tmp_path / "test.psm.parquet"
