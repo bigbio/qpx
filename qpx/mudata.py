@@ -745,6 +745,9 @@ def build_mudata(
             _try_build_modality(name, builder, mod, failures)
 
     mdata = mu.MuData(mod)
+    # mudata 0.4 no longer copies the modalities' obs and var columns to the global axes on construction.
+    mdata.pull_obs()
+    mdata.pull_var()
 
     # Surface build failures on the object itself, so a caller can detect an
     # incomplete view without scraping the log. Always set the key, so its
