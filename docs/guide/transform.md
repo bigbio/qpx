@@ -412,7 +412,7 @@ qpxc transform quantify \
 
 **Issue**: `mokume is not installed` / `DirectLFQ is not installed`
 
-- **Solution**: Install with `pip install "qpx[quantify]"` (pulls `mokume[directlfq]>=0.1.0`)
+- **Solution**: Install with `pip install "qpx[quantify]"` (pulls `mokume[directlfq]>=0.1.0,<0.2`)
 
 **Issue**: `--fasta option is required for the ibaq method`
 
