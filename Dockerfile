@@ -9,7 +9,7 @@
 #   docker build -t ghcr.io/bigbio/qpx:dev .
 #
 # Run:
-#   docker run --rm -v $(pwd):/data ghcr.io/bigbio/qpx:dev convert diann --help
+#   docker run --rm -v $(pwd):/data ghcr.io/bigbio/qpx:dev qpxc convert diann --help
 
 FROM python:3.11-slim-trixie
 
@@ -22,7 +22,6 @@ RUN apt-get update \
 # hatch-vcs derives the version from git history; when the build context lacks
 # a .git directory (typical Docker builds), fall back to this placeholder.
 ARG QPX_VERSION=0.0.0.dev0
-ENV SETUPTOOLS_SCM_PRETEND_VERSION_FOR_QPX=${QPX_VERSION}
 
 # Minimal build inputs required by ``pip install .`` under hatchling.
 WORKDIR /src
@@ -30,7 +29,7 @@ COPY pyproject.toml README.md LICENSE ./
 COPY qpx ./qpx
 
 RUN pip install --no-cache-dir --upgrade pip==26.3 \
- && pip install --no-cache-dir . \
+ && SETUPTOOLS_SCM_PRETEND_VERSION_FOR_QPX=${QPX_VERSION} pip install --no-cache-dir ".[mzidentml]" \
  && rm -rf /src
 
 LABEL org.opencontainers.image.source="https://github.com/bigbio/qpx"

@@ -76,7 +76,8 @@ def _write_mudata(output_folder: Path, prefix: str, enabled: bool) -> None:
     Uses qpx's own writer, which refuses a MuData missing a required
     quantification modality rather than writing a partial view, and is
     best-effort: the parquet views are the dataset's source of truth, so a view
-    that cannot be built is reported and the conversion still succeeds.
+    that cannot be built is reported and the conversion still succeeds, unless
+    it ran out of memory.
     """
     if not enabled:
         try:

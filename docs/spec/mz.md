@@ -65,7 +65,7 @@ Each precursor struct contains:
 
 | Field | Description | Type | Required |
 |-------|-------------|------|----------|
-| `cv_params` | Optional list of controlled vocabulary parameters for additional metadata | `array[struct{name, value}]` | Optional |
+| `cv_params` | Optional list of controlled vocabulary parameters for additional metadata | `list<cv_param>`, each with `cv_name` and `cv_value` | Optional |
 
 Each CV param struct contains:
 
@@ -109,8 +109,8 @@ An MS2 spectrum with a single precursor ion:
     78000.0, 56000.0, 34000.0, 12000.0
   ],
   "cv_params": [
-    {"name": "MS:1000016", "value": "42.156"},
-    {"name": "MS:1000512", "value": "FTMS + c NSI d Full ms2 547.29@hcd30.00"}
+    {"cv_name": "MS:1000016", "cv_value": "42.156"},
+    {"cv_name": "MS:1000512", "cv_value": "FTMS + c NSI d Full ms2 547.29@hcd30.00"}
   ]
 }
 ```

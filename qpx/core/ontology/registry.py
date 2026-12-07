@@ -30,9 +30,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-import duckdb
 import yaml
 
+from qpx.core.engine import create_connection
 from qpx.core.lazy_pandas import pd
 from qpx.core.obo import read_parquet_ontology_metadata
 from qpx.core.sql import escape_path as _escape_path
@@ -183,7 +183,7 @@ class PublicOntology:
             raise ValueError(f"Invalid source_name '{source_name}': must be alphanumeric/underscore")
         self._source_name = source_name
         self._config = _load_sources_config()
-        self._conn = duckdb.connect(":memory:")
+        self._conn = create_connection()
         self._view_name = f"ontology_{source_name}"
 
         # Resolve and register Parquet
@@ -447,7 +447,7 @@ class PublicOntology:
         instance = cls.__new__(cls)
         instance._source_name = source
         instance._config = _load_sources_config()
-        instance._conn = duckdb.connect(":memory:")
+        instance._conn = create_connection()
         instance._view_name = f"ontology_{source}"
         instance._parquet_path = path
         instance._version = meta.get("qpx_ontology_version", "unknown")

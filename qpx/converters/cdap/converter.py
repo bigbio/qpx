@@ -12,8 +12,8 @@ from qpx.converters.cdap.pg_adapter import CdapPgAdapter
 from qpx.converters.cdap.psm_adapter import CdapPsmAdapter
 from qpx.converters.channel_labels import fraction_groups_from_sdrf
 from qpx.converters.mappings import get_tool_meta
-from qpx.converters.orchestrator import BaseOrchestrator
-from qpx.core.constants import FEATURE, ONTOLOGY, PG, PSM
+from qpx.converters.orchestrator import BaseOrchestrator, newly_written_views, view_inodes
+from qpx.core.constants import FEATURE, PG, PSM
 from qpx.core.engine import create_converter_connection, set_command_resources
 from qpx.core.files import text_sizes
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
@@ -101,6 +101,7 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
         if limit is not None:
             self._fit_to_limit(limit, list(Path(psm_dir).glob("*.psm")))
         prefix = output_prefix or "cdap"
+        earlier = view_inodes(output_folder, prefix)
 
         requested = self._normalize_structures(structures)
         logger.info("CDAP converter producing: %s", sorted(requested))
@@ -122,7 +123,7 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
             ontology_entries,
             run_units or fraction_groups_from_sdrf(sdrf_path and str(sdrf_path)),
         )
-        self._write_metadata(output_folder, prefix, requested, ontology_entries, project_accession)
+        self._write_metadata(output_folder, prefix, earlier, ontology_entries, project_accession)
 
     # ------------------------------------------------------------------
     # Conversion sub-steps
@@ -146,7 +147,7 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
 
         limit.require(peak(DUCKDB_FLOOR))
         share = limit.share(peak)
-        threads = limit.duckdb_threads(share, self._max_cpus)
+        threads = limit.duckdb_threads(share)
         set_command_resources(f"{share}B", threads)
         self._max_memory, self._max_cpus = f"{share}B", threads
         logger.info(
@@ -201,7 +202,7 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
             ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=PG))
         logger.info("CDAP PG conversion complete")
 
-    def _write_metadata(self, output_folder, prefix, requested, ontology_entries, project_accession):
+    def _write_metadata(self, output_folder, prefix, earlier, ontology_entries, project_accession):
         """Write ontology, provenance, and dataset files."""
         tool_meta = get_tool_meta("cdap")
         for view_name, mappings in self._resolved_mappings_by_view.items():
@@ -209,7 +210,7 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
                 field_ontology_entries(view=view_name, resolved_mappings=mappings, tool_name=tool_meta["tool_name"])
             )
         self._write_ontology(output_folder, prefix, ontology_entries)
-        self._write_provenance(output_folder, prefix, sorted(requested))
+        self._write_provenance(output_folder, prefix, newly_written_views(output_folder, prefix, earlier))
         self._write_dataset(
             output_folder,
             prefix,
@@ -240,7 +241,7 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
         prefix: str,
         records: list[str],
     ) -> None:
-        """Write provenance.parquet with CDAP + QPX conversion steps."""
+        """Write provenance.parquet with CDAP + QPX conversion steps; *records* are the views written."""
         prov_records = [
             {
                 "step_order": 1,
@@ -251,7 +252,7 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
                 "tool_uri": "https://github.com/MSGFPlus/msgfplus",
                 "parameters": None,
                 "config": None,
-                "output_views": records,
+                "output_views": [view for view in records if view in (FEATURE, PG, PSM)],
             },
             {
                 "step_order": 2,
@@ -262,9 +263,7 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
                 "tool_uri": None,
                 "parameters": None,
                 "config": None,
-                # CDAP itself produces psm/feature/pg + ontology; sample/run come
-                # from PDC metadata in pdc2qpx, not from this converter.
-                "output_views": records + [ONTOLOGY],
+                "output_views": records,
             },
         ]
         super()._write_provenance(output_folder, prefix, prov_records)

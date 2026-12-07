@@ -41,13 +41,13 @@ A producer that groups spectra into proteoforms itself gives every spectrum of a
 | `protein_start` / `protein_end` | 1-based, inclusive termini | int32 | yes |
 | `prev_amino_acid` / `next_amino_acid` | Flanking residues; null at a terminus | string, null | no |
 | `n_terminal_form` | Protein N-terminal form (open vocabulary) | string, null | no |
-| `mass_shifts` | Localisation of the modifications; each shift may carry a `fragment_count` | list\<mass_shift\>, null | no |
+| `mass_shifts` | Localisation of the modifications, using the shared [mass shift and alteration fields](prsm.md#mass-shift-and-alteration-fields) | list\<mass_shift\>, null | no |
 | `proteoform_mass` | Theoretical mass of the proteoform (Da) | float64, null | no |
 | `proteoform_qvalue` | Proteoform-level q-value | float64, null | no |
 | `psm_count` | Supporting `prsm` rows (one per identification hypothesis) | int32, null | no |
 | `is_decoy` | Decoy proteoform | bool | yes |
 | `grouped_runs` | Runs grouped into this quantification unit; part of the identity | list\<string\> | yes |
-| `label` | Channel/label of the quantity; part of the identity, as in `pg` | string, null | no |
+| `label` | Channel of the quantity and part of the identity, as in `pg`. TopPIC writes `LFQ` for label-free output. mzIdentML top-down writes null for identification-only output | string, null | no |
 | `intensity` | Sum of the distinct features' intensities; null when none | float32, null | no |
 | `proteo_cluster_id` | Producer's cluster of proteoforms | int64, null | no |
 | `prot_id` | Producer's protein id | int64, null | no |

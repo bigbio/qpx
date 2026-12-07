@@ -1296,7 +1296,7 @@ class TestDiannReportLoading:
 
         def fit(megabytes, mudata, by_column=False):
             share, threads, copied_by_column = base_adapter.fit_to_limit(
-                str(report), MemoryLimit(megabytes * 10**6, f"{megabytes}MB", mudata=mudata), 24
+                str(report), MemoryLimit(megabytes * 10**6, f"{megabytes}MB", mudata=mudata, cpus=24)
             )
             assert copied_by_column is by_column
             return share, threads
@@ -1316,7 +1316,7 @@ class TestDiannReportLoading:
         # A pg matrix, held as the pg view converts after the features, needs more than the report alone.
         with pytest.raises(MemoryLimitExceeded):
             base_adapter.fit_to_limit(
-                str(report), MemoryLimit(conversion * 10**6, f"{conversion}MB", mudata=False), 24, matrix_bytes=10**8
+                str(report), MemoryLimit(conversion * 10**6, f"{conversion}MB", mudata=False, cpus=24), matrix_bytes=10**8
             )
         monkeypatch.setattr(base_adapter, "_MUDATA_BYTES_PER_PRECURSOR", 100_000)
         mudata, without = needs(100, mudata=True)
@@ -2224,3 +2224,21 @@ def test_feature_batches_are_sorted_as_sql_orders_them():
         expected = [row for (row,) in con.execute(f"SELECT _report_row FROM batch ORDER BY {order}").fetchall()]
     position = {row: index for index, row in enumerate(table["_report_row"].to_pylist())}
     assert _in_batch_order(table).equals(table.take([position[row] for row in expected]))
+
+
+def test_diann_provenance_credits_the_fragments_to_dia_nn(tmp_path):
+    """The fragment view holds DIA-NN's fragment quantities, so the DIA-NN step lists it."""
+    from click.testing import CliRunner
+
+    from qpx.cli.convert.diann import convert_diann_cmd
+
+    output = tmp_path / "out"
+    report = EXAMPLES_DIR / "diann_report.tsv"
+    result = CliRunner().invoke(
+        convert_diann_cmd, ["--report-path", str(report), "--output-folder", str(output), "--fragments", "--no-mudata"]
+    )
+    assert result.exit_code == 0, result.output
+
+    steps = pq.read_table(output / "diann.provenance.parquet").to_pylist()
+    assert "fragment" in steps[0]["output_views"]
+    assert "fragment" in steps[1]["output_views"]

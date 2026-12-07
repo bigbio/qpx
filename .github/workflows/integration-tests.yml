@@ -32,7 +32,7 @@ jobs:
           PYTHONIOENCODING: utf-8
 
       - name: Generate Example Outputs
-        if: ${{ github.event_name == 'release' }}
+        if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
         run: |
           mkdir -p examples/output
 
@@ -43,7 +43,7 @@ jobs:
             --mzml-info-folder tests/examples/diann/small/mzml \
             --sdrf-file tests/examples/diann/small/PXD019909-DIA.sdrf.tsv \
             --pg-matrix-path tests/examples/diann/small/diann_report.pg_matrix.tsv \
-            --output-folder examples/output \
+            --output-folder examples/output/diann \
             --output-prefix diann \
             --max-memory 4GB \
             --max-cpus 4 \
@@ -51,22 +51,27 @@ jobs:
 
           echo "=== MaxQuant Examples ==="
           uv run qpxc convert maxquant \
-            --msms-file tests/examples/maxquant/maxquant_simple/msms.txt \
             --evidence-file tests/examples/maxquant/maxquant_full/evidence.txt.gz \
             --sdrf-file tests/examples/maxquant/maxquant_full/PXD001819.sdrf.tsv \
             --protein-groups-file tests/examples/maxquant/maxquant_full/proteinGroups.txt \
-            --output-folder examples/output \
+            --output-folder examples/output/maxquant \
             --output-prefix maxquant \
-            --view psm --view feature --view pg \
+            --view feature --view pg \
+            --verbose
+          uv run qpxc convert maxquant \
+            --msms-file tests/examples/maxquant/maxquant_simple/msms.txt \
+            --output-folder examples/output/maxquant_psm \
+            --output-prefix maxquant_psm \
+            --view psm \
             --verbose
 
           echo "Generated example files:"
-          ls -la examples/output/
+          ls -laR examples/output/
         env:
           PYTHONIOENCODING: utf-8
 
       - name: Upload Example Outputs
-        if: ${{ github.event_name == 'release' }}
+        if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
         uses: actions/upload-artifact@v7
         with:
           name: qpx-example-outputs-${{ github.ref_name }}

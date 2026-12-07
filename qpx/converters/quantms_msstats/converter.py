@@ -136,7 +136,7 @@ class QuantmsMsstatsConverter(BaseOrchestrator):
 
         limit.require(peak(DUCKDB_FLOOR))
         share = limit.share(peak)
-        threads = limit.duckdb_threads(share, self._max_cpus)
+        threads = limit.duckdb_threads(share)
         set_command_resources(f"{share}B", threads)
         self._max_memory, self._max_cpus = f"{share}B", threads
         logger.info(

@@ -9,6 +9,8 @@ How to write QPX files from your own tool. The [views](data-model.md) define the
 | You have | Write | Notes |
 |---|---|---|
 | Peptide-spectrum matches | `psm` | One row per match. Keep rows above your FDR threshold only if you say so with `pass_threshold` |
+| Top-down spectrum matches | [`prsm`](prsm.md) | One row per proteoform-spectrum match |
+| Top-down proteoform compositions | [`proteoform_composition`](proteoform-composition.md) | One row per composition and quantification unit, with `grouped_runs` and `label` |
 | Precursor quantities per run | `feature` | One row per precursor, charge and run. A multiplet (SILAC, dimethyl, mTRAQ) is one row with several `intensities` entries |
 | Protein group quantities | `pg` | One row per group, quantification unit and label |
 | Sample metadata | `sample`, `run` | From an SDRF, or by hand; `run.samples` joins a label in a run to a sample |
@@ -21,6 +23,7 @@ How to write QPX files from your own tool. The [views](data-model.md) define the
 | Row | Value | Details |
 |---|---|---|
 | DDA PSM or feature | The scan number(s) of the MS2 spectrum | Set `scan_format`, or the validator cannot check them |
+| Top-down PrSM | The scan identifier of the matched spectrum | See [Scan Numbers](scan.md#where-scan-is-used) for TopPIC and mzIdentML |
 | Scan id that is not a scan number | Its digits, with `scan_format` declaring how to read them | [Scan Numbers](scan.md#the-scan_format-metadata-field) |
 | DIA feature | The MS2 scan at the precursor's apex, else empty | [DIA](scan.md#dia) |
 | Feature transferred by match-between-runs | Empty, with `identification_type` `transferred` | No spectrum of this run identified it |

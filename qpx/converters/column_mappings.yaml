@@ -129,7 +129,6 @@ diann:
       translated_quality: ["Translated.Quality"]
       translated_qvalue: ["Translated.Q.Value"]
       proteotypic: ["Proteotypic"]
-      irt: ["iRT"]
       predicted_irt: ["Predicted.iRT"]
       predicted_im: ["Predicted.IM"]
       predicted_iim: ["Predicted.iIM"]

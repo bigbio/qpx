@@ -25,6 +25,7 @@ Because views are programmable, different users can request different slices of 
 | Abundance comparison | Protein accessions, abundance per sample, global q-values |
 | Peptide coverage | Peptide sequences, modifications, which proteins they map to |
 | Identification summary | Number of proteins, number of peptides, number of PSMs per sample |
+| Top-down identifications | The PrSMs, scans and scores supporting a [proteoform composition](proteoform-composition.md) |
 | Sample overview | Per-sample counts and total intensities |
 
 ## How views are derived
@@ -116,6 +117,12 @@ graph LR
     style CUSTOM fill:#f5f5f5,stroke-dasharray: 5 5
 ```
 
+Use `proteoform_composition_id` explicitly when joining the [PrSM](prsm.md) and [Proteoform Composition](proteoform-composition.md) views.
+
+```python
+matches = ds.prsm.join(ds.proteoform_composition, on="proteoform_composition_id")
+```
+
 !!! tip "Use primary views for full detail"
     API views are for convenience and fast lookups. For full detail -- per-file intensities, scan references, protein group inference context, spectral data -- always use the primary views directly: [PSM](psm.md), [Feature](feature.md), [Protein Group](pg.md), [Mass Spectra](mz.md).
 
@@ -147,31 +154,34 @@ first; iterating a result, or `fetchone()`, streams its rows in batches.
 ### Abundance matrices
 
 `Dataset.intensity(level)` returns the long-form abundance (`sample_accession`,
-`label`, `unit`, `feature_id`, `intensity`) and `Dataset.design_matrix(level)`
+`feature_id`, `intensity`, `quantification_unit`) and `Dataset.design_matrix(level)`
 pivots it into samples by analytes. Decoys are left out.
 
 - **Analyte.** A protein is its group: `feature_id` is the sorted membership joined
   by `;`, so two groups led by the same protein stay two columns. A peptide is its
   `peptidoform` by default; `key="precursor"` adds the charge and `key="sequence"`
   merges the modified forms.
-- **Unit.** The runs that hold the same samples (accession, label and technical
-  replicate) are the fractions of one quantification unit, named after its first
-  run, and their quantities are summed. Technical replicates, and a bridge sample in
-  several plexes, are separate units.
-- **Rows.** `by="sample"` (the default) gives one row per sample, combining its units
-  with `agg` (`"mean"` by default; also `"median"`, `"sum"`, `"min"`, `"max"`). It logs
-  a warning when a unit carries one sample under several labels, such as the light
-  and heavy channels of pulsed SILAC, since those are combined too. `by="unit"` gives
-  one row per (`sample_accession`, `label`, `unit`) and keeps them apart.
+- **Unit.** Protein quantities use the runs and label recorded in `pg`. Peptide
+  quantities sum the runs with the same sample assignments (including labels and
+  replicates) within each channel. The unit key joins the sorted run names with
+  `;`, then appends `|` and the label, e.g. `F1;F2;F3|LFQ` or `plex1|TMT126`.
+- **Rows.** `by="sample"` (the default) gives one row per sample. If a sample has
+  several quantities for one analyte, pass `agg="mean"` (or `"median"`, `"sum"`,
+  `"min"`, `"max"`). The default raises `ValueError` in that case. `by="unit"`
+  keeps one row per (`sample_accession`, `quantification_unit`). CDAP and
+  Spectronaut write a separate PG quantity for each file, so use `agg="sum"` to
+  total their protein quantities across fractions.
 - **Missing cells** stay NaN unless `fillna` is given.
 - **Quantity.** `value_col="intensity"` (the default) pivots the primary quantity;
   the `intensity_name` of an additional intensity, such as `"lfq"`, pivots that one.
 
 ```python
-proteins = ds.design_matrix("protein")                        # samples x groups
+proteins = ds.design_matrix("protein", agg="mean")            # samples x groups
 units = ds.design_matrix("peptide", key="precursor", by="unit")
-ds.design_matrix("protein", output_path="matrix.parquet")     # out-of-core pivot
+ds.design_matrix("protein", agg="mean", output_path="matrix.parquet")
 ```
+
+`output_path` writes the matrix to Parquet out of core.
 
 `ds.protein_view.intensity()` reports the same group key as `protein_group` next to
 the anchor `protein_accession`. To select one group, use `ds.pg.by_group([...])` or
@@ -206,18 +216,6 @@ fig = ds.sample_summary.plot(metric="proteins_per_sample")
 
 !!! tip "Customization"
     `ModificationView.plot()` takes `top_n`, the number of modifications shown, and `SampleSummaryView.plot()` takes `metric`. Change the returned figure with plotly's own API (`fig.update_layout(width=1400)`), or retrieve the data with `.summary().to_df()` and build your own plots. Saving as an image (`fig.write_image`) needs the `kaleido` package.
-
-### Abundance matrices
-
-`ds.intensity(level)` returns the long form of the target (non-decoy) abundances, one row per sample, feature and [quantification unit](data-model.md#quantification-units-fractions-one-grouped_runs-one-quantity-per-label), with the columns `sample_accession`, `feature_id`, `intensity` and `quantification_unit`. At protein level a unit is a pg `grouped_runs` set and label, and `feature_id` is the `anchor_protein`. At peptide level `feature_id` is the `peptidoform`, so modified forms and labelled standards stay apart, and its features are summed within a unit: the charge states, and the runs that are fractions of one sample (runs with the same `run.samples` entries). When the features of a single-sample unit carry several labels (SILAC or plexDIA L and H without SDRF labels), each label is its own unit. This is decided over all runs of the unit, so a peptide seen in only one channel, or a fraction that saw only one label, keeps its channel. The unit is named by its runs, sorted and joined by `;`, then `|` and the channel label: `F1;F2;F3|LFQ`, `plex1|TMT126`.
-
-`ds.design_matrix(level)` pivots the long form into samples × features. A sample measured in more than one unit, such as a technical replicate or a reference channel present in every plex, has several values per feature, and so, at protein level, does a unit in which distinct groups share an `anchor_protein`. The matrix does not add them up: the default raises `ValueError`, `agg="mean"` (or `"median"`, `"sum"`, `"min"`, `"max"`) combines them, and `by="unit"` keeps one row per `(sample_accession, quantification_unit)`. The CDAP and Spectronaut converters write one pg row per raw file (`grouped_runs` names only that run), so at protein level each fraction of a sample is a unit of its own that holds part of the sample's quantity: use `agg="sum"` there (peptide units already join the fractions). Missing cells stay `NaN` unless `fillna` is given. `output_path` writes the same matrix to Parquet with DuckDB, out of core.
-
-```python
-ds = qpx.open_dataset("PXD001819/")   # 9 samples x 3 technical replicates
-ds.design_matrix(agg="mean")          # 9 rows: replicate means
-ds.design_matrix(by="unit")           # 27 rows: one per replicate
-```
 
 ## Dataset Collections
 

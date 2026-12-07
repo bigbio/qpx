@@ -30,7 +30,7 @@ fields:
     optional: true
     doc: "Fraction identifier"
 
-  # Instrument and method (plain strings; CV mappings in ontology.parquet)
+  # Instrument and method names, with resolved values in additional_terms
   instrument:
     type: string
     optional: true
@@ -50,7 +50,7 @@ fields:
     doc: "Data acquisition method name (e.g. DDA, DIA); from comment[proteomics data acquisition method]"
 
   # Additional ontology-backed run terms (acquisition method as CV, labeling, etc.);
-  # plain-string values live in the fields above, resolved CV terms in ontology.parquet
+  # plain-string values live in the fields above, their resolved CV terms here
   additional_terms:
     type: "list<ontology_term>"
     nullable: true

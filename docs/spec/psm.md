@@ -14,8 +14,8 @@ one peptidoform and charge for a spectrum (other engines, or cross-links) needs
 a producer-supplied `psm_id`, as `qpxc convert mzidentml` writes from its
 `SpectrumIdentificationItem` ids, or an extended composite.
 
-De novo sequencing workflows set `is_decoy` to `false` and may omit
-`protein_accessions`. Record the workflow with a `de_novo_peptide_sequencing`
+De novo sequencing workflows set `is_decoy` to `false` and leave the values in
+`protein_accessions` null. Record the workflow with a `de_novo_peptide_sequencing`
 step in `provenance.parquet`.
 
 ## Use Cases
@@ -48,7 +48,7 @@ step in `provenance.parquet`.
 | `mass_error_ppm` | Mass error in ppm: 1e6 × (observed_mz − calculated_mz) / calculated_mz | float32, null | no |
 | `missed_cleavages` | Number of missed enzymatic cleavages | int16, null | no |
 | `rt` | MS2 scan's retention time (in seconds) | float32, null | no |
-| `qvalue` | PSM-level q-value, filled from `additional_scores` ([typed q-values](scores.md#typed-q-value-columns)); specification 1.3 | float64, null | no |
+| `qvalue` | PSM-level q-value, filled from `additional_scores` ([typed q-values](scores.md#typed-q-value-columns)); specification 1.3 | float64, null | optional |
 | `predicted_rt` | Predicted retention time of the peptide (in seconds) | float32, null | no |
 | `run_file_name` | Spectrum file name without path or extension | string | yes |
 | `scan` | Scan identifier as an array of integer components (e.g., `[43920]` for single-scan instruments, `[10, 1, 345]` for Waters function/process/scan) | array[int32] | yes |
@@ -65,7 +65,7 @@ These fields are optional and may not exist in the file at all. They are include
 | `cross_links` | Cross-link information for XL-MS experiments. Each entry describes one cross-link site. `null` for non-cross-linked PSMs                                | array[struct], null | optional |
 | `pass_threshold` | Whether the search engine or validator marks the PSM as passing its threshold. `null` when it does not say | bool, null | optional |
 | `ion_mobility` | Ion mobility value for the precursor ion                                                                                                                | float32, null | optional |
-| `ccs` | Collisional cross section in square angstroms (MS:1002954), when the producer reports one | float32, null | no |
+| `ccs` | Collisional cross section in square angstroms (MS:1002954), when the producer reports one | float32, null | optional |
 | `compensation_voltage` | FAIMS compensation voltage of the spectrum in volts (MS:1001581); null for non-FAIMS data, never 0 | float32, null | optional |
 | `mz_array` | Array of m/z values for the spectrum                                                                                                                    | array[float32], null | optional |
 | `intensity_array` | Array of intensity values for the spectrum                                                                                                              | array[float32], null | optional |
@@ -288,6 +288,6 @@ PSM Parquet files store file-level metadata as key-value pairs in the Parquet fo
     In the PSM view, `posterior_error_probability` is the probability that a *specific* peptide-spectrum match is incorrect (lower is better). All major tools export PEP as P(incorrect): Percolator (`posterior_error_prob`), MaxQuant (`PEP`). FragPipe exports PeptideProphet Probability (P(correct)), so converters must compute `PEP = 1 - probability`. The feature view has its own `posterior_error_probability`, the PEP of the feature's peptide match ([Feature View](feature.md)).
 
 - **Relationship to feature view**: The PSM view captures individual spectrum matches, while the [Feature View](feature.md) aggregates these into quantified peptide features with intensity data. A single feature may correspond to multiple PSMs across different scans.
-- **Protein inference**: Protein inference results should not be the primary focus of the PSM view. `protein_accessions` is an **optional** column — protein mappings can be recovered by joining through the feature and protein group views. When included, it is useful for peptide filtering and protein-level browsing. For full protein group information, use the protein group (PG) view.
+- **Protein inference**: The `protein_accessions` column must be present. Its values may be null when no protein mapping is available. Use the reported accessions for peptide filtering and protein-level browsing. For full protein group information, use the protein group (PG) view.
 - **Spectral arrays**: `mz_array`, `intensity_array`, `charge_array`, `ion_type_array` and `ion_mobility_array` are parallel arrays of the same length. Which peaks they hold depends on the producer, so the file's footer key `spectrum_content` states it: `all_peaks` (the whole spectrum: `qpxc convert mzidentml --include-spectra` from the MGF), `matched_peaks` (the peaks the search engine assigned: MaxQuant `Masses`, `Intensities`, with `Matches` as `ion_type_array` and `charge_array`), or `annotated_peaks` (the peaks with a fragment annotation: OpenMS). A file without the key does not say. For large-scale spectral storage, the dedicated mass spectra (mz) view is recommended.
 - **Recommended additional scores**: `global_qvalue` (experiment-level PSM q-value), `rank` (peptide rank in search results), and `pg_global_qvalue` (protein group q-value used for filtering).

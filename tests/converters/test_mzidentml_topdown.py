@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
@@ -212,6 +215,7 @@ def test_prsm_and_proteoform_views(tmp_path):
     assert proteoform["psm_count"] == 2
     assert proteoform["grouped_runs"] == ["run01"]
     assert proteoform["protein_accession"] == "P02313"
+    assert proteoform["proteoform_mass"] == pytest.approx((152.1003 - 1.007276) * 5)
 
 
 def test_unlocated_modification_is_a_composition_not_a_position(tmp_path):
@@ -267,6 +271,27 @@ def test_cli_top_down(tmp_path):
     assert (out / "run.proteoform_composition.parquet").is_file()
     assert (out / "run.dataset.parquet").is_file()
     assert not (out / "run.psm.parquet").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="glibc malloc arenas")
+def test_cli_top_down_under_a_memory_limit_keeps_malloc_to_two_arenas(tmp_path, monkeypatch):
+    """Top-down has no peak estimate to check --max-memory against, so it keeps to two arenas from the start."""
+    from types import SimpleNamespace
+
+    from qpx.cli.main import qpx_main
+    from qpx.core import memory
+
+    calls = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(memory.ctypes, "CDLL", lambda _name: SimpleNamespace(mallopt=lambda *option: calls.append(option)))
+    path = _write(tmp_path, "topdown.mzid", MZID)
+    result = CliRunner().invoke(
+        qpx_main,
+        ["convert", "mzidentml", "--mzid-path", str(path), "--top-down", "--output-folder", str(tmp_path / "out")]
+        + ["--max-memory", "64GB"],
+    )
+    assert result.exit_code == 0, result.output
+    assert (-8, 2) in calls
 
 
 def test_include_spectra_attaches_peaks(tmp_path):
@@ -326,6 +351,17 @@ def test_the_conversion_passes_conformance(tmp_path):
     assert _validation_issues(out, semantic=True, check_identity=True) == set()
 
 
+def test_a_scan_outside_the_declared_format_is_reported(tmp_path):
+    """A PrSM scan is checked against the scan_format its footer declares, as a PSM scan is."""
+    out = _convert(tmp_path, MZID)
+    path = out / "run.prsm.parquet"
+    table = pq.read_table(path)
+    assert table.schema.metadata[b"scan_format"] == b"scan"
+    scans = pa.array([[1, 2]] * table.num_rows, table.schema.field("scan").type)
+    pq.write_table(table.set_column(table.schema.get_field_index("scan"), "scan", scans), path)
+    assert ("prsm", "scan_format") in _validation_issues(out)
+
+
 def test_two_sii_of_one_spectrum_get_distinct_prsm_ids(tmp_path):
     """Two charge hypotheses of one peptide in one spectrum are two PrSMs, not a duplicate key."""
     second = (
@@ -349,6 +385,7 @@ def test_the_mass_source_follows_the_precursor_mass(tmp_path):
     rows = pq.read_table(out / "run.prsm.parquet").to_pylist()
     assert {row["proteoform_mass"] for row in rows} == {None}
     assert {row["proteoform_mass_source"] for row in rows} == {"precursor"}
+    assert pq.read_table(out / "run.proteoform_composition.parquet")["proteoform_mass"].to_pylist() == [None]
 
 
 def test_terminus_sentinels_become_null(tmp_path):

@@ -1,11 +1,13 @@
 """Tests for QPX schema layer: FieldDef, ViewSchema, and all schema classes."""
 
 import pyarrow as pa
+import pytest
 
 from qpx.core.data import (
     DatasetSchema,
     FeatureSchema,
     FieldDef,
+    FragmentSchema,
     MzSchema,
     OntologySchema,
     PgSchema,
@@ -206,6 +208,22 @@ def test_mz_and_psm_with_optional_columns_absent():
         for strict in (False, True):
             issues = schema_class.validate_full(table, strict=strict).issues
             assert not any(issue.check == "missing_column" for issue in issues)
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_fragment_key_without_an_optional_column_is_checked(duplicate):
+    """A fragment file without its optional label column is keyed on the key columns it has, label being null in every row."""
+    fields = [f for f in FragmentSchema.get_arrow_schema() if f.name != "label"]
+    arrays = {
+        f.name: (pa.nulls(2, type=f.type) if f.nullable else pa.array([_placeholder(f.type)] * 2, type=f.type)) for f in fields
+    }
+    if not duplicate:
+        arrays["fragment_index"] = pa.array([1, 2], type=FragmentSchema.get_arrow_schema().field("fragment_index").type)
+    table = pa.table(arrays, schema=pa.schema(fields))
+
+    issues = FragmentSchema.validate_full(table, strict=True).issues
+
+    assert any(issue.check == "duplicate_pk" and issue.severity == "error" for issue in issues) == duplicate
 
 
 def test_all_schemas_have_valid_primary_keys():

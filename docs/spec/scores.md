@@ -88,14 +88,14 @@ At the protein group level, `additional_scores` follows the same struct definiti
 
 ## Controlled vocabulary terms
 
-The `cv_params` field stores key-value annotations drawn from controlled vocabularies. Unlike `additional_scores` (which are always numeric), CV parameters can carry string values or be value-less (presence-only).
+The `cv_params` field stores key-value annotations with string values.
 
 ### Struct definition
 
 ```text
 cv_params: array[struct{
     cv_name:  string,        -- Term name from a controlled vocabulary
-    cv_value: string, null   -- Term value; null if the term is a flag (presence-only)
+    cv_value: string         -- Term value
 }]
 ```
 
@@ -104,14 +104,13 @@ cv_params: array[struct{
 ```json
 [
   {"cv_name": "ms level",          "cv_value": "2"},
-  {"cv_name": "deconvoluted data", "cv_value": null},
   {"cv_name": "prot:FDR threshold", "cv_value": "0.01"},
   {"cv_name": "number of unmatched peaks", "cv_value": "3"}
 ]
 ```
 
 !!! note
-    The `cv_name` is always required. The `cv_value` is optional -- a `null` value indicates a boolean/flag-style term where mere presence is meaningful (e.g., "deconvoluted data").
+    Each entry has a non-null `cv_name` and `cv_value`. The column itself may be null.
 
 ## Where these fields are used
 
@@ -120,11 +119,13 @@ cv_params: array[struct{
 | PSM (`psm_file`) | Yes | Yes |
 | Feature (`feature_file`) | Yes | Yes |
 | API Views | Yes (as `best_id_score`) | -- |
-| Protein Group (`pg_file`) | Yes | -- |
+| Protein Group (`pg_file`) | Yes | Yes |
+| PrSM (`prsm`) | Yes | Yes |
+| Top-down Proteoform Composition (`proteoform_composition`) | Yes | Yes |
 | MZ (`mz_file`) | -- | Yes |
 
 !!! warning
-    Do not store search engine scores in `cv_params`. Numeric scores belong in `additional_scores`, which provides the `higher_better` flag and enforces float typing. Reserve `cv_params` for non-numeric annotations and metadata.
+    Store search engine scores in `additional_scores`, which provides the `higher_better` flag and enforces float typing. Use `cv_params` for annotations and metadata.
 
 ## Further reading
 

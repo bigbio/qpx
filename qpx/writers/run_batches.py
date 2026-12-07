@@ -92,6 +92,8 @@ def sort_run_batches(
                 with ipc.new_file(folder / f"{index}.arrow", group.schema, options=_PART_WRITE) as file:
                     file.write_table(group if len(numbers) == 1 else group.filter(pc.equal(batch, number)))
             del group
+        # Closed before the sorted copy replaces it: Windows refuses to replace a file that is open.
+        source.close()
         release_freed_memory()
         with SampledParquetWriter(staged, schema, footer.get(b"compression_format", b"zstd").decode()) as writer:
             for folder in sorted(parts.iterdir(), key=lambda folder: int(folder.name)):

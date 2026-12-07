@@ -1,6 +1,6 @@
 # qpx
 
-> Python toolkit and standardized Parquet-based format for quantitative proteomics data. Convert mass spectrometry results (MaxQuant, DIA-NN, FragPipe, Spectronaut, Proteome Discoverer, OpenMS, mzIdentML, quantms and CPTAC CDAP) to QPX format. Query, transform, validate and migrate datasets.
+> Python toolkit and standardized Parquet-based format for quantitative proteomics data. Convert mass spectrometry results (MaxQuant, DIA-NN, FragPipe, Spectronaut, Proteome Discoverer, OpenMS, mzIdentML, TopPIC, quantms and CPTAC CDAP) to QPX format. Query, transform, validate and migrate datasets.
 
 ## Install
 
@@ -9,6 +9,7 @@ pip install qpx
 ## Key Capabilities
 
 - Convert MaxQuant, DIA-NN, FragPipe, Spectronaut, Proteome Discoverer, OpenMS, mzIdentML, quantms MSstats and CPTAC CDAP output, mzML spectra and SDRF metadata to QPX Parquet format
+- Convert TopPIC XML and mzIdentML with --top-down to the prsm and proteoform_composition views
 - Read/write/validate QPX datasets
 - DuckDB-powered SQL queries on proteomics data
 - Transform: gene mapping and protein properties from a FASTA, protein quantification (mokume), modification-site quantification
@@ -33,4 +34,6 @@ pip install qpx
 ## Documentation
 
 - Full docs: https://qpx.quantms.org
+- PrSM: https://qpx.quantms.org/spec/prsm/
+- Proteoform composition: https://qpx.quantms.org/spec/proteoform-composition/
 - Detailed reference: https://qpx.quantms.org/llms-full.txt

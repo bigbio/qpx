@@ -103,11 +103,12 @@ The Protein Group view captures protein-level quantification and inference resul
 | `pg_accessions` | Protein IDs | Protein.Group | Protein ID + Indistinguishable Proteins |
 | `pg_names` | Protein names | Protein.Names | Description |
 | `gg_accessions` | Gene names | Genes | Gene |
-| `run_file_name` | combined | Run | --- |
+| `grouped_runs` | Raw files of the experiment | Single run from Run | Raw files of the experiment or plex |
 | `peptide_counts` | Unique peptides [exp], Peptides [exp] | Unique.Stripped.Peptides | Unique Peptides [exp], Total Peptides [exp] |
-| `feature_counts` | --- | Precursor.Quantity | --- |
+| `feature_counts` | --- | Distinct precursor counts, total and proteotypic | --- |
 | `global_qvalue` | Q-value | Global.PG.Q.Value | --- |
-| `intensities` | Intensity [exp]; Intensity L/M/H [exp] (SILAC); Reporter intensity | PG.Quantity | Intensity [exp] |
+| `label` | SDRF reporter channel, SILAC label or LFQ | Channel for plexDIA, LFQ otherwise | Reporter channel or LFQ |
+| `intensity` | Intensity [exp], Intensity L/M/H [exp] (SILAC), or Reporter intensity | PG.Quantity | `<exp> Intensity`, `<exp> Total Intensity`, or `<exp> MaxLFQ Intensity` for LFQ. Reporter intensity for isobaric data |
 | `additional_intensities` | LFQ intensity, iBAQ, MS/MS count; Ratio X/Y [normalized] [exp] (SILAC) | PG.MaxLFQ, PG.Normalised, PG.TopN, Genes.MaxLFQ, Genes.MaxLFQ.Unique, Genes.TopN, Genes.Quantity, Genes.Normalised | MaxLFQ (Unique) Intensity, Unique Intensity, Spectral Count, Unique Spectral Count, Total Spectral Count [exp] |
 | `is_decoy` | Reverse | Decoy (`--report-decoys`; accessions prefixed `DECOY_`) | --- |
 | `contaminant` | Potential contaminant | --- | --- |

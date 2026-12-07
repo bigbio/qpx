@@ -164,14 +164,6 @@ A label normally has a primary entry too, whose `intensity` may be null: a label
       {"intensity_name": "lfq", "intensity_value": 23456.7},
       {"intensity_name": "ibaq", "intensity_value": 4567.8}
     ]
-  },
-  {
-    "label": "LFQ",
-    "intensities": [
-      {"intensity_name": "normalize_intensity", "intensity_value": 0.1456},
-      {"intensity_name": "lfq", "intensity_value": 25890.2},
-      {"intensity_name": "ibaq", "intensity_value": 5102.3}
-    ]
   }
 ]
 ```
@@ -231,7 +223,7 @@ The primary intensities' processing is stated on the tool's step in the [provena
 | ----------------------------- | :---------------: | :----------------------: | ----- |
 | Feature (`feature_file`)      | `intensities` (list) | Yes                   | Per-feature, per-run; one struct element per label |
 | Protein Group (`pg_file`)     | `intensity` (scalar) | Yes                   | **Flattened since QPX 1.1**: one row per label, scalar `label` + `intensity` — no `intensities` list |
-| Protein Summary (`protein_file`) | `abundance`       | --                       | Uses a single float per sample instead |
+| Protein abundance API (`Dataset.intensity("protein")`) | `intensity` | -- | One quantity per sample, protein group and quantification unit |
 
 !!! warning "PG is flattened — no `intensities` list"
     The `intensities: list<{label, intensity}>` struct on this page describes the
@@ -241,8 +233,7 @@ The primary intensities' processing is stated on the tool's step in the [provena
     identification-only groups. See [Protein Group](pg.md) and the
     [Data Model](data-model.md).
 
-!!! note
-    The Protein Summary view uses a simpler `abundance` field (a single float per sample) rather than the full intensities struct, since it serves as a lightweight report format.
+See [Abundance matrices](views.md#abundance-matrices) for selecting and aggregating protein quantities.
 
 ## Further reading
 

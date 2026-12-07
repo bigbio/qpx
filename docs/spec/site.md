@@ -39,9 +39,9 @@ The YAML schema definition lives at `qpx/core/data/schemas/site.yaml` in the sou
 | `psm_count` | PSMs at the PSM cutoff that place the modification there | int32, null | no |
 | `best_psm_id` | Best of those PSMs (`psm.psm_id`) | int64, null | no |
 | `is_decoy` | Decoy or knockoff claim | bool | yes |
-| `label` | Channel of this quantification, null for a claim without one; part of the identity; specification 1.3 | string, null | no |
-| `intensity` | Quantity of the modified site in this label and these runs; specification 1.3 | float32, null | no |
-| `stoichiometry` | Fraction of the protein's copies at this residue that carry the modification; specification 1.3 | float64, null | no |
+| `label` | Channel of this quantification, null for a claim without one; part of the identity; specification 1.3 | string, null | optional |
+| `intensity` | Quantity of the modified site in this label and these runs; specification 1.3 | float32, null | optional |
+| `stoichiometry` | Fraction of the protein's copies at this residue that carry the modification; specification 1.3 | float64, null | optional |
 | `additional_scores` | Additional scores, e.g. a localization probability | list\<score\> | no |
 | `cv_params` | CV parameters | list\<cv_param\> | no |
 
@@ -55,7 +55,7 @@ The `site_alternative` struct:
 | `evidence_fraction` | float64 | Its share of the residue's modification evidence |
 
 !!! note "Linking to pg"
-    `pg_id` names one pg row, and a pg row has one label. A site has no label, so it links to the identification pg row (null `label`) with the same `grouped_runs`. When the site spans several pg rows — several labels, or runs grouped differently in pg — `pg_id` is null, and the protein is found through `pg_accessions` membership.
+    Identification-only sites have a null `label`. Quantified sites may carry a channel label. A populated `pg_id` always names an identification pg row with a null label and the same `grouped_runs`. When no such pg row represents the site, `pg_id` is null and the protein can be found through `pg_accessions` membership.
 
 !!! note "Positions and termini"
     Positions follow the [Modifications](modifications.md#position-format-rules) convention, applied to the protein instead of the peptide: a residue is 1-based and the modification is on its side chain, the protein N-terminus is `0` and the C-terminus is the protein length + 1, both with a null `amino_acid`. Protein N-terminal acetylation of Met1 is position `0`; acetylation of the side chain of a Lys at residue 1 is position `1`.

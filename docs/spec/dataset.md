@@ -8,7 +8,7 @@ See the full YAML schema in [`dataset.yaml`](schemas/dataset.yaml).
     Fields like organisms, organism parts, diseases, and cell lines are **not** stored in `dataset.parquet`. These are derived at query time from [sample.parquet](sample.md):
 
     ```sql
-    SELECT DISTINCT UNNEST(organism) AS organism FROM 'PXD014414.sample.parquet';
+    SELECT DISTINCT UNNEST(string_split(organism, '; ')) AS organism FROM 'PXD014414.sample.parquet';
     ```
 
     This eliminates the risk of project metadata drifting out of sync with the actual sample annotations. Similarly, instrument, enzyme, and modification information lives in [run.parquet](run.md) since it can vary per run.
@@ -52,7 +52,7 @@ dataset_schema = pa.schema(
 | `project_title` | Title of the project | string | no |
 | `project_description` | Description of the project | string | no |
 | `pubmed_id` | PubMed ID associated with the project | string | no |
-| `analysis_id` | Names this analysis, new for each conversion and merge ([Row Identity](identity.md#scope)) | string | no |
+| `analysis_id` | Names this analysis, new for each conversion and merge ([Row Identity](identity.md#scope)) | string | optional |
 
 The specification version is not a column: it is the `qpx_version` footer key of every file ([Versioning](versioning.md#version-in-files)).
 

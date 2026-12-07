@@ -86,7 +86,7 @@ def stream_results(path: str | Path, document: MzidDocument) -> Iterator:
         raise ImportError("lxml is required for mzIdentML conversion. Install it with: pip install qpx[mzidentml]")
     opener = gzip.open if str(path).endswith(".gz") else open
     with opener(path, "rb") as source:
-        context = etree.iterparse(source, events=("end",), tag="{*}SpectrumIdentificationResult")
+        context = etree.iterparse(source, events=("end",), tag="{*}SpectrumIdentificationResult", resolve_entities=False)
         for _, result in context:
             if document.root is None:
                 document.attach(result.getroottree().getroot())

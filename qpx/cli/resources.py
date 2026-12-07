@@ -8,10 +8,10 @@ import logging
 from pathlib import Path
 
 import click
+import duckdb
 
 from qpx.core.engine import SPILL_FOLDER, duckdb_defaults, memory_limit_bytes
 from qpx.core.memory import MemoryLimit, MemoryLimitExceeded, defer_arena_limit, hold_less_freed_memory, megabytes
-from qpx.core.threads import command_cpus
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,17 @@ def _spill_directory(temp_dir: Path | None, output_folder: Path | None) -> Path 
     if temp_dir is None and output_folder is not None:
         return Path(output_folder) / SPILL_FOLDER
     return temp_dir
+
+
+def _limit_bytes(max_memory: str) -> int:
+    """The bytes of *max_memory*; a usage error for a text DuckDB does not read as a limit, or reads a negative one as none."""
+    try:
+        size = memory_limit_bytes(max_memory)
+    except duckdb.Error as error:
+        raise click.BadParameter(str(error), param_hint="'--max-memory'") from error
+    if max_memory.lstrip().startswith("-"):
+        raise click.BadParameter("must be a positive size, such as 16GB", param_hint="'--max-memory'")
+    return size
 
 
 def _run(
@@ -46,6 +57,8 @@ def _run(
     peak share two malloc arenas only when the limit is tight for it (see MemoryLimit.require),
     those of another always (see hold_less_freed_memory).
     """
+    if max_cpus is not None and max_cpus < 1:
+        raise click.BadParameter("must be at least 1", param_hint="'--max-cpus'")
     spill = _spill_directory(temp_dir, kwargs.get("output_folder"))
     if max_memory is None:
         with duckdb_defaults(threads=max_cpus, temp_directory=spill):
@@ -58,9 +71,9 @@ def _run(
     # the converters use, imported before it.
     importlib.import_module("pandas")
     try:
-        limit = MemoryLimit(memory_limit_bytes(max_memory), max_memory, mudata=bool(kwargs.get("mudata")))
+        limit = MemoryLimit(_limit_bytes(max_memory), max_memory, mudata=bool(kwargs.get("mudata")), cpus=max_cpus)
         share = limit.available() // 2
-        threads = limit.duckdb_threads(share, max_cpus or command_cpus())
+        threads = limit.duckdb_threads(share)
         logger.info(
             "--max-memory %s: the process held %s at the start; DuckDB gets %s on %d threads",
             max_memory,

@@ -1,7 +1,9 @@
 """Written files have row groups, a page index and encodings for selective reads, and relayout sorts them."""
 
 import json
+import os
 import random
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -200,6 +202,25 @@ def test_run_batches_under_little_memory_hold_a_run_each(tmp_path):
     rows = after.read(columns=["anchor_run", "anchor_protein"]).to_pylist()
     assert rows == [{"anchor_run": run, "anchor_protein": protein} for run in runs for protein in sorted(proteins)]
     assert after.metadata.num_row_groups == len(runs)
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="lists the open files in /proc")
+def test_a_run_batch_sort_replaces_a_view_it_no_longer_holds_open(tmp_path, monkeypatch):
+    """Windows refuses to replace a file that is open: the sort closes the view before its sorted copy replaces it."""
+    path = tmp_path / "rb.pg.parquet"
+    with PgWriter(path) as writer:
+        writer.write_batch([make_pg_record(run_file_name=f"run_{index}") for index in range(3)])
+    held = []
+    replace = Path.replace
+
+    def checked(self, target):
+        files = (os.path.realpath(f"/proc/self/fd/{fd}") for fd in os.listdir("/proc/self/fd"))
+        held.extend(file for file in files if file == os.path.realpath(target))
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", checked)
+    sort_run_batches(path, "anchor_run", ("anchor_protein", "anchor_run", "label", "pg_id"))
+    assert held == []
 
 
 def test_a_run_batch_sort_that_stops_leaves_the_view_and_nothing_beside_it(tmp_path, monkeypatch):

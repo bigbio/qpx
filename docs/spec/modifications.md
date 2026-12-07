@@ -267,7 +267,7 @@ The `modifications` field is available in the following QPX views:
 | PSM (`psm_file`)         | `modifications`  | Per-PSM modification detail with localization scores |
 | Feature (`feature_file`) | `modifications`  | Carried forward from best PSM or identification      |
 | PSM, Feature             | `modification_candidates` | Competing interpretations per position, with probabilities (optional) |
-| Peptide (`peptide_file`) | `modifications`  | Summarized at the peptide level                      |
+| [PrSM](prsm.md) and [Top-down Proteoform Composition](proteoform-composition.md) | `modifications` | Composition of modifications. Localisation is in `mass_shifts` |
 
 ## Further reading
 

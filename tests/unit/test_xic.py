@@ -110,6 +110,14 @@ def test_rt_must_be_strictly_increasing():
     assert any(issue.check == "rt_not_increasing" for issue in result.issues)
 
 
+def test_rt_not_increasing_counts_rows():
+    """A trace with several retention times out of order is one row."""
+    table = pa.Table.from_pylist([_trace(rt=[60.2, 60.1, 60.0])], schema=XicSchema.get_arrow_schema())
+    result = XicSchema.validate_full(table, strict=True)
+    (issue,) = [issue for issue in result.issues if issue.check == "rt_not_increasing"]
+    assert issue.message.startswith("1 XIC row(s)")
+
+
 def test_transition_type_vocabulary():
     table = pa.Table.from_pylist(
         [_fragment(transition_type="precursor")],

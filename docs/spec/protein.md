@@ -7,13 +7,13 @@ File: `{PREFIX}.protein.parquet`. One row per accession.
 | Field | Description | Type | Required |
 |-------|-------------|------|----------|
 | `accession` | Protein accession as the other views name it | string | Yes |
-| `entry_name` | Entry name of the database, such as `ALBU_HUMAN` | string, null | No |
-| `description` | Protein name from the FASTA header | string, null | No |
-| `gene_name` | Gene symbol from the header's `GN=` | string, null | No |
-| `organism` | Organism from the header's `OS=` | string, null | No |
-| `taxonomy_id` | NCBI taxonomy id from the header's `OX=` | int32, null | No |
-| `length` | Sequence length in residues | int32, null | No |
-| `sequence` | Amino acid sequence | string, null | No |
+| `entry_name` | Entry name of the database, such as `ALBU_HUMAN` | string, null | Optional |
+| `description` | Protein name from the FASTA header | string, null | Optional |
+| `gene_name` | Gene symbol from the header's `GN=`. An absent symbol or `GN=unknown` gives null | string, null | Optional |
+| `organism` | Organism from the header's `OS=` | string, null | Optional |
+| `taxonomy_id` | NCBI taxonomy id from the header's `OX=` | int32, null | Optional |
+| `length` | Sequence length in residues | int32, null | Optional |
+| `sequence` | Amino acid sequence | string, null | Optional |
 
 ## Producers
 

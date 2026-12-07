@@ -20,7 +20,7 @@ These data may pass validation, but no column carries what makes them different,
 - **Top-down data in the bottom-up views.** A top-down result written into `psm`, `feature` or `pg` validates — intact proteoforms with charges such as 22 fit `charge`, and `charge = 0` validates — but no field there describes intact-mass deconvolution, and sequence-level fields assume a digest. Top-down data belongs in [prsm](prsm.md) and [proteoform_composition](proteoform-composition.md).
 - **Spectral libraries.** A library entry with an empty `run_file_name` validates, but a row in `feature` or `psm` states a measurement in a run. Keep libraries in their own formats.
 - **Metabolomics, lipidomics and glycomics without a peptide.** Every quantity joins to a peptide or protein accession.
-- **Raw signal.** The [mz](mz.md) view holds centroided peaks and acquisition parameters. Profile data, ion-mobility frames and XIC traces stay in the instrument or mzML files.
+- **Raw signal.** Profile data and ion-mobility frames stay in the instrument or mzML files. QPX stores centroided peaks and acquisition parameters in the [mz](mz.md) view and already extracted chromatograms in the [xic](xic.md) view.
 - **Statistical conclusions from the format itself.** QPX stores what a tool reported. Differential results are stored in the [differential](differential.md) file with the method named; QPX does not make them comparable across tools.
 
 ## ProForma subset

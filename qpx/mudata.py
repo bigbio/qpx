@@ -840,7 +840,7 @@ def write_dataset_mudata(
 
     Best-effort: expected dependency, database, validation, and I/O failures are
     logged and skipped rather than raised, because the parquet views — not the
-    h5mu — are the dataset's source of truth.
+    h5mu — are the dataset's source of truth. Running out of memory is raised.
     """
     output_folder = Path(output_folder)
     h5mu_path = output_folder / f"{prefix}.h5mu"
@@ -879,6 +879,9 @@ def write_dataset_mudata(
             h5mu_tmp.replace(h5mu_path)
         finally:
             dataset.close()
+    except duckdb.OutOfMemoryException:
+        # Running out of memory stops the command, as it does anywhere under --max-memory.
+        raise
     except (ImportError, OSError, RuntimeError, TypeError, ValueError, duckdb.Error) as exc:
         logger.warning("Could not build muData for %s: %s", prefix, exc)
         return None

@@ -92,7 +92,7 @@ def _fit_to_limit(options: dict, views: set[str]) -> tuple[str | None, int | Non
     cpus_given = click.get_current_context().get_parameter_source("max_cpus") not in (None, ParameterSource.DEFAULT)
     beside = "feature" in views and not cpus_given and peak_together(DUCKDB_FLOOR) <= limit.held()
     share = limit.share(peak_together if beside else peak)
-    threads = limit.duckdb_threads(share, options["max_cpus"])
+    threads = limit.duckdb_threads(share)
     memory = f"{share}B"
     set_command_resources(memory, threads)
     logger.info(

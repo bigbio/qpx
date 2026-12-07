@@ -13,9 +13,9 @@ from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
 from qpx.converters.maxquant.protein_fields import write_protein_view
 from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
-from qpx.converters.orchestrator import BaseOrchestrator
+from qpx.converters.orchestrator import BaseOrchestrator, newly_written_views, view_inodes
 from qpx.converters.sdrf import convert_sdrf_views
-from qpx.core.constants import FEATURE, ONTOLOGY, PEPMAP, PG, PSM, RUN, SAMPLE
+from qpx.core.constants import FEATURE, PEPMAP, PG, PSM
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 from qpx.core.sdrf import SDRFHandler
 from qpx.writers import SiteWriter
@@ -89,6 +89,7 @@ class MaxQuantConverter(BaseOrchestrator):
         output_folder = Path(output_folder)
         output_folder.mkdir(parents=True, exist_ok=True)
         prefix = output_prefix or "maxquant"
+        earlier = view_inodes(output_folder, prefix)
 
         if structures is None:
             structures = _views_with_input(msms_file, evidence_file, protein_groups_file)
@@ -128,7 +129,7 @@ class MaxQuantConverter(BaseOrchestrator):
             # the protein groups and sites take the experiments of the evidence loaded for them.
             evidence_feature_ids = None
             if features:
-                entries, evidence_feature_ids, wrote_pepmap = self._convert_features(
+                entries, evidence_feature_ids = self._convert_features(
                     evidence_file,
                     protein_groups_file,
                     sdrf_file,
@@ -139,8 +140,6 @@ class MaxQuantConverter(BaseOrchestrator):
                     pool=side,
                 )
                 ontology_entries.extend(entries)
-                if wrote_pepmap:
-                    structures = [*structures, PEPMAP]
                 logger.info("MaxQuant feature conversion complete")
 
             if psms:
@@ -155,9 +154,8 @@ class MaxQuantConverter(BaseOrchestrator):
 
         if sites_files:
             self._convert_sites(sites_files, evidence_file, sdrf_file, output_folder / f"{prefix}.site.parquet", evidence.runs)
-            structures = [*structures, "site"]
 
-        self._write_conversion_metadata(output_folder, prefix, structures, project_accession, ontology_entries)
+        self._write_conversion_metadata(output_folder, prefix, earlier, project_accession, ontology_entries)
 
     def _beside(self, pool, features: bool):
         """*pool*, to load the protein groups, SDRF views and msms.txt beside the features, or None.
@@ -207,9 +205,9 @@ class MaxQuantConverter(BaseOrchestrator):
         if convert_sdrf_views(str(sdrf_file), output_folder, prefix, ontology_entries):
             logger.info("SDRF conversion complete")
 
-    def _write_provenance(self, output_folder: Path, prefix: str, structures: list[str]) -> None:
-        """Write provenance.parquet with MaxQuant + QPX conversion steps."""
-        records = [
+    def _write_provenance(self, output_folder: Path, prefix: str, records: list[str]) -> None:
+        """Write provenance.parquet with MaxQuant + QPX conversion steps; *records* are the views written."""
+        steps = [
             {
                 "step_order": 1,
                 "step_category": "database_search",
@@ -220,7 +218,7 @@ class MaxQuantConverter(BaseOrchestrator):
                 # The primary intensities: `Reporter intensity` and `Intensity`, not their corrected or LFQ forms.
                 "parameters": [{"key": "isotope_corrected", "value": "false"}, {"key": "normalization", "value": "none"}],
                 "config": None,
-                "output_views": structures,
+                "output_views": [view for view in records if view in (FEATURE, PEPMAP, PG, PSM, "protein", "site")],
             },
             {
                 "step_order": 2,
@@ -231,10 +229,10 @@ class MaxQuantConverter(BaseOrchestrator):
                 "tool_uri": None,
                 "parameters": None,
                 "config": None,
-                "output_views": structures + [SAMPLE, RUN, ONTOLOGY],
+                "output_views": records,
             },
         ]
-        super()._write_provenance(output_folder, prefix, records)
+        super()._write_provenance(output_folder, prefix, steps)
 
     @staticmethod
     def _convert_psms(adapter, msms_file, sdrf_file, output_path, spectral_data, evidence_feature_ids=None, loading=None):
@@ -258,20 +256,17 @@ class MaxQuantConverter(BaseOrchestrator):
     def _convert_features(self, evidence_file, protein_groups_file, sdrf_file, output_path, converted=None, **options):
         """Write features and their pepmap.
 
-        Returns the features' ontology entries, the evidence id -> feature_id map and
-        whether a pepmap was written. *converted*, when given, is called with the
-        evidence id -> feature_id map before the feature file closes.
+        Returns the features' ontology entries and the evidence id -> feature_id map.
+        *converted*, when given, is called with the map before the feature file closes.
         *options*, ``link_evidence``, ``loaded`` and ``pool``, go to :meth:`MaxQuantFeatureAdapter.convert`.
         """
         pepmap_path = str(output_path).replace(".feature.parquet", ".pepmap.parquet")
-        wrote_pepmap = False
 
         def written(evidence_feature_ids: dict) -> None:
             # The pepmap is written while the last features are encoded.
-            nonlocal wrote_pepmap
             if converted:
                 converted(evidence_feature_ids)
-            wrote_pepmap = adapter.write_pepmap(pepmap_path)
+            adapter.write_pepmap(pepmap_path)
 
         with MaxQuantFeatureAdapter(
             duckdb_memory=self._memory,
@@ -288,7 +283,7 @@ class MaxQuantConverter(BaseOrchestrator):
             )
             entries = score_ontology_entries(adapter.get_discovered_scores(), view=FEATURE)
             self._resolved_mappings_by_view[FEATURE] = adapter.get_resolved_columns()
-            return entries, adapter.evidence_feature_ids, wrote_pepmap
+            return entries, adapter.evidence_feature_ids
 
     def _convert_pg(self, protein_groups_file, evidence_file, sdrf_file, output_path, experiment_runs=None):
         """Write protein groups; returns their ontology entries and source mappings."""
@@ -317,7 +312,7 @@ class MaxQuantConverter(BaseOrchestrator):
         ):
             adapter.write_sites(sites_files, evidence_file, sdrf_file, writer, experiment_runs)
 
-    def _write_conversion_metadata(self, output_folder, prefix, structures, project_accession, ontology_entries):
+    def _write_conversion_metadata(self, output_folder, prefix, earlier, project_accession, ontology_entries):
         """Write field ontology, provenance, and dataset metadata."""
         for view_name, mappings in self._resolved_mappings_by_view.items():
             ontology_entries.extend(
@@ -329,7 +324,7 @@ class MaxQuantConverter(BaseOrchestrator):
             )
 
         self._write_ontology(output_folder, prefix, ontology_entries)
-        self._write_provenance(output_folder, prefix, sorted(structures))
+        self._write_provenance(output_folder, prefix, newly_written_views(output_folder, prefix, earlier))
         self._write_dataset(
             output_folder,
             prefix,

@@ -30,8 +30,10 @@ if TYPE_CHECKING:
     from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter  # noqa: F401
     from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter  # noqa: F401
     from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter  # noqa: F401
+    from qpx.converters.mzidentml.converter import MzIdentMLConverter  # noqa: F401
     from qpx.converters.mzidentml.psm_adapter import MzIdentMLPsmAdapter  # noqa: F401
     from qpx.converters.mzidentml.topdown import MzIdentMLTopDownConverter  # noqa: F401
+    from qpx.converters.openms_consensus.converter import OpenMSConsensusConverter  # noqa: F401
     from qpx.converters.orchestrator import BaseOrchestrator, build_dataset_record  # noqa: F401
     from qpx.converters.proteome_discoverer import ProteomeDiscovererConverter  # noqa: F401
     from qpx.converters.quantms_msstats.converter import QuantmsMsstatsConverter  # noqa: F401
@@ -60,8 +62,10 @@ _EXPORTS = {
     "MaxQuantFeatureAdapter": lambda: import_module("qpx.converters.maxquant.feature_adapter"),
     "MaxQuantPgAdapter": lambda: import_module("qpx.converters.maxquant.pg_adapter"),
     "MaxQuantPsmAdapter": lambda: import_module("qpx.converters.maxquant.psm_adapter"),
+    "MzIdentMLConverter": lambda: import_module("qpx.converters.mzidentml.converter"),
     "MzIdentMLPsmAdapter": lambda: import_module("qpx.converters.mzidentml.psm_adapter"),
     "MzIdentMLTopDownConverter": lambda: import_module("qpx.converters.mzidentml.topdown"),
+    "OpenMSConsensusConverter": lambda: import_module("qpx.converters.openms_consensus.converter"),
     "BaseOrchestrator": lambda: import_module("qpx.converters.orchestrator"),
     "build_dataset_record": lambda: import_module("qpx.converters.orchestrator"),
     "ProteomeDiscovererConverter": lambda: import_module("qpx.converters.proteome_discoverer"),

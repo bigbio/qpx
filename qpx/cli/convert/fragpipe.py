@@ -63,7 +63,7 @@ def _fit_to_limit(options: dict) -> tuple[str | None, int | None]:
 
     limit.require(peak(DUCKDB_FLOOR))
     share = limit.share(peak)
-    threads = limit.duckdb_threads(share, options["max_cpus"])
+    threads = limit.duckdb_threads(share)
     memory = f"{share}B"
     set_command_resources(memory, threads)
     logger.info(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -214,6 +215,29 @@ def test_cli_refreshes_an_existing_integrity_record(tmp_path):
     with Dataset(str(tmp_path), file_prefix="t") as ds:
         record = ds.dataset_meta.to_df().iloc[0].to_dict()
     assert dict(record["file_checksums"])["t.pg.parquet"] == hashlib.sha256((tmp_path / "t.pg.parquet").read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("bare", [False, True], ids=["post-pass", "written-bare"])
+def test_the_group_id_follows_the_rewritten_members(tmp_path, bare):
+    """pg_group_id hashes the stored members, so the pg and feature rows of a rewritten decoy group still join on it."""
+    from qpx.core.data.identity import derive_id
+    from qpx.transforms.accession_normalizer import written_bare
+    from qpx.writers import FeatureWriter, PgWriter
+    from tests.conftest import make_feature_record, make_pg_record
+
+    decoy = "DECOY_sp|A6NGW2|STRCL_HUMAN"
+    feature = {**make_feature_record(anchor_protein=decoy), "pg_accessions": [{"accession": decoy, "start": None, "end": None}]}
+    with written_bare(tmp_path, "x") if bare else contextlib.nullcontext():
+        with PgWriter(tmp_path / "x.pg.parquet") as writer:
+            writer.write_batch([make_pg_record(anchor_protein=decoy, pg_accessions=[decoy])])
+        with FeatureWriter(tmp_path / "x.feature.parquet") as writer:
+            writer.write_batch([feature])
+        normalize_dataset_accessions(tmp_path, "x")
+
+    for view in ("pg", "feature"):
+        table = pq.read_table(tmp_path / f"x.{view}.parquet")
+        assert table.column("anchor_protein").to_pylist() == ["DECOY_A6NGW2"]
+        assert table.column("pg_group_id").to_pylist() == [derive_id([["DECOY_A6NGW2"]])]
 
 
 def _unstamped(path):

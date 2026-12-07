@@ -257,7 +257,9 @@ def test_conversion_writes_both_views(tmp_path):
     assert merged["psm_count"] == 2
     assert merged["intensity"] == pytest.approx(7665410533.87, rel=1e-6)
     assert merged["grouped_runs"] == ["run01"]
-    assert merged["label"] is None
+    # TopPIC quantifies label-free: both views carry the LFQ channel.
+    assert merged["label"] == "LFQ"
+    assert {row["label"] for row in prsm_table.to_pylist()} == {"LFQ"}
 
     # TopPIC determines its termini and reports no level, precursor confidence or
     # fragment charge; a PrSM is identified by its spectrum and peptidoform.
@@ -270,6 +272,30 @@ def test_conversion_writes_both_views(tmp_path):
     assert pq.read_schema(out / "run.proteoform_composition.parquet").metadata[b"identity_composite"] == (
         b"protein_accession,sequence,protein_start,protein_end,modification_signature,grouped_runs,label"
     )
+
+
+def test_conversion_summary_counts_the_top_down_views(tmp_path):
+    """The conversion summary counts the PrSMs and proteoform compositions a TopPIC conversion writes."""
+    from qpx.converters.summary import conversion_summary
+
+    out = tmp_path / "out"
+    ToppicConverter().convert(_write(tmp_path, "run_prsm.xml", PRSM_XML), out, "run")
+
+    summary = conversion_summary(out)
+    assert summary["n_prsms"] == pq.read_metadata(out / "run.prsm.parquet").num_rows > 0
+    assert summary["n_proteoform_compositions"] == pq.read_metadata(out / "run.proteoform_composition.parquet").num_rows > 0
+
+
+def test_prsms_join_their_compositions_on_the_foreign_key(tmp_path):
+    """An unqualified join of the two top-down views uses prsm.proteoform_composition_id, not another shared column."""
+    import qpx
+
+    out = tmp_path / "out"
+    ToppicConverter().convert(_write(tmp_path, "run_prsm.xml", PRSM_XML), out, "run")
+
+    ds = qpx.open_dataset(str(out))
+    assert ds.prsm._auto_join_key(ds.proteoform_composition) == "proteoform_composition_id"
+    assert ds.proteoform_composition._auto_join_key(ds.prsm) == "proteoform_composition_id"
 
 
 def test_proteoform_file_restricts_the_prsm_view(tmp_path):
@@ -295,6 +321,24 @@ def test_max_qvalue_filters_prsms(tmp_path):
     assert sorted(row["prsm_id"] for row in prsm_table.to_pylist()) == [1]
     td = pq.read_table(out / "run.proteoform_composition.parquet")
     assert td.num_rows == 1  # the second proteoform has no PrSM left
+
+
+def test_max_qvalue_leaves_a_proteoform_of_the_prsms_it_keeps(tmp_path):
+    """Without a proteoform file, a cluster is represented by a PrSM within the cutoff, though another has a better e-value."""
+    # PrSM 1, the better e-value, now fails the cutoff that PrSM 2 passes.
+    text = PRSM_XML.replace("<fdr>1.0000000000e-03</fdr>", "<fdr>X</fdr>", 1)
+    text = text.replace("<fdr>5.0000000000e-03</fdr>", "<fdr>1.0000000000e-03</fdr>", 1).replace(
+        "<fdr>X</fdr>", "<fdr>5.0000000000e-03</fdr>"
+    )
+    prsm = _write(tmp_path, "run_prsm.xml", text)
+    out = tmp_path / "out"
+    ToppicConverter().convert(prsm, out, "run", max_qvalue=0.002)
+
+    [kept] = pq.read_table(out / "run.prsm.parquet").to_pylist()
+    [composition] = pq.read_table(out / "run.proteoform_composition.parquet").to_pylist()
+    assert kept["prsm_id"] == 2
+    assert composition["peptidoform"] == kept["peptidoform"]
+    assert composition["proteoform_composition_id"] == kept["proteoform_composition_id"]
 
 
 # A limit far above the worker's own memory: a pytest worker can hold more than 1 GB before this test.

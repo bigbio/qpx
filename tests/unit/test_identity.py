@@ -137,6 +137,30 @@ def test_identified_feature_id_is_derived_by_default(tmp_path):
     assert {"cv_name": "provided_feature_id", "cv_value": "123456789"} in table.column("cv_params").to_pylist()[0]
 
 
+@pytest.mark.parametrize("provided", [False, True])
+def test_feature_composite_can_omit_peptidoform(tmp_path, caplog, provided):
+    """Identify each feature from its peptidoform even when the id uses other columns."""
+    path = tmp_path / "custom.feature.parquet"
+    composite = ("run_file_name", "scan")
+    identified = make_feature_record(scan=[10])
+    unidentified = make_feature_record(sequence="", peptidoform="", scan=[20])
+    if provided:
+        identified["feature_id"] = unidentified["feature_id"] = 123456789
+
+    with FeatureWriter(path, identity_composite=composite) as writer:
+        writer.write_batch([identified, unidentified])
+
+    table = pq.read_table(path)
+    unidentified_id = (
+        derive_id([unidentified["run_file_name"], 123456789]) if provided else derive_composite_id(unidentified, composite)
+    )
+    assert table.column("feature_id").to_pylist() == [derive_composite_id(identified, composite), unidentified_id]
+    if provided:
+        assert table.column("cv_params").to_pylist() == [[{"cv_name": "provided_feature_id", "cv_value": "123456789"}]] * 2
+    else:
+        assert "1 unidentified Feature row(s)" in caplog.text
+
+
 def test_unidentified_feature_namespaces_provided_id(tmp_path):
     """An unidentified Feature namespaces its required producer identity by run."""
     path = tmp_path / "unidentified.feature.parquet"
@@ -562,6 +586,23 @@ def test_vectorized_ids_match_the_row_wise_ids(monkeypatch, rows_per_pass):
     rows = [dict(row, absent=None) for row in pa.table(_VECTORIZED_COMPOSITE).to_pylist()]
 
     assert derive_composite_ids(columns, composite, len(rows)).tolist() == [derive_composite_id(row, composite) for row in rows]
+
+
+def test_wide_rows_take_passes_of_fewer_rows(monkeypatch):
+    """Rows of wide composite columns are derived a few at a time, so that the JSON of a pass stays within a string array."""
+    monkeypatch.setattr(identity, "_BYTES_PER_PASS", 4096, raising=False)
+    composite = ("pg_accessions", "grouped_runs", "label")
+    rows = [
+        {"pg_accessions": [f"P{index}"], "grouped_runs": [f"run_{index}_{f:02d}" for f in range(40)], "label": "LFQ"}
+        for index in range(50)
+    ]
+    columns = {field: pa.array([row[field] for row in rows]) for field in composite}
+    passes, hashes = [], identity._hashes
+    monkeypatch.setattr(identity, "_hashes", lambda joined: passes.append(joined.nbytes) or hashes(joined))
+
+    assert derive_composite_ids(columns, composite, len(rows)).tolist() == [derive_composite_id(row, composite) for row in rows]
+    assert len(passes) > 1
+    assert max(passes) <= 2 * 4096
 
 
 def test_vectorized_ids_of_absent_fields_match_the_row_wise_ids():

@@ -132,11 +132,14 @@ class _Summary:
     context: _EvidenceContext
     psm_count: int = 0
     runs: set[str] = field(default_factory=set)
+    proteoform_mass: float | None = None
 
     def add(self, record: dict) -> None:
-        """Add one PrSM and the run it was measured in."""
+        """Add one PrSM, the run it was measured in and, from the first PrSM that has it, the theoretical mass."""
         self.psm_count += 1
         self.runs.add(record["run_file_name"])
+        if self.proteoform_mass is None:
+            self.proteoform_mass = record["proteoform_mass"]
 
 
 def _flank(value: str | None) -> str | None:
@@ -565,7 +568,7 @@ def _td_record(summary: _Summary) -> dict:
         "next_amino_acid": context.next_amino_acid,
         "n_terminal_form": annotation.n_terminal_form,
         "mass_shifts": annotation.mass_shifts or None,
-        "proteoform_mass": None,
+        "proteoform_mass": summary.proteoform_mass,
         "proteoform_qvalue": None,
         "psm_count": summary.psm_count,
         "is_decoy": context.is_decoy,
