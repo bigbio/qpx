@@ -537,6 +537,21 @@ def test_build_mudata_lfq_default_stays_run_level(tmp_path):
     assert list(precursor.obs["sample_accession"]) == ["lfq-run_01-LFQ", "lfq-run_02-LFQ"]
 
 
+def test_build_mudata_copies_modality_columns_to_the_global_axes(tmp_path):
+    """mudata 0.4 no longer copies modality obs/var columns to the MuData's own; the build does, under every version."""
+    _write_multi_run_bundle(tmp_path, "lfq", runs=[("run_01", [("LFQ", 100.0, 1000.0)])], sample_label="label free sample")
+
+    dataset = Dataset(tmp_path, file_prefix="lfq")
+    try:
+        mdata = build_mudata(dataset, modalities=["precursors", "proteins"])
+    finally:
+        dataset.close()
+
+    assert list(mdata.obs["precursors:sample_accession"]) == ["lfq-run_01-LFQ"]
+    assert list(mdata.obs["proteins:sample_accession"]) == ["lfq-run_01-LFQ"]
+    assert mdata.var["proteins:anchor_protein"].dropna().tolist() == ["P12345"]
+
+
 def test_run_without_optional_columns_keeps_sample_metadata(tmp_path):
     """fraction and instrument may be absent from run (bigbio/qpx#356); readers fill them with null."""
     _write_quant_bundle(

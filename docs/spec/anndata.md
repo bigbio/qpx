@@ -143,6 +143,7 @@ A protein-group quantity exists once per [quantification unit](data-model.md#qua
 
 - **Protein groups.** A `proteins` variable is a protein group, keyed by its sorted `pg_accessions` joined by `;`, since two groups can be led by the same protein; `var` carries its `anchor_protein` and `gene_name`.
 - **Sample metadata.** `obs` carries the sample of each run and label from `run.samples` and its characteristics from `sample.parquet` (organism, disease, ...), when present.
+- **Global axes.** The MuData's own `obs` and `var` hold the columns of each modality's, prefixed with its name (`proteins:sample_accession`, `proteins:anchor_protein`), whichever `mudata` version writes the file.
 - **Cells.** `X` is sparse: a cell that was not quantified, such as an entry with a null intensity, is not stored.
 - **Layers.** `X` holds the primary `intensity`, the tool's unnormalised quantity (MaxQuant `Intensity`, DIA-NN `PG.Quantity`, FragPipe razor `Intensity`; see the tool mappings in [Protein Group](pg.md#recommended-intensity-names) and [Feature](feature.md)). Each additional intensity (`additional_intensities`, such as `maxlfq`, `lfq` or `ibaq`) is a layer named after its `intensity_name`, on the observations and variables of `X`, with repeated cells combined as in `X`. A cell the tool imputed is 1 in the layer `imputed_mask`, present when any is (`feature.imputed_labels`, `pg.is_imputed`).
 
