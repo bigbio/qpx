@@ -239,7 +239,7 @@ _DECOY_VAR_QUERIES = {
     "feature": """
         SELECT f.peptidoform || '|' || CAST(f.charge AS VARCHAR) AS name, bool_or(f.is_decoy) AS is_decoy
         FROM feature f GROUP BY 1""",
-    "pg": f"SELECT {_GROUP_SQL} AS name, bool_or(p.is_decoy) AS is_decoy FROM pg p GROUP BY 1",
+    "pg": sql_build("SELECT $group AS name, bool_or(p.is_decoy) AS is_decoy FROM pg p GROUP BY 1", group=_GROUP_SQL),
 }
 
 _DUPLICATE_AGGREGATIONS = ("sum", "mean")
