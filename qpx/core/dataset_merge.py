@@ -129,15 +129,49 @@ class _Merge:
 
     # --- Collisions ---
 
-    def _key_sql(self, name: str) -> str:
-        """The view's primary key columns, as SQL."""
-        view = self._writer_class(name).view_schema()
-        return ", ".join(_quoted(column) for column in view.primary_key)
+    def _key_types(self, name: str) -> dict[str, str]:
+        """The primary-key columns some source of view *name* has, with their types.
 
-    def _key_match(self, name: str, left: str, right: str) -> str:
-        """The join condition of equal primary keys of *left* and *right*; a null key column, as a fragment ion_type, matches."""
-        columns = [_quoted(column) for column in self._writer_class(name).view_schema().primary_key]
-        return " AND ".join(f"{left}.{column} IS NOT DISTINCT FROM {right}.{column}" for column in columns)
+        An optional key column a file leaves out, as a fragment's label, is null in every row of it; one that no
+        source has is null everywhere and tells no rows apart, so it is left out.
+        """
+        present: dict[str, str] = {}
+        for index in self._sources(name):
+            for column, dtype in self._column_types(name, index).items():
+                present.setdefault(column, dtype)
+        return {column: present[column] for column in self._writer_class(name).view_schema().primary_key if column in present}
+
+    def _key_values(self, name: str, index: int) -> list[str]:
+        """A source's primary-key values as SQL, in one order for every source; a key column it lacks is null."""
+        columns = self._column_types(name, index)
+        return [
+            _quoted(column) if column in columns else f"CAST(NULL AS {dtype})" for column, dtype in self._key_types(name).items()
+        ]
+
+    def _key_value(self, name: str, index: int) -> str:
+        """A source's primary key as one SQL value: its column, or the columns of a composite key in a row."""
+        values = self._key_values(name, index)
+        return values[0] if len(values) == 1 else f"row({', '.join(values)})"
+
+    def _key_sql(self, name: str, index: int) -> str:
+        """A source's primary-key columns as a SELECT list, every source's under the same names."""
+        return ", ".join(
+            f"{value} AS {_quoted(column)}" for column, value in zip(self._key_types(name), self._key_values(name, index))
+        )
+
+    def _key_match(self, name: str, left: str, right: str, left_index: int | None = None) -> str:
+        """The join condition of equal primary keys of *left* and *right*; a null key column, as a fragment ion_type, matches.
+
+        *left_index* names the source whose own rows *left* is, so a key column it lacks is null there.
+        """
+        columns = self._key_types(name)
+        lacking = set() if left_index is None else set(columns) - set(self._columns(name, left_index))
+        return " AND ".join(
+            f"{right}.{_quoted(column)} IS NULL"
+            if column in lacking
+            else f"{left}.{_quoted(column)} IS NOT DISTINCT FROM {right}.{_quoted(column)}"
+            for column in columns
+        )
 
     def _shared(self, values_sql: dict[int, str]) -> tuple[int, list[str]]:
         """The values seen in more than one source, as (count, examples)."""
@@ -172,10 +206,11 @@ class _Merge:
             if name in _METADATA_VIEWS:
                 continue
             primary_key = self._writer_class(name).view_schema().primary_key
-            # A composite key is compared as one value, its columns in a row.
-            key = self._key_sql(name) if len(primary_key) == 1 else f"row({self._key_sql(name)})"
             count, examples = self._shared(
-                {i: sql_build("SELECT $key FROM $view", key=key, view=_quoted(f"{name}_{i}")) for i in self._sources(name)}
+                {
+                    i: sql_build("SELECT $key FROM $view", key=self._key_value(name, i), view=_quoted(f"{name}_{i}"))
+                    for i in self._sources(name)
+                }
             )
             if count:
                 found.append(f"{count} {', '.join(primary_key)} value(s) in {name}, e.g. {examples}")
@@ -229,7 +264,7 @@ class _Merge:
 
     def _deduplicated_rows(self, name: str, index: int, first: bool) -> str:
         """Rows of a source not already written; a key seen with different values raises."""
-        key = self._key_sql(name)
+        key = self._key_sql(name, index)
         seen = _quoted(f"merge_seen_{name}")
         source = _quoted(f"{name}_{index}")
         values = self._comparison_values(name, index)
@@ -257,7 +292,7 @@ class _Merge:
             "SELECT r.* FROM ($source) r ANTI JOIN $seen s ON $match",
             source=self._rows_sql(name, index),
             seen=seen,
-            match=self._key_match(name, "r", "s"),
+            match=self._key_match(name, "r", "s", left_index=index),
         )
         run = _RUN_VIEWS.get(name)
         if run:
@@ -308,7 +343,7 @@ class _Merge:
 
     def _record_seen(self, name: str, index: int) -> None:
         """Remember the keys and row hashes of a written source."""
-        key = self._key_sql(name)
+        key = self._key_sql(name, index)
         self._conn.execute(
             sql_build(
                 "INSERT INTO $seen SELECT a.* FROM (SELECT $key, hash($values) AS row_hash FROM $source) a "

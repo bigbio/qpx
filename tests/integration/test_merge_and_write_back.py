@@ -368,6 +368,72 @@ class TestMergeCollisions:
                 collection.merge(output, structures=["fragment"])
         assert not output.exists()
 
+    @staticmethod
+    def _sparse_fragments(source, feature_id, run):
+        """Two fragments of a feature in a file without the optional key columns, as the specification allows."""
+        pq.write_table(
+            pa.table(
+                {
+                    "feature_id": pa.array([feature_id] * 2, pa.int64()),
+                    "run_file_name": [run] * 2,
+                    "peptidoform": ["PEPTIDEK"] * 2,
+                    "charge": pa.array([2, 2], pa.int16()),
+                    "fragment_index": pa.array([1, 2], pa.int32()),
+                }
+            ),
+            source / "exp.fragment.parquet",
+        )
+
+    @pytest.mark.parametrize(
+        ("ids", "runs", "mode", "rows"),
+        [((1, 2), ("run_a", "run_b"), "error", 4), ((1, 1), ("run_a", "run_a"), "dedupe-identical", 2)],
+        ids=["distinct", "copies"],
+    )
+    def test_merges_fragments_without_optional_key_columns(self, dataset_dir, tmp_path, ids, runs, mode, rows):
+        """A key column a file leaves out is null in every row of it: distinct keys merge, copies are written once."""
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        for source, feature_id, run in zip(sources, ids, runs):
+            self._sparse_fragments(source, feature_id, run)
+        output = tmp_path / "merged"
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            collection.merge(output, structures=["fragment"], on_collision=mode)
+        assert pq.read_metadata(next(output.glob("*.fragment.parquet"))).num_rows == rows
+
+    @pytest.mark.parametrize("both_sparse", [True, False], ids=["both-sparse", "one-sparse"])
+    def test_default_refuses_a_shared_key_of_fragments_without_optional_key_columns(self, dataset_dir, tmp_path, both_sparse):
+        """A file without the optional key columns shares a key with one that holds them null."""
+        sources = [_copy(dataset_dir, tmp_path, *copy) for copy in (("one", "PXD000001"), ("two", "PXD000002"))]
+        self._sparse_fragments(sources[0], 1, "run_a")
+        if both_sparse:
+            self._sparse_fragments(sources[1], 1, "run_b")
+        else:
+            with FragmentWriter(sources[1] / "exp.fragment.parquet") as writer:
+                writer.write_batch(
+                    [
+                        {
+                            "feature_id": 1,
+                            "run_file_name": "run_b",
+                            "peptidoform": "PEPTIDEK",
+                            "charge": 2,
+                            "fragment_index": index,
+                        }
+                        for index in (1, 2)
+                    ]
+                )
+        output = tmp_path / "merged"
+        with (
+            qpx.open_dataset(str(sources[0])) as first,
+            qpx.open_dataset(str(sources[1])) as second,
+            qpx.DatasetCollection([first, second]) as collection,
+        ):
+            with pytest.raises(ValueError, match=r"2 feature_id, label, ion_type, .* value\(s\) in fragment"):
+                collection.merge(output, structures=["fragment"])
+        assert not output.exists()
+
     def test_a_merged_dataset_merges_again(self, dataset_dir, tmp_path):
         """A merged dataset has source_dataset already: merged again, its rows and steps keep the dataset they came from."""
         names = (("one", "PXD000001"), ("two", "PXD000002"), ("three", "PXD000003"))
