@@ -28,6 +28,22 @@ The **PrSM** is a different claim: one identification of one spectrum. Its ident
 
 Two spectra of one proteoform therefore share `proteoform_composition_id` even when they localise a shift differently, while their `prsm_id`s stay distinct.
 
+### Mass shift and alteration fields
+
+Both `prsm.mass_shifts` and `proteoform_composition.mass_shifts` use `list<mass_shift>`. Coordinates within the two structs are 1-based and inclusive, relative to the proteoform sequence.
+
+| Struct | Field | Type | Description |
+| --- | --- | --- | --- |
+| `mass_shift` | `left_bp_pos`, `right_bp_pos` | int32 | First and last residue of the range |
+| `mass_shift` | `shift` | float64 | Mass shift in daltons |
+| `mass_shift` | `alterations` | list\<alteration\>, nullable | Alterations that explain the shift |
+| `mass_shift` | `fragment_count` | int32, nullable | Number of supporting matched fragment ions. Zero means the precursor mass alone supports the shift. Null means the producer gives no count |
+| `alteration` | `left_bp_pos`, `right_bp_pos` | int32 | First and last residue of the alteration's range |
+| `alteration` | `alteration_type` | string | Producer's type. The TopPIC converter lowercases the source type and replaces spaces with underscores. The mzIdentML converter writes `modification` |
+| `alteration` | `mass` | float64 | Mass change in daltons |
+| `alteration` | `original_amino_acid`, `modified_amino_acid` | string, nullable | Original and modified residue as reported |
+| `alteration` | `modification_name`, `modification_accession` | string, nullable | Modification name and controlled vocabulary accession, when known |
+
 ## Termini and the N-terminal form
 
 `protein_start` and `protein_end` are 1-based and inclusive, and `protein_end - protein_start + 1 = len(sequence)`. `prev_amino_acid` and `next_amino_acid` are the residues flanking the proteoform in the protein, null at a protein terminus.
@@ -68,12 +84,12 @@ A PrSM-level q-value does not control error over proteoforms: many true spectra 
 | `sequence` | Unmodified proteoform sequence | string | yes |
 | `peptidoform` | ProForma 2.x of the proteoform | string | yes |
 | `modifications` | Modification composition (empty `positions`) | list\<modification\> | no |
-| `modification_candidates` | Competing interpretations per position, as in `psm` | list\<modification_candidate\>, null | no |
+| `modification_candidates` | Competing interpretations per position, as in `psm` | list\<modification_candidate\>, null | optional |
 | `proteoform_level` | Five-level characterization class | string, null | no |
 | `modification_signature` | Identity-bearing composition: sorted mass-bearing tags, `N:`/`C:` for termini, `A->V` for an unplaced substitution | string | yes |
 | `charge` | Precursor charge; null when the producer reports none | int16, null | no |
 | `observed_mz` / `calculated_mz` | Measured and theoretical precursor m/z | float64, null | no |
-| `precursor_mass` | Deconvoluted precursor mass (Da), or `(observed_mz - proton) * charge` | float64, null | no |
+| `precursor_mass` | Deconvoluted precursor mass (Da), or `(observed_mz - proton) * charge` | float64, null | yes |
 | `precursor_mass_qscore` / `precursor_snr` | Producer's confidence in the deconvoluted mass, and its S/N | float64, null | no |
 | `adjusted_precursor_mass` | Precursor mass adjusted to the proteoform (Da) | float64, null | no |
 | `proteoform_mass` | Theoretical mass of the proteoform (Da) | float64, null | no |
@@ -95,9 +111,9 @@ A PrSM-level q-value does not control error over proteoforms: many true spectra 
 | `rt` | Retention time (seconds) of the feature's apex | float32, null | no |
 | `sample_feature_id` | Producer's LC-MS feature id (not a QPX `feature.feature_id`) | int64, null | no |
 | `intensity` | Intensity of that feature | float32, null | no |
-| `label` | Channel/label of the quantity | string, null | no |
-| `mz_array` / `intensity_array` | Peak m/z and intensity of the spectrum | list\<float32\>, null | no |
-| `charge_array` / `ion_type_array` | Charge and type of each annotated fragment ion | list\<int32\>/list\<string\>, null | no |
+| `label` | Channel of the quantity. TopPIC writes `LFQ` for label-free output. mzIdentML top-down writes null for identification-only output | string, null | no |
+| `mz_array` / `intensity_array` | Peak m/z and intensity of the spectrum | list\<float32\>, null | optional |
+| `charge_array` / `ion_type_array` | Charge and type of each annotated fragment ion | list\<int32\>/list\<string\>, null | optional |
 | `proteo_cluster_id` | Producer's cluster of proteoforms | int64, null | no |
 | `prot_id` | Producer's protein id | int64, null | no |
 | `additional_scores` | Other identification scores | list\<score\> | no |

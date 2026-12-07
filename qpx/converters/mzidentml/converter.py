@@ -23,7 +23,6 @@ from qpx.core.engine import set_command_resources
 from qpx.core.files import decompressed_sizes, run_file_stem
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
-from qpx.core.threads import command_cpus
 from qpx.writers.pepmap import PepMapWriter
 from qpx.writers.psm import PsmWriter
 
@@ -75,7 +74,7 @@ def _fit_mzid(mzid_path: Path, mgf_path: str | Path | None, include_spectra: boo
 
     limit.require(peak(DUCKDB_FLOOR))
     share = limit.share(peak)
-    threads = limit.duckdb_threads(share, command_cpus())
+    threads = limit.duckdb_threads(share)
     set_command_resources(f"{share}B", threads)
     logger.info(
         "Under --max-memory %s, DuckDB gets %s on %d threads for the mzIdentML file", limit.text, megabytes(share), threads

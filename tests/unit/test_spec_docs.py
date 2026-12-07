@@ -23,7 +23,12 @@ VIEWS = [
     "provenance",
     "protein",
     "fragment",
+    "xic",
+    "prsm",
+    "proteoform_composition",
 ]
+# Spec pages named apart from their view.
+PAGES = {"proteoform_composition": "proteoform-composition"}
 TYPES = yaml.safe_load((SCHEMAS / "types.yaml").read_text(encoding="utf-8"))
 TYPES = TYPES.get("types", TYPES)
 SPELLINGS = {"float": "float32", "int": "int32", "boolean": "bool"}
@@ -34,20 +39,20 @@ def _schema_fields(view):
     return yaml.safe_load((SCHEMAS / f"{view}.yaml").read_text(encoding="utf-8"))["fields"]
 
 
-def _documented_fields(view):
-    """Field name -> Type cell of every table with a Field and a Type column."""
+def _documented_fields(view, column="type"):
+    """Field name -> *column* cell of every table with a Field and a *column* column."""
     fields = {}
     header = None
-    for line in (SPEC / f"{view}.md").read_text(encoding="utf-8").splitlines():
+    for line in (SPEC / f"{PAGES.get(view, view)}.md").read_text(encoding="utf-8").splitlines():
         if not line.startswith("|"):
             header = None
             continue
         cells = [cell.strip() for cell in _CELL_SEPARATOR.split(line)[1:-1]]
         if cells[0].lower() == "field":
             header = [cell.lower() for cell in cells]
-        elif header and "type" in header and len(cells) == len(header):
+        elif header and column in header and len(cells) == len(header):
             for name in re.findall(r"`([a-z_0-9]+)`", cells[0]):
-                fields[name] = cells[header.index("type")]
+                fields[name] = cells[header.index(column)]
     return fields
 
 
@@ -92,8 +97,23 @@ def test_documented_types_match_the_schema(view):
             # A nested type: the page may say list<struct> or name the struct, never a scalar list
             if not re.search(r"struct|" + re.escape(expected.removeprefix("list<").removesuffix(">")), type_text.lower()):
                 wrong.append((name, type_text, expected))
-        elif "," not in type_text.replace(", null", "") and _normal(type_text) != expected:
+        elif not re.search(r"[,/]", type_text.replace(", null", "")) and _normal(type_text) != expected:
             wrong.append((name, type_text, expected))
+    assert wrong == []
+
+
+@pytest.mark.parametrize("view", VIEWS)
+def test_documented_required_marks_match_the_schema(view):
+    """The Required column says yes, no or optional as data-model.md defines them from the YAML flags."""
+    schema = _schema_fields(view)
+    wrong = []
+    for name, cell in _documented_fields(view, "required").items():
+        if name not in schema:
+            continue
+        field = schema[name]
+        expected = "yes" if field.get("required") else "optional" if field.get("optional") else "no"
+        if cell.strip("`* ").lower() != expected:
+            wrong.append((name, cell, expected))
     assert wrong == []
 
 

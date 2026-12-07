@@ -14,7 +14,7 @@ A standardized format and toolkit for mass spectrometry proteomics data
 QPX is a comprehensive ecosystem for proteomics data that provides:
 
 - **Standardized Data Format**: Parquet-based format for efficient storage and processing of proteomics data
-- **Universal Converter**: Convert data from OpenMS, MaxQuant, DIA-NN, Spectronaut, FragPipe, Proteome Discoverer, CPTAC CDAP, mzIdentML, and more
+- **Universal Converter**: Convert data from OpenMS, MaxQuant, DIA-NN, Spectronaut, FragPipe, Proteome Discoverer, CPTAC CDAP, mzIdentML and TopPIC
 - **Complete Toolkit**: Process, analyze, visualize, and share your proteomics results
 - **Python API & CLI**: Flexible tools for both programmatic and command-line usage
 
@@ -49,7 +49,7 @@ The figure uses the LFQ and TMT outputs of [PXD007683](https://www.ebi.ac.uk/pri
 | **QuantMS MSstats** | - | `*_msstats_in.csv` | - |
 | **SDRF** | - | - | - (sample + run) |
 
-All conversions produce standardized Parquet and AnnData files following the [QPX specification](spec/index.md). `qpxc convert mz` reads spectra from mzML files into the `mz` view.
+TopPIC PrSM and proteoform XML and mzIdentML with `--top-down` produce the [PrSM](spec/prsm.md) and [proteoform composition](spec/proteoform-composition.md) views. `qpxc convert mz` reads spectra from mzML files into the `mz` view. Converters write Parquet views following the [QPX specification](spec/index.md). Quantitative datasets can also be exported to [MuData](spec/anndata.md#mudata-h5mu).
 
 ---
 

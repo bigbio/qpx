@@ -204,6 +204,28 @@ def test_pg_zero_lfq_and_ibaq_are_missing(tmp_path):
     ]
 
 
+def test_maxquant_provenance_lists_protein_and_omits_unwritten_sdrf_views(tmp_path):
+    from qpx.converters.maxquant.converter import MaxQuantConverter
+
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_text(
+        _EVIDENCE_HEADER
+        + "PEPTIDEK\t_PEPTIDEK_\t2\trun1\tMSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP12345\tP12345\t1000\t898.5\t1\n"
+    )
+    groups = tmp_path / "proteinGroups.txt"
+    groups.write_text("Protein IDs\tMajority protein IDs\tIntensity\nP12345\tP12345\t1000\n")
+
+    output = tmp_path / "out"
+    MaxQuantConverter().convert(output, evidence_file=evidence, protein_groups_file=groups)
+
+    assert (output / "maxquant.protein.parquet").is_file()
+    assert not (output / "maxquant.sample.parquet").exists()
+    assert not (output / "maxquant.run.parquet").exists()
+    steps = pq.read_table(output / "maxquant.provenance.parquet").to_pylist()
+    assert set(steps[1]["output_views"]) == {"feature", "pg", "protein", "ontology"}
+    assert set(steps[0]["output_views"]) == {"feature", "pg", "protein"}
+
+
 def test_pg_spectral_count_per_experiment(tmp_path):
     """``MS/MS count <experiment>`` is the pg row's ``spectral_count``; 0 is a count, not a missing value."""
     from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter

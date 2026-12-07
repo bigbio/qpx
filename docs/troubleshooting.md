@@ -60,12 +60,12 @@ pip install qpx
 
 ### Missing dependencies
 
-**Problem**: Import errors for packages like `venn` or `pyopenms`.
+**Problem**: An import error for `pyopenms`.
 
 **Solution**: Install the missing package (`anndata` / `mudata` / `scipy` ship with core `qpx`):
 
 ```bash
-pip install venn pyopenms
+pip install pyopenms
 ```
 
 ## Conversion Issues
@@ -202,13 +202,13 @@ with qpx.open_dataset("./PXD014414") as ds:
 
 ## SDRF Issues
 
-### Sample name mismatches
+### Run name mismatches
 
-**Problem**: Samples in data files don't match SDRF sample names.
+**Problem**: Runs in the tool output do not match the data files listed in the SDRF.
 
 **Solutions**:
 
-1. Ensure `source name` column in SDRF matches file names (without extension)
+1. Compare the run names to the file names in `comment[data file]` after removing the extensions. Use `source name` to identify biological samples.
 
 2. Check for whitespace or case sensitivity issues:
 
@@ -216,7 +216,7 @@ with qpx.open_dataset("./PXD014414") as ds:
    import pandas as pd
 
    sdrf = pd.read_csv("experiment.sdrf.tsv", sep="\t")
-   print(sdrf["source name"].unique())
+   print(sdrf["comment[data file]"].unique())
    ```
 
 ### Missing factor values

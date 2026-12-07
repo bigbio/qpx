@@ -39,7 +39,7 @@ pdc = ["pridepy>=0.0.15"]
 # Gene mapping reads FASTA headers directly, so it needs no extra dependency.
 plotting = ["plotly>=5.0.0", "scikit-learn>=1.5.0"]
 quantify = ["mokume[directlfq]>=0.1.0"]
-all = ["lxml>=4.9.0", "plotly>=5.0.0", "scikit-learn>=1.5.0", "mokume[directlfq]>=0.1.0"]
+all = ["lxml>=4.9.0", "pridepy>=0.0.15", "plotly>=5.0.0", "scikit-learn>=1.5.0", "mokume[directlfq]>=0.1.0"]
 dev = [
     "pytest",
     "pytest-timeout",
@@ -48,6 +48,7 @@ dev = [
     "lxml>=4.9.0",
     "scikit-learn",
     "plotly>=5.0.0",
+    "matplotlib",
     "pre-commit",
     "ruff",
     "mkdocs>=1.5.0",

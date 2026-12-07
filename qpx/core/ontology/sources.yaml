@@ -5,7 +5,7 @@
 #   2. Auto-updated cache (~/.qpx/ontology/)
 #   3. Bundled fallback (qpx/core/ontology/data/)
 
-repo_base_url: "https://raw.githubusercontent.com/bigbio/quantms.io/main/data/ontology"
+repo_base_url: "https://raw.githubusercontent.com/bigbio/qpx/main/data/ontology"
 cache_dir: "~/.qpx/ontology"
 check_interval_hours: 24
 version_check_timeout_seconds: 5

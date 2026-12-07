@@ -24,6 +24,7 @@ from qpx.converters.utils import canonical_accession, uniprot_entry_name
 from qpx.core.engine import scratch_connection
 from qpx.core.sql import escape_path, sql_build, validate_identifier
 from qpx.transforms.relayout import SORT_ORDER_FOOTER_KEY
+from qpx.writers.derived import fill_group_ids
 
 logger = logging.getLogger(__name__)
 
@@ -289,7 +290,10 @@ def _entry_names(members: list[str] | None) -> list[str] | None:
 
 
 def _normalize_table(table: pa.Table, changes: dict[str, str]) -> pa.Table:
-    """Move entry names into a null ``pg_names``, then apply *changes* to scalar accession columns and accession list members of one batch."""
+    """Move entry names into a null ``pg_names``, then apply *changes* to scalar accession columns and accession list members of one batch.
+
+    ``pg_group_id`` is derived again from the rewritten members.
+    """
     if {"pg_names", "pg_accessions"} <= set(table.schema.names):
         if _is_list_of_strings(table.schema.field("pg_accessions").type):
             table = _names_from_members(table)
@@ -308,7 +312,7 @@ def _normalize_table(table: pa.Table, changes: dict[str, str]) -> pa.Table:
         if _is_list_of_strings(column.type) or _is_list_of_structs_with(column.type, field):
             chunks = [_normalize_members(chunk, changes, field) for chunk in column.chunks]
             table = table.set_column(index, table.schema.field(index), pa.chunked_array(chunks, column.type))
-    return table
+    return fill_group_ids(table)
 
 
 def _normalize_members(chunk: pa.Array, changes: dict[str, str], field: str) -> pa.Array:

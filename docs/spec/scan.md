@@ -115,6 +115,7 @@ The `scan` field appears in the following QPX views:
 | View | Field name | Notes |
 | ---- | ---------- | ----- |
 | PSM (`psm_file`) | `scan` | Scan of the identified MS/MS spectrum |
+| [PrSM](prsm.md) | `scan` | TopPIC uses the first number in `spectrum_scan`. mzIdentML uses the parsed `SpectrumIdentificationResult@spectrumID` |
 | Feature (`feature_file`) | `scan` | Scan components reported by the feature producer |
 | MZ (`mz_file`) | `id`, `scan` | `id` is the string spectrum identifier retaining the native ID; `scan` holds the same components as PSM/feature `scan` for joins |
 

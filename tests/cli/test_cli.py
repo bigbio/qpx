@@ -92,6 +92,26 @@ class TestMzIdentMLConvertCLI:
         result = runner.invoke(qpx_main, ["convert", "mzidentml", "--help"])
         _assert_help(result, "--mgf-path", "--include-spectra", "--project-accession")
 
+    @pytest.mark.parametrize(
+        "options, named",
+        [
+            (["--top-down", "--mgf-path", "{tmp}/a.mgf"], "--mgf-path"),
+            (["--mzml-dir", "{tmp}"], "--mzml-dir"),
+            (["--include-spectra", "--mzml-dir", "{tmp}"], "--mzml-dir"),
+            (["--top-down", "--mzml-dir", "{tmp}"], "--mzml-dir"),
+        ],
+    )
+    def test_an_input_of_the_other_mode_is_refused(self, tmp_path, options, named):
+        """An input the chosen mode does not read stops the conversion instead of being ignored."""
+        (tmp_path / "a.mzid").write_text("")
+        (tmp_path / "a.mgf").write_text("")
+        out = tmp_path / "out"
+        args = ["convert", "mzidentml", "--mzid-path", str(tmp_path / "a.mzid"), "--output-folder", str(out)]
+        result = CliRunner().invoke(qpx_main, args + [option.format(tmp=tmp_path) for option in options])
+        assert result.exit_code == 2
+        assert named in result.output
+        assert not out.exists()
+
 
 class TestSdrfConvertCLI:
     def test_sdrf_help_renders(self):
@@ -823,6 +843,11 @@ class TestRenamedOptions:
         renamed = {**DATASET_PATH, "--structures": "--view", "--compression": None}
         args = ["--structures", "psm, pg", "--dataset-path=d", "--compression", "zstd", "-n", "1", "--", "--structures"]
         assert _new_spellings(args, renamed) == ["--view", "psm", "--view", "pg", "--dataset=d", "-n", "1", "--", "--structures"]
+
+    def test_an_old_option_without_a_value_leaves_the_next_option(self):
+        result = CliRunner().invoke(qpx_main, ["convert", "--compression", "--help"])
+        assert result.exit_code == 0, result.output
+        assert "Usage:" in result.output
 
     def test_an_old_spelling_runs_the_command_with_a_warning(self):
         old = CliRunner().invoke(qpx_main, ["info", "schema", "--canonical", "--structure", "psm"])

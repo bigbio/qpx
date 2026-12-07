@@ -31,7 +31,6 @@ from qpx.core.engine import set_command_resources
 from qpx.core.files import decompressed_sizes
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
 from qpx.core.scores import score_ontology_entries
-from qpx.core.threads import command_cpus
 
 _log = logging.getLogger(__name__)
 _STRUCTURE_ALL = ("feature", "psm", "pg", "run", "sample")
@@ -86,7 +85,7 @@ def _fit_to_limit(size: int, use_stream: bool, limit: MemoryLimit) -> None:
 
     limit.require(peak(DUCKDB_FLOOR))
     share = limit.share(peak)
-    threads = limit.duckdb_threads(share, command_cpus())
+    threads = limit.duckdb_threads(share)
     set_command_resources(f"{share}B", threads)
     _log.info("Under --max-memory %s, DuckDB gets %s on %d threads for the consensusXML", limit.text, megabytes(share), threads)
 

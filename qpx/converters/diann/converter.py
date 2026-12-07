@@ -207,7 +207,7 @@ class DiaNNConverter(BaseOrchestrator):
                 copy.remove()
 
     def _fit_to_limit(self, report: str, limit, matrix_bytes: int) -> bool:
-        self._memory, self._threads, by_column = fit_to_limit(report, limit, self._threads, matrix_bytes)
+        self._memory, self._threads, by_column = fit_to_limit(report, limit, matrix_bytes)
         return by_column
 
     def convert_mz(
@@ -325,7 +325,7 @@ class DiaNNConverter(BaseOrchestrator):
                 "tool_uri": None,
                 "parameters": None,
                 "config": None,
-                "output_views": [view for view in self._written_views if view in (FEATURE, PG, PEPMAP)],
+                "output_views": [view for view in self._written_views if view in (FEATURE, PG, PEPMAP, "fragment")],
             },
             {
                 "step_order": 2,

@@ -113,6 +113,8 @@ __all__ = [
     "read_prsm",
     "read_proteoform_composition",
     "read_xic",
+    "read_protein",
+    "read_fragment",
 ]
 
 # --- Reading (data structures) ---
@@ -181,3 +183,13 @@ def read_proteoform_composition(path: str, **kwargs):
 def read_xic(path: str, **kwargs):
     """Open a single xic.parquet file."""
     return Xic.from_file(path, **kwargs)
+
+
+def read_protein(path: str, **kwargs):
+    """Open a single protein.parquet file."""
+    return Protein.from_file(path, **kwargs)
+
+
+def read_fragment(path: str, **kwargs):
+    """Open a single fragment.parquet file."""
+    return Fragment.from_file(path, **kwargs)

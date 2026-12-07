@@ -280,11 +280,9 @@ def _rt_monotonic_counts(values: pa.Array | pa.ChunkedArray) -> int:
             continue
         previous = None
         for rt in trace:
-            if rt is None:
+            if rt is None or (previous is not None and rt <= previous):
                 bad += 1
-                continue
-            if previous is not None and rt <= previous:
-                bad += 1
+                break
             previous = rt
     return bad
 

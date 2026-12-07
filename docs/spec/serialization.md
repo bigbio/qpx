@@ -69,6 +69,8 @@ For a published dataset, `qpxc transform relayout` sorts the views and records t
 | `feature` | `run_batch`, `anchor_protein`, `peptidoform`, `charge`, `run_file_name` | Looking up a protein, a peptide or a run |
 | `pg` | `run_batch`, `anchor_protein`, `grouped_runs`, `label` | Looking up a protein or a run |
 | `psm` | `peptidoform`, `charge`, `run_file_name`, `scan` | Looking up a peptide |
+| `prsm` | `proteoform_composition_id`, `run_file_name`, `scan` | Looking up the spectra of a composition |
+| `proteoform_composition` | `protein_accession`, `sequence`, `protein_start` | Looking up compositions of a protein |
 | `mz` | `run_file_name`, `scan` | Reading a run, looking up a scan |
 | `xic` | `peptidoform`, `charge`, `transition`, `run_file_name`, `label` | Reading a precursor's traces across runs |
 
@@ -340,8 +342,14 @@ Every QPX Parquet file includes metadata as key-value pairs stored in the Parque
 | `project_accession` | ProteomeXchange or project accession (e.g., `PXD012345`) |
 | `project_title` | Human-readable title of the project |
 | `scan_format` | Format of scan identifiers: `scan`, `index`, or `nativeId` |
-| `primary_key` | Primary-key column for identity-bearing views (`feature_id`, `psm_id`, or `pg_id`) |
+| `primary_key` | Column or comma-separated columns that uniquely identify a row |
 | `identity_composite` | Comma-separated producer properties used when QPX derives the row ID |
+| `identity_source` | Whether the row ID was `derived` or `provided`. See [Row Identity](identity.md) |
+| `identity_hash_version` | Hash recipe used for a derived ID. See [Row Identity](identity.md) |
+| `spectrum_content` | `all_peaks`, `matched_peaks`, or `annotated_peaks` when the producer declares what spectral arrays contain. See [PSM spectrum content](psm.md) and [PrSM spectrum content](prsm.md) |
+| `qpx.sort_order` | Recorded relayout order, described under [Physical Layout](#physical-layout) |
+| `qpx.mantissa_bits` | Precision of [rounded measurements](#rounded-measurements) |
+| `qpx.struct_lists` | JSON declaration of [fixed struct layouts](#struct-lists) |
 | `creator` | Tool whose output the data was converted from (e.g. `maxquant`, `diann`) |
 | `file_type` | QPX view type (e.g., `psm_file`, `feature_file`, `pg_file`) |
 | `creation_date` | ISO 8601 date when the file was created |

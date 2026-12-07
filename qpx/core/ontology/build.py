@@ -54,9 +54,7 @@ def _find_repo_root() -> Path:
         if parent == current:
             break
         current = parent
-    raise RuntimeError(
-        "Could not locate repository root from %s. Run this script from within the quantms.io checkout." % _THIS_DIR
-    )
+    raise RuntimeError("Could not locate repository root from %s. Run this script from within the qpx checkout." % _THIS_DIR)
 
 
 def _load_sources_config() -> dict:

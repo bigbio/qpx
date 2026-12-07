@@ -6,6 +6,8 @@ on:
     paths:
       - 'docs/**'
       - 'mkdocs.yml'
+      - 'qpx/**'
+      - 'pyproject.toml'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
@@ -24,6 +26,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -32,11 +36,11 @@ jobs:
 
       - name: Install MkDocs and qpx
         run: |
-          pip install "mkdocs-material<10" markdown-exec
+          pip install "mkdocs-material<10" "markdown-exec[ansi]"
           pip install -e .
 
       - name: Build docs
-        run: mkdocs build --site-dir site
+        run: mkdocs build --strict --site-dir site
 
       - name: Setup Pages
         uses: actions/configure-pages@v6

@@ -412,7 +412,7 @@ def _channel_role(row: dict, label: str) -> str | None:
     """A channel's declared role; the channels ``comment[reference channel]`` and ``comment[carrier channel]`` name are the
     reference and the carrier, the others samples. A cell names one channel, as a term or not, or several separated by ';'."""
     role = row.get(_COL_CHANNEL_ROLE)
-    if pd.notna(role) and role:
+    if pd.notna(role) and not _is_sentinel(role):
         return str(role)
     named = {
         name: str(value).strip()
@@ -426,6 +426,9 @@ def _channel_role(row: dict, label: str) -> str | None:
     for name, text in named.items():
         if any(normalize_label(_extract_nt(part)) == label for part in text.split(";")):
             return name
+    # A reference or carrier channel the SDRF does not know may be this one; "not applicable" says there is none.
+    if any(text.lower() == "not available" for text in named.values()):
+        return None
     return "sample"
 
 

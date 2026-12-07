@@ -202,7 +202,7 @@ fields:
   label:
     type: string
     nullable: true
-    doc: "Channel/label of this quantity; null for label-free or identification-only output (see Intensities)"
+    doc: "Channel of the quantity. TopPIC writes LFQ for label-free output. mzIdentML top-down writes null for identification-only output."
 
   # Spectral data (optional; as in psm, from the producer's annotated fragments)
   mz_array:

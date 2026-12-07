@@ -24,7 +24,6 @@ Complete workflows for different analysis scenarios:
 
 Integration with other tools and frameworks:
 
-- Nextflow Pipeline Integration
 - Python API Usage
 - Automation scripts
 

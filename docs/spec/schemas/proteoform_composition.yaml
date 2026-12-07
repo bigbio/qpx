@@ -89,7 +89,7 @@ fields:
   label:
     type: string
     nullable: true
-    doc: "Channel/label of this quantification; null for label-free output. Part of the identity, as in pg and proteoform: a labeled producer writes one row per channel, and prsm.proteoform_composition_id names the row of its run's channel."
+    doc: "Channel of the quantity and part of the identity, as in pg. TopPIC writes LFQ for label-free output. mzIdentML top-down writes null for identification-only output. A labeled producer writes one row per channel, and prsm.proteoform_composition_id names the row of its run's channel."
   intensity:
     type: float32
     minimum: 0

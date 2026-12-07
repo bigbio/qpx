@@ -81,11 +81,14 @@ def open_decompressed(path: str | Path):
 def text_sizes(path: str | Path) -> tuple[int, int]:
     """The bytes of the text file at *path*, decompressed when gzipped, and its lines below the header line."""
     size = lines = 0
+    last = b"\n"
     with open_decompressed(path) as handle:
         for chunk in iter(partial(handle.read, 1 << 20), b""):
             size += len(chunk)
             lines += chunk.count(b"\n")
-    return size, lines - 1
+            last = chunk[-1:]
+    # A last line without a newline is a line too.
+    return size, max(lines + (last != b"\n") - 1, 0)
 
 
 def iterparse_xml(path: str | Path, events: tuple[str, ...]):

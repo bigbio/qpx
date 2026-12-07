@@ -15,7 +15,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from qpx._version import __version__
-from qpx.core.data.schema import _scan_format_issues, _scan_format_violations, pg_referential_issues_from_parquet
+from qpx.core.data.schema import (
+    _SCAN_FORMAT_VIEWS,
+    _scan_format_issues,
+    _scan_format_violations,
+    pg_referential_issues_from_parquet,
+)
 from qpx.core.engine import scratch_connection
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.core.struct_tables import FIXED_STRUCT_TABLES
@@ -458,12 +463,13 @@ class BaseWriter(IdentityMixin):
     def _validate_scan_format(self) -> None:
         """Warn about scans the declared format does not allow; a streamed file declares it only at the end."""
         declared = self._file_metadata.get(b"scan_format")
-        if self._schema_class.view_name != "psm" or not declared:
+        view = self._schema_class.view_name
+        if view not in _SCAN_FORMAT_VIEWS or not declared:
             return
         declared = declared.decode()
         with pq.ParquetFile(self._staged.validation_path) as file:
             count = sum(_scan_format_violations(batch.column(0), declared) for batch in file.iter_batches(columns=["scan"]))
-        self._log_validation_warnings(_scan_format_issues(declared, count, "psm", "warning"))
+        self._log_validation_warnings(_scan_format_issues(declared, count, view, "warning"))
 
     def _validate_identity_uniqueness(self) -> None:
         """Warn on duplicate primary keys and reject nulls in their required columns across the complete output file.

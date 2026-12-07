@@ -35,18 +35,30 @@ def test_megabytes_round_up_to_a_limit_that_holds():
     assert [megabytes(size, step=10) for size in (10**7, 10**7 + 1)] == ["10MB", "20MB"]
 
 
+def test_a_limit_whose_setup_fails_is_not_left_active(resident, monkeypatch):
+    """Where clear_refs cannot be written, entering the limit fails and leaves no active limit behind."""
+
+    def unwritable():
+        raise PermissionError("/proc/self/clear_refs")
+
+    monkeypatch.setattr(memory, "_reset_peak", unwritable)
+    with pytest.raises(PermissionError), MemoryLimit(10**9, "1GB"):
+        pass
+    assert memory.active_limit() is None
+
+
 def test_a_limit_below_what_the_process_holds_raises(resident):
     with pytest.raises(MemoryLimitExceeded, match="below the 1MB the process holds"):
         MemoryLimit(50, "50B")
 
 
 def test_duckdb_threads_follow_the_share_within_max_cpus(resident):
-    limit = MemoryLimit(10**9, "1GB")
     per_thread = memory._DUCKDB_BYTES_PER_THREAD
-    assert limit.duckdb_threads(per_thread, 24) == 2
-    assert limit.duckdb_threads(5 * per_thread, 24) == 5
-    assert limit.duckdb_threads(5 * per_thread, 3) == 3
-    assert limit.duckdb_threads(per_thread, 1) == 1
+    limit = MemoryLimit(10**9, "1GB", cpus=24)
+    assert limit.duckdb_threads(per_thread) == 2
+    assert limit.duckdb_threads(5 * per_thread) == 5
+    assert MemoryLimit(10**9, "1GB", cpus=3).duckdb_threads(5 * per_thread) == 3
+    assert MemoryLimit(10**9, "1GB", cpus=1).duckdb_threads(per_thread) == 1
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the limit is watched on Linux")

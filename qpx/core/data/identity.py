@@ -78,8 +78,12 @@ def derive_composite_id(row: dict, composite: tuple[str, ...]) -> int:
     return derive_id([row[field] for field in composite], unordered_list_indices=unordered)
 
 
-# Rows encoded and hashed per pass of derive_composite_ids, bounding the bytes held at once.
+# Rows encoded and hashed per pass of derive_composite_ids, bounding the bytes held at once,
+# and the Arrow bytes of their composite columns in a pass: the JSON of a row is about as
+# long as its values, so wide rows (a grouped_runs of many fractions) take fewer rows a pass
+# and its JSON stays within the 2 GiB of a string array.
 _ROWS_PER_PASS = 1 << 20
+_BYTES_PER_PASS = 256 << 20
 # Joins the elements of one list into a lookup key; a list holding it is encoded row by row.
 _ELEMENT_SEPARATOR = "\x1f"
 
@@ -182,8 +186,10 @@ def derive_composite_ids(columns: dict, composite: tuple[str, ...], num_rows: in
     row-wise derive_composite_id encodes.
     """
     ids = []
-    for start in range(0, num_rows, _ROWS_PER_PASS):
-        length = min(_ROWS_PER_PASS, num_rows - start)
+    size = sum(column.nbytes for column in columns.values() if column is not None)
+    rows_per_pass = max(1, min(_ROWS_PER_PASS, _BYTES_PER_PASS * num_rows // max(size, 1)))
+    for start in range(0, num_rows, rows_per_pass):
+        length = min(rows_per_pass, num_rows - start)
         fragments = []
         for field in composite:
             column = columns[field]

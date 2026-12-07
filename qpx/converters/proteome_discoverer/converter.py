@@ -109,7 +109,7 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
 
         limit.require(peak(DUCKDB_FLOOR))
         share = limit.share(peak)
-        threads = limit.duckdb_threads(share, self._adapter_options["duckdb_threads"])
+        threads = limit.duckdb_threads(share)
         set_command_resources(f"{share}B", threads)
         self._adapter_options = {"duckdb_memory": f"{share}B", "duckdb_threads": threads}
         logger.info(

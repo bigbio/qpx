@@ -142,7 +142,8 @@ def test_diann_xic_cli_joins_the_dataset_of_convert_diann(tmp_path):
     examples = Path(__file__).resolve().parents[1] / "examples" / "diann" / "small"
     xic_folder = tmp_path / "xic"
     xic_folder.mkdir()
-    _write_xic(xic_folder / "run1.xic.parquet")
+    # Named after a run of the report, so that the strict validation resolves its run.
+    _write_xic(xic_folder / "20180914_QE8_nLC0_BDA_SA_DIA_Keratinocytes_NN002.xic.parquet")
     output = tmp_path / "out"
     result = CliRunner().invoke(
         convert_diann_cmd,

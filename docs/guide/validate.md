@@ -67,7 +67,7 @@ def generate_params_table(command):
 
 def generate_description(command):
     if command.help:
-        help_text = command.help
+        help_text = command.help.replace("\b", "")
         if "Example" in help_text:
             description = help_text.split("Example")[0].strip()
         else:
@@ -81,7 +81,7 @@ def generate_description(command):
 
 def generate_example(command, default_text=""):
     if command.help and "Example" in command.help:
-        example_section = command.help.split("Example")[1]
+        example_section = command.help.replace("\b", "").split("Example")[1]
         if ":" in example_section:
             example_section = example_section.split(":", 1)[1]
         example_section = textwrap.dedent(example_section).strip()
@@ -142,16 +142,18 @@ The validator performs the following checks on each structure:
 | **Footer** | error, strict | `qpx_version` has the reader's major version, `file_type` names the view, and `identity_composite` and `primary_key` name fields of the view (errors); a missing key is a strict issue, and a newer minor version a warning |
 | **Score names** | warning | `additional_scores` names are `snake_case` |
 | **PG quantity** | warning | When a pg view has labelled rows, at least one has a positive `intensity`; otherwise the source carried no protein quantity |
+| **Top-down shape** | strict | The protein span matches the sequence, the termini flag agrees with the endpoints, `modifications[].positions` has no entries, and mass shift ranges stay within the proteoform. A [PrSM](../spec/prsm.md) with undetermined termini has a null `proteoform_composition_id` |
 
 When a dataset holds several views, it also checks the references between them:
 
 | Check | Severity | Description |
 | --- | --- | --- |
-| **Run references** | error | Every `run_file_name` of feature, psm and mz, and every member of `pg.grouped_runs`, is a run in `run.parquet` |
-| **Label → sample** | error | Each `(run, label)` of `feature.intensities` and each `(grouped_runs, label)` of pg resolves to exactly one `run.samples` entry, and a feature row lists each label once. A feature label that matches no sample of a single-sample run is only a warning, because the query helpers fall back to that sample |
+| **Run references** | error | When the run view is present, the run names in feature, psm, prsm, mz, fragment, xic, pg, [proteoform composition](../spec/proteoform-composition.md), site and proteoform resolve to `run.parquet` |
+| **Label → sample** | error | Each `(run, label)` of `feature.intensities` and each `(grouped_runs, label)` of pg resolves to exactly one `run.samples` entry, including for single-sample runs. A feature row lists each label once |
 | **PSM label** | strict | `psm.label` is one of the `identified_labels` of the feature it links to |
 | **Fraction order** | warning | A multi-run `pg.grouped_runs` list is stored in ascending `run.fraction` order (when every member has a numeric fraction) |
 | **ID references** | strict | `psm.feature_id`, `feature.psm_ids`, `feature.pg_ids` and the site/proteoform `pg_id`/`best_psm_id` links name existing rows |
+| **PrSM composition link** | strict | When both top-down views are present, a populated `prsm.proteoform_composition_id` resolves to a composition whose `grouped_runs` contains the PrSM's run and whose `label` matches |
 
 A cross-view check whose query fails is reported as skipped, with the reason (I/O error, out of memory or possible schema drift), as a strict issue.
 
@@ -176,9 +178,9 @@ When a dataset has a run view, rows are also resolved through it. A row that nam
 
 | Check | View | Description |
 | --- | --- | --- |
-| `dangling_grouped_run` | pg | Every `grouped_runs` element must be a `run.run_file_name` |
+| `dangling_grouped_run` | pg, proteoform_composition, site, proteoform | Every `grouped_runs` element must be a `run.run_file_name` |
 | `ambiguous_grouped_run_sample` | pg | Each `label` must match the channel of exactly one sample across the row's grouped runs; reported once per distinct (grouped runs, label) unit |
-| `dangling_run_file_name` | feature, psm, mz | `run_file_name` must be a `run.run_file_name` (skipped for an mz view without the optional column) |
+| `dangling_run_file_name` | feature, psm, prsm, mz, fragment, xic | `run_file_name` must be a `run.run_file_name` (skipped for an mz view without the optional column) |
 | `ambiguous_label_sample` | feature | Each `intensities[].label` must match the channel of exactly one sample of the row's run, also when the run has a single sample; reported once for all (run, label) pairs that match none, once for those that match several and once for those whose run lists the sample's channel more than once |
 | `duplicate_intensity_label` | feature | A row must not list a label twice in `intensities` |
 

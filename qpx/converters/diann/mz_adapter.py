@@ -160,26 +160,26 @@ class DiannMzAdapter:
 
         pending: list[dict] = []
         written = 0
-        writer = MzWriter(output_path, batch_size=self._batch_size)
-        writer.add_footer_metadata(
-            {b"spectrum_content": b"selected_ms_levels" if scans_by_run is None else b"identified_spectra"}
-        )
         try:
-            for ms2_file in ms2_files:
-                run_name = ms2_file.name.removesuffix("_ms2_info.parquet")
-                run_info = _ms_info_lookup(con, stats / f"{run_name}_ms_info.parquet")
-                run_scans = None if scans_by_run is None else scans_by_run.get(run_name, set())
-                for scan, ms_level, mz, intensity in _matched_spectra(con, ms2_file, run_scans):
-                    rt, *precursor = run_info.get(scan, (None, None, None))
-                    pending.append(self.build_record(run_name, scan, ms_level, mz, intensity, rt, _precursors(*precursor)))
-                    if len(pending) >= self._batch_size:
-                        writer.write_batch(pending)
-                        written += len(pending)
-                        pending = []
-            if pending:
-                writer.write_batch(pending)
-                written += len(pending)
-            writer.close()
+            # A failed conversion leaves no file behind (see BaseWriter.__exit__).
+            with MzWriter(output_path, batch_size=self._batch_size) as writer:
+                writer.add_footer_metadata(
+                    {b"spectrum_content": b"selected_ms_levels" if scans_by_run is None else b"identified_spectra"}
+                )
+                for ms2_file in ms2_files:
+                    run_name = ms2_file.name.removesuffix("_ms2_info.parquet")
+                    run_info = _ms_info_lookup(con, stats / f"{run_name}_ms_info.parquet")
+                    run_scans = None if scans_by_run is None else scans_by_run.get(run_name, set())
+                    for scan, ms_level, mz, intensity in _matched_spectra(con, ms2_file, run_scans):
+                        rt, *precursor = run_info.get(scan, (None, None, None))
+                        pending.append(self.build_record(run_name, scan, ms_level, mz, intensity, rt, _precursors(*precursor)))
+                        if len(pending) >= self._batch_size:
+                            writer.write_batch(pending)
+                            written += len(pending)
+                            pending = []
+                if pending:
+                    writer.write_batch(pending)
+                    written += len(pending)
         finally:
             con.close()
         logger.info("wrote %s unique feature-matched spectra to %s", written, output_path)

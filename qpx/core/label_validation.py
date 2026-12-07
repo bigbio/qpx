@@ -13,7 +13,7 @@ from qpx.core.sql import sql_build
 _log = logging.getLogger("qpx.dataset")
 
 # Views whose rows name a set of grouped runs rather than one run.
-_GROUPED_RUN_VIEWS = ("pg", "proteoform_composition")
+_GROUPED_RUN_VIEWS = ("pg", "proteoform_composition", "site", "proteoform")
 
 # The distinct grouped_runs elements of a view that run.parquet does not list. The
 # view is reduced to its distinct runs before the anti-join: a lateral UNNEST per
@@ -138,7 +138,7 @@ _DUPLICATE_FEATURE_LABEL_SQL = """
                 """
 
 # Views whose rows name the acquisition run they were measured in.
-_RUN_KEYED_VIEWS = ("feature", "psm", "mz", "prsm")
+_RUN_KEYED_VIEWS = ("feature", "psm", "mz", "prsm", "fragment", "xic")
 
 # Per view: the distinct run_file_name values that run.parquet does not list,
 # with the number of rows that carry each. The view is reduced to its distinct

@@ -72,7 +72,7 @@ def generate_params_table(command):
 
 def generate_description(command):
     if command.help:
-        help_text = command.help
+        help_text = command.help.replace("\b", "")
         if "Example" in help_text:
             description = help_text.split("Example")[0].strip()
         else:
@@ -86,7 +86,7 @@ def generate_description(command):
 
 def generate_example(command, default_text=""):
     if command.help and "Example" in command.help:
-        example_section = command.help.split("Example")[1]
+        example_section = command.help.replace("\b", "").split("Example")[1]
         if ":" in example_section:
             example_section = example_section.split(":", 1)[1]
         example_section = textwrap.dedent(example_section).strip()

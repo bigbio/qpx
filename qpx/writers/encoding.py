@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -253,7 +254,11 @@ class SampledParquetWriter:
         return self
 
     def __exit__(self, exc_type, *exc_info) -> None:
-        if exc_type is not None:
-            # The body failed: queued rows are not written after the error.
-            self._queue.clear()
-        self.close()
+        if exc_type is None:
+            self.close()
+            return
+        # The body failed: write nothing more, and leave no file that reads as a whole one.
+        self._queue.clear()
+        if self._writer is not None:
+            self._writer.abort()
+            Path(self._where).unlink(missing_ok=True)

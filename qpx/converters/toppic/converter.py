@@ -30,7 +30,6 @@ from qpx.core.data import ProteoformCompositionSchema
 from qpx.core.data.identity import derive_composite_id
 from qpx.core.engine import set_command_resources
 from qpx.core.memory import DUCKDB_FLOOR, active_limit, megabytes
-from qpx.core.threads import command_cpus
 from qpx.writers import ProteoformCompositionWriter, PrsmWriter, RunWriter
 
 logger = logging.getLogger(__name__)
@@ -59,7 +58,7 @@ def _fit_to_limit(prsm_path: str | Path, proteoform_path: str | Path | None) -> 
         peak_at_floor = max(DUCKDB_FLOOR, _XML_FIXED_BYTES_AT_FLOOR + int(_XML_BYTES_PER_BYTE * size))
         limit.require(peak_at_floor)
         share = DUCKDB_FLOOR + limit.held() - peak_at_floor
-        threads = limit.duckdb_threads(share, command_cpus())
+        threads = limit.duckdb_threads(share)
         set_command_resources(f"{share}B", threads)
         logger.info("Under --max-memory %s, DuckDB gets %s on %d threads for TopPIC", limit.text, megabytes(share), threads)
 
@@ -73,7 +72,7 @@ def _proteoform_row(annotation: ProteoformAnnotation, run_file_name: str) -> dic
         "protein_end": annotation.end,
         "modification_signature": annotation.signature,
         "grouped_runs": [run_file_name],
-        "label": None,
+        "label": "LFQ",
     }
 
 
@@ -136,7 +135,7 @@ def prsm_record(prsm: ToppicPrsm, pid: int) -> dict:
         "rt": prsm.rt,
         "sample_feature_id": prsm.sample_feature_id,
         "intensity": prsm.intensity,
-        "label": None,
+        "label": "LFQ",
         "proteo_cluster_id": annotation.proteo_cluster_id,
         "prot_id": annotation.prot_id,
         "additional_scores": prsm.additional_scores,
@@ -231,12 +230,18 @@ def _passes_qvalue(qvalue: float | None, cutoff: float | None) -> bool:
     return cutoff is None or (qvalue is not None and qvalue <= cutoff)
 
 
-def _read_clusters(path: str | Path, run_file_name: str | None, max_qvalue: float | None) -> dict[_ClusterKey, _Cluster]:
-    """Choose representatives in file order, taking the best e-value when a cluster repeats."""
+def _read_clusters(
+    path: str | Path, run_file_name: str | None, max_qvalue: float | None, from_reference: bool
+) -> dict[_ClusterKey, _Cluster]:
+    """Choose representatives in file order, taking the best e-value when a cluster repeats.
+
+    Only PrSMs within *max_qvalue* represent a cluster: by the proteoform-level q-value of a
+    proteoform file, and by the PrSM-level one of a PrSM file, the PrSMs the prsm view keeps.
+    """
     clusters = {}
     for element in iter_prsms(path):
         prsm = parse_prsm(element, run_file_name)
-        if not _passes_qvalue(prsm.proteoform_qvalue, max_qvalue):
+        if not _passes_qvalue(prsm.proteoform_qvalue if from_reference else prsm.qvalue, max_qvalue):
             continue
         key = _cluster_key(prsm)
         current = clusters.get(key)
@@ -294,7 +299,7 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
         peaks = MzmlPeaks(mzml_dir) if mzml_dir is not None else None
 
         from_reference = proteoform_path is not None
-        clusters = _read_clusters(proteoform_path or prsm_path, run_file_name, max_qvalue if from_reference else None)
+        clusters = _read_clusters(proteoform_path or prsm_path, run_file_name, max_qvalue, from_reference)
         tool_version = (
             self._write_prsms(
                 prsm_path, output_folder / f"{output_prefix}.prsm.parquet", clusters, run_file_name, max_qvalue, peaks
@@ -435,7 +440,7 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
             "psm_count": summary.psm_count or None,
             "is_decoy": annotation.is_decoy,
             "grouped_runs": sorted(summary.runs),
-            "label": None,
+            "label": "LFQ",
             "intensity": summary.intensity,
             "proteo_cluster_id": annotation.proteo_cluster_id,
             "prot_id": annotation.prot_id,

@@ -404,6 +404,9 @@ def test_cdap_psms_that_all_fail_the_feature_filters_give_no_feature_or_pg(tmp_p
     written = {path.name for path in (tmp_path / "out").iterdir()}
     assert "c.psm.parquet" in written
     assert not {"c.feature.parquet", "c.pg.parquet"} & written
+    steps = pq.read_table(tmp_path / "out" / "c.provenance.parquet").to_pylist()
+    assert steps[0]["output_views"] == ["psm"]
+    assert set(steps[1]["output_views"]) == {"psm", "ontology"}
 
 
 def test_cdap_feature_representative_from_single_psm(tmp_path):

@@ -112,10 +112,18 @@ def convert_mzidentml_cmd(**kwargs):
 
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
+    if kwargs["top_down"] and mgf_path is not None:
+        raise click.UsageError("--mgf-path reads bottom-up spectra; a --top-down conversion takes its spectra from mzML")
+    if kwargs["mzml_dir"] is not None and not (kwargs["top_down"] and include_spectra):
+        raise click.UsageError("--mzml-dir is read only with --top-down --include-spectra")
 
     if kwargs["top_down"]:
         from qpx.converters.mzidentml.topdown import MzIdentMLTopDownConverter
+        from qpx.core.memory import active_limit, hold_less_freed_memory
 
+        # No estimate of a top-down peak to check the limit against: keep to two arenas, as the commands without one do.
+        if active_limit() is not None:
+            hold_less_freed_memory()
         MzIdentMLTopDownConverter().convert(
             mzid_path=mzid_path,
             output_folder=output_folder,

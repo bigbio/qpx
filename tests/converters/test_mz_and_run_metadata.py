@@ -161,6 +161,27 @@ def test_channel_role_mixture_and_gradient_length(tmp_path):
     assert duckdb.connect().execute(f"SELECT COUNT(*) FROM '{output}'").fetchall() == [(1,)]
 
 
+def test_channel_role_sentinels(tmp_path):
+    """SDRF sentinels name no channel: with no reference channel ("not applicable") a channel is a sample, with an
+    unknown one ("not available") its role is unknown, and a sentinel channel role is no role."""
+    path = _sdrf(
+        tmp_path / "in.sdrf.tsv",
+        [
+            _base_row("none", "a.raw", "TMT126", **{"comment[reference channel]": "not applicable"}),
+            _base_row("unknown", "b.raw", "TMT126", **{"comment[carrier channel]": "not available"}),
+            _base_row("unstated", "c.raw", "TMT126", **{"comment[channel role]": "not available"}),
+        ],
+    )
+    output = tmp_path / "x.run.parquet"
+    SdrfConverter().convert(str(path), run_output=str(output))
+    roles = {
+        sample["sample_accession"]: sample["channel_role"]
+        for run in pq.read_table(output).to_pylist()
+        for sample in run["samples"]
+    }
+    assert roles == {"none": "sample", "unknown": None, "unstated": None}
+
+
 def test_carrier_channel_role(tmp_path):
     """The SDRF single-cell template names the carrier channel in comment[carrier channel], as a term or
     not; PXD025481 names two, separated by ';'."""

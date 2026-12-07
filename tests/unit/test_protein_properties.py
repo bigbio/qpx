@@ -269,6 +269,81 @@ def test_coverage_keeps_psm_evidence_after_accession_normalization(dataset_dir, 
     assert [row["protein_accessions"] for row in _rows(dataset_dir, "psm")] == [[anchor]]
 
 
+def test_normalize_accessions_accepts_a_psm_only_dataset(tmp_path):
+    from qpx.writers import PsmWriter
+    from tests.conftest import make_psm_record
+
+    record = make_psm_record()
+    record["protein_accessions"] = ["sp|P12345|PROT1_HUMAN"]
+    with PsmWriter(tmp_path / "exp.psm.parquet") as writer:
+        writer.write_batch([record])
+
+    result = CliRunner().invoke(transform, ["normalize-accessions", "--dataset", str(tmp_path), "--in-place"])
+
+    assert result.exit_code == 0, result.output
+    assert [row["protein_accessions"] for row in _rows(tmp_path, "psm")] == [["P12345"]]
+
+
+def test_normalize_accessions_copies_a_partitioned_mz_view(tmp_path):
+    import pyarrow as pa
+
+    from qpx.dataset import Dataset
+    from qpx.writers import FeatureWriter, MzWriter
+    from tests.conftest import make_feature_record
+    from tests.unit.test_cross_view_validation import _mz_record
+
+    source = tmp_path / "source"
+    source.mkdir()
+    feature = make_feature_record(anchor_protein="sp|P12345|PROT1_HUMAN")
+    feature["pg_accessions"][0]["accession"] = feature["anchor_protein"]
+    with FeatureWriter(source / "exp.feature.parquet") as writer:
+        writer.write_batch([feature])
+    spectra = pa.Table.from_pylist([_mz_record(42, "run_01")], schema=MzWriter.view_schema().get_arrow_schema())
+    MzWriter.write_partitioned(spectra, source / "mz")
+
+    output = tmp_path / "normalized"
+    result = CliRunner().invoke(transform, ["normalize-accessions", "--dataset", str(source), "--output-folder", str(output)])
+
+    assert result.exit_code == 0, result.output
+    assert _rows(output, "feature")[0]["anchor_protein"] == "P12345"
+    with Dataset(output) as dataset:
+        assert "mz" in dataset.available_structures
+        assert dataset.mz.select("id", "run_file_name").to_arrow().to_pylist() == [
+            {"id": "spectrum_42", "run_file_name": "run_01"}
+        ]
+    for part in (source / "mz").rglob("*.parquet"):
+        assert (output / part.relative_to(source)).read_bytes() == part.read_bytes()
+
+
+def test_normalize_accessions_handles_hive_feature_parts(tmp_path):
+    import pyarrow as pa
+
+    from qpx.dataset import Dataset
+    from qpx.writers import FeatureWriter, PsmWriter
+    from tests.conftest import make_feature_record, make_psm_record
+
+    source = tmp_path / "source"
+    records = [make_feature_record(run_file_name=run, anchor_protein="sp|P12345|PROT1_HUMAN") for run in ("run_01", "run_02")]
+    for record in records:
+        record["pg_accessions"][0]["accession"] = record["anchor_protein"]
+    table = pa.Table.from_pylist(records, schema=FeatureWriter(source / "unused").record_schema)
+    FeatureWriter.write_partitioned(table, source / "feature")
+    # The flat views of the dataset name its file prefix.
+    with PsmWriter(source / "exp.psm.parquet") as writer:
+        writer.write_batch([make_psm_record()])
+
+    output = tmp_path / "normalized"
+    result = CliRunner().invoke(transform, ["normalize-accessions", "--dataset", str(source), "--output-folder", str(output)])
+
+    assert result.exit_code == 0, result.output
+    parts = {part.relative_to(source) for part in source.rglob("*.parquet")}
+    assert len(parts) == 3
+    assert {part.relative_to(output) for part in output.rglob("*.parquet")} == parts
+    with Dataset(output) as dataset:
+        rows = dataset.feature.select("run_file_name", "anchor_protein").to_arrow().to_pylist()
+        assert {row["run_file_name"]: row["anchor_protein"] for row in rows} == {"run_01": "P12345", "run_02": "P12345"}
+
+
 @pytest.mark.parametrize("in_place", [True, False])
 def test_new_provenance_updates_structure_count(dataset_dir, tmp_path, in_place):
     """The final count includes new provenance and protein views once and excludes staging files."""

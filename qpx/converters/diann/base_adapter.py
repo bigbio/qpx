@@ -270,7 +270,7 @@ def _group_copy_bytes(report: str) -> int:
     return _GROUP_COPY_BYTES + _GROUP_COPY_BYTES_PER_BYTE * max(group.total_byte_size for group in groups)
 
 
-def fit_to_limit(report: str, limit: MemoryLimit, threads: int, matrix_bytes: int = 0) -> tuple[str, int, bool]:
+def fit_to_limit(report: str, limit: MemoryLimit, matrix_bytes: int = 0) -> tuple[str, int, bool]:
     """DuckDB's memory limit and threads for converting the Parquet *report* (or copy) under *limit*, and whether to copy it by column.
 
     Raises MemoryLimitExceeded, with the limit the report needs, when the estimate of the
@@ -311,7 +311,7 @@ def fit_to_limit(report: str, limit: MemoryLimit, threads: int, matrix_bytes: in
     if copy and not by_column:
         held -= copy // 4
     low = limit.share(peak, held)
-    threads = limit.duckdb_threads(low, threads)
+    threads = limit.duckdb_threads(low)
     set_command_resources(f"{low}B", threads)
     logger.info(
         "Under --max-memory %s, DuckDB gets %s on %d threads for the report%s",

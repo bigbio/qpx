@@ -1,6 +1,7 @@
 """Transform CLI accessions implementation."""
 
 import logging
+import shutil
 from pathlib import Path
 from typing import Optional
 
@@ -11,8 +12,8 @@ from qpx.cli.renamed import RenamedCommand
 from .protein_properties import _validate_destination
 
 
-def _accession_target_files(dataset: Path) -> list[str]:
-    """Return the accession-bearing view files of a QPX dataset, relative to it."""
+def _accession_targets(dataset: Path) -> tuple[str, list[Path]]:
+    """The file prefix of the dataset and the view files to normalize."""
     from qpx.transforms.accession_normalizer import accession_view_files
     from qpx.transforms.utils import discover_qpx_file_prefix
 
@@ -21,28 +22,36 @@ def _accession_target_files(dataset: Path) -> list[str]:
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
 
-    if not any((dataset / f"{file_prefix}.{view}.parquet").is_file() for view in ("feature", "pg")):
-        raise click.ClickException(f"No feature or protein-group Parquet file found in {dataset}")
-    return [str(path.relative_to(dataset)) for path in accession_view_files(dataset, file_prefix)]
+    targets = accession_view_files(dataset, file_prefix)
+    if not targets:
+        raise click.ClickException(f"No accession-bearing QPX Parquet view found in {dataset}")
+    return file_prefix, targets
 
 
-def _copy_unchanged_accession_files(dataset: Path, out_dir: Path, target_files: list[str]) -> None:
-    """Copy files that accession normalization does not rewrite."""
-    import shutil
+def _copy_unchanged_accession_files(dataset: Path, out_dir: Path, target_files: list[Path]) -> None:
+    """Copy the files that will not be rewritten, including files in partitioned views."""
+    from qpx.dataset import Dataset
 
-    for f in dataset.iterdir():
-        if f.name not in target_files and f.is_file():
-            shutil.copy2(f, out_dir / f.name)
+    rewritten = set(target_files)
+    view_names = set(Dataset.structure_names())
+
+    def skip_rewritten(directory, names):
+        return {name for name in names if Path(directory, name) in rewritten}
+
+    for path in dataset.iterdir():
+        destination = out_dir / path.name
+        if path.is_file() and path not in rewritten:
+            shutil.copy2(path, destination)
+        elif path.name in view_names and path.is_dir():
+            shutil.copytree(path, destination, dirs_exist_ok=True, ignore=skip_rewritten)
 
 
-def _refresh_derived_files(out_dir: Path) -> None:
+def _refresh_derived_files(out_dir: Path, prefix: str) -> None:
     """Rebuild the MuData view and the integrity record, when the dataset has them, from the rewritten views."""
     from qpx.cli.convert.postprocess import _refresh_recorded_integrity
-    from qpx.transforms.utils import discover_qpx_file_prefix
 
     from .dataset import _refresh_dataset_mudata
 
-    prefix = discover_qpx_file_prefix(out_dir)
     _refresh_dataset_mudata(out_dir, prefix)
     _refresh_recorded_integrity(out_dir, prefix)
 
@@ -101,29 +110,24 @@ def transform_normalize_accessions_cmd(
 
     from qpx.transforms.accession_normalizer import normalize_parquet
 
-    # Determine output directory
+    prefix, target_files = _accession_targets(dataset)
     out_dir = dataset if in_place else output
     if out_dir != dataset:
         out_dir.mkdir(parents=True, exist_ok=True)
-
-    target_files = _accession_target_files(dataset)
+        _copy_unchanged_accession_files(dataset, out_dir, target_files)
     total_changed = 0
     files_changed = 0
 
-    # Copy non-target files to output dir (once, outside the loop)
-    if not in_place and out_dir != dataset:
-        _copy_unchanged_accession_files(dataset, out_dir, target_files)
-
-    for fname in target_files:
-        src = dataset / fname
-        dst = out_dir / fname
+    for src in target_files:
+        relative_path = src.relative_to(dataset)
+        dst = out_dir / relative_path
         dst.parent.mkdir(parents=True, exist_ok=True)
         result = normalize_parquet(parquet_path=src, output_path=dst)
         total_changed += result["accessions_changed"]
         files_changed += bool(result["distinct_changed"])
-        click.echo(f"  {fname}: {result['rows']:,} rows, {result['accessions_changed']:,} accessions normalized")
+        click.echo(f"  {relative_path}: {result['rows']:,} rows, {result['accessions_changed']:,} accessions normalized")
 
     if files_changed:
-        _refresh_derived_files(out_dir)
+        _refresh_derived_files(out_dir, prefix)
 
     click.echo(f"\nDone — {total_changed:,} accessions stripped to bare in {out_dir}")

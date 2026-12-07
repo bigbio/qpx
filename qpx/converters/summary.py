@@ -56,7 +56,8 @@ def conversion_summary(dataset: Dataset | str | Path) -> dict:
     dict
         Keys (any may be ``None`` when the backing view/column is absent):
         ``accession``, ``n_psms``, ``n_features``, ``n_protein_groups``,
-        ``n_peptidoforms``, ``n_proteins``, ``n_genes`` and ``n_xic_traces``.
+        ``n_peptidoforms``, ``n_proteins``, ``n_genes``, ``n_xic_traces``, ``n_prsms`` and
+        ``n_proteoform_compositions``.
     """
     ds, opened = _as_dataset(dataset)
     try:
@@ -67,7 +68,7 @@ def conversion_summary(dataset: Dataset | str | Path) -> dict:
 
 
 # The views the summary reads, the only ones it registers of a path.
-_SUMMARY_STRUCTURES = ["dataset", "psm", "feature", "pg", "xic"]
+_SUMMARY_STRUCTURES = ["dataset", "psm", "feature", "pg", "xic", "prsm", "proteoform_composition"]
 
 
 def _as_dataset(dataset: Dataset | str | Path):
@@ -89,6 +90,8 @@ def _collect(ds: Dataset) -> dict:
         "n_proteins": None,
         "n_genes": None,
         "n_xic_traces": None,
+        "n_prsms": None,
+        "n_proteoform_compositions": None,
     }
 
     if ds.dataset_meta is not None:
@@ -108,6 +111,10 @@ def _collect(ds: Dataset) -> dict:
         summary["n_protein_groups"] = _scalar(ds, "SELECT COUNT(*) FROM pg")
     if ds.xic is not None:
         summary["n_xic_traces"] = _scalar(ds, "SELECT COUNT(*) FROM xic")
+    if ds.prsm is not None:
+        summary["n_prsms"] = _scalar(ds, "SELECT COUNT(*) FROM prsm")
+    if ds.proteoform_composition is not None:
+        summary["n_proteoform_compositions"] = _scalar(ds, "SELECT COUNT(*) FROM proteoform_composition")
 
     # Peptidoforms: distinct across feature, falling back to psm.
     if ds.feature is not None:
@@ -153,6 +160,8 @@ def format_conversion_summary(summary: dict) -> str:
     add("proteins", summary.get("n_proteins"))
     add("genes", summary.get("n_genes"))
     add("xic traces", summary.get("n_xic_traces"))
+    add("prsms", summary.get("n_prsms"))
+    add("proteoform compositions", summary.get("n_proteoform_compositions"))
 
     return "\n".join(lines)
 

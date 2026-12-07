@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 
 from qpx._version import __version__
 from qpx.core.data.schema import SOURCE_DATASET_COLUMN
+from qpx.core.parquet_io import local_parquet_files
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
 from qpx.writers.xic import XIC_FOOTER_KEYS
@@ -170,14 +171,14 @@ class _Merge:
         for name in views:
             if name in _METADATA_VIEWS:
                 continue
-            key = self._key_sql(name)
-            if "," in key:
-                continue
+            primary_key = self._writer_class(name).view_schema().primary_key
+            # A composite key is compared as one value, its columns in a row.
+            key = self._key_sql(name) if len(primary_key) == 1 else f"row({self._key_sql(name)})"
             count, examples = self._shared(
                 {i: sql_build("SELECT $key FROM $view", key=key, view=_quoted(f"{name}_{i}")) for i in self._sources(name)}
             )
             if count:
-                found.append(f"{count} {key.strip(chr(34))} value(s) in {name}, e.g. {examples}")
+                found.append(f"{count} {', '.join(primary_key)} value(s) in {name}, e.g. {examples}")
         return found
 
     # --- Row sources ---
@@ -213,9 +214,11 @@ class _Merge:
         return ", ".join(parts)
 
     def _rows_sql(self, name: str, index: int) -> str:
-        """SQL of a source's rows as they are written."""
+        """SQL of a source's rows as they are written; a merged source keeps its own source_dataset values."""
         columns = self._columns(name, index)
         select = self._namespaced_select(columns, index) if self._on_collision == "namespace" else "*"
+        if SOURCE_COLUMN in columns:
+            return sql_build("SELECT $select FROM $view", select=select, view=_quoted(f"{name}_{index}"))
         return sql_build(
             "SELECT $select, $label AS $column FROM $view",
             select=select,
@@ -275,8 +278,11 @@ class _Merge:
         return rows
 
     def _comparison_columns(self, name: str) -> dict[str, str]:
-        """The columns of every source of view *name*, with their types, in one order; not those the writers rebuild."""
-        rebuilt = _REBUILT_COLUMNS.get(name, ())
+        """The columns of every source of view *name*, with their types, in one order; not those the writers rebuild.
+
+        Nor source_dataset, which only a merged source has: it names where a row came from, not what it is.
+        """
+        rebuilt = {*_REBUILT_COLUMNS.get(name, ()), SOURCE_COLUMN}
         columns: dict[str, str] = {}
         for index in self._sources(name):
             for column, dtype in self._column_types(name, index).items():
@@ -318,12 +324,9 @@ class _Merge:
     # --- Data views ---
 
     def _footer(self, name: str, index: int) -> dict[bytes, bytes]:
-        """The footer of a source's view when it is one local file, else nothing."""
-        struct = getattr(self._datasets[index], name)
-        first = str(struct.file_paths[0]) if struct.file_paths else ""
-        if first.endswith(".parquet") and not first.startswith("s3://") and "*" not in first:
-            return pq.read_metadata(first).metadata or {}
-        return {}
+        """The footer of a source's view when it is local: of its file, or the first of a Hive-partitioned directory."""
+        files = local_parquet_files(getattr(self._datasets[index], name).file_paths[:1])
+        return (pq.read_metadata(files[0]).metadata or {}) if files else {}
 
     def _composite_groups(self, name: str, sources: list[int]) -> dict[tuple[str, ...] | None, list[int]]:
         """Sources by the identity composite their footers declare; only one composite fits one file's footer."""
@@ -390,10 +393,10 @@ class _Merge:
                     "pg groups, q-values, coverage and across-run quantities are computed per analysis, so they "
                     "may differ between the merged sources (docs/spec/intensities.md#scope-of-a-value)"
                 )
-        extra = [SOURCE_COLUMN]
-        if name == "sample":
-            known = set(self._writer_class(name).view_schema().get_arrow_schema().names)
-            extra = sorted({c for i in sources for c in self._columns(name, i)} - known) + extra
+        # The columns beyond the schema that the view allows: x_<namespace>_<name> extensions, any column of sample.
+        schema = self._writer_class(name).view_schema()
+        beyond = {c for i in sources for c in self._columns(name, i)} - {*schema.get_arrow_schema().names, SOURCE_COLUMN}
+        extra = sorted(beyond - schema.undeclared_columns(beyond)) + [SOURCE_COLUMN]
         dedupe = self._on_collision == "dedupe-identical"
         run = _RUN_VIEWS.get(name)
         if dedupe and run:
@@ -475,7 +478,7 @@ class _Merge:
         rows: list[dict] = []
         for index in self._sources("provenance"):
             steps = self._conn.sql(f'SELECT * FROM "provenance_{index}" ORDER BY step_order').to_arrow_table().to_pylist()
-            rows.extend({**step, SOURCE_COLUMN: self._labels[index]} for step in steps)
+            rows.extend({**step, SOURCE_COLUMN: step.get(SOURCE_COLUMN) or self._labels[index]} for step in steps)
         rows.append(
             {
                 "step_category": "format_conversion",
@@ -497,11 +500,14 @@ class _Merge:
 
     def _write_pepmap_view(self) -> None:
         """One row per peptidoform, mapping to the proteins of every source."""
-        union = " UNION ALL BY NAME ".join(f'SELECT * FROM "pepmap_{i}"' for i in self._sources("pepmap"))
+        sources = self._sources("pepmap")
+        union = " UNION ALL BY NAME ".join(f'SELECT * FROM "pepmap_{i}"' for i in sources)
+        # sequence_edits is optional: a view no source has it in is written without it.
+        edits = any("sequence_edits" in self._columns("pepmap", i) for i in sources)
         table = self._conn.sql(
-            "SELECT first(sequence) AS sequence, peptidoform, list_distinct(flatten(list(pg_accessions))) AS pg_accessions, "
-            "list_distinct(flatten(list(sequence_edits))) AS sequence_edits "
-            f"FROM ({union}) GROUP BY peptidoform ORDER BY peptidoform"
+            "SELECT first(sequence) AS sequence, peptidoform, list_distinct(flatten(list(pg_accessions))) AS pg_accessions"
+            + (", list_distinct(flatten(list(sequence_edits))) AS sequence_edits" if edits else "")
+            + f" FROM ({union}) GROUP BY peptidoform ORDER BY peptidoform"
         )
         reader = table.to_arrow_reader(_BATCH_ROWS)
         with self._writer_class("pepmap")(self._output_dir / f"{self._prefix}{self._suffix('pepmap')}") as writer:
@@ -510,9 +516,12 @@ class _Merge:
 
     def _write_protein_view(self) -> None:
         """One row per accession; a source's value fills what the others lack."""
-        union = " UNION ALL BY NAME ".join(f'SELECT * FROM "protein_{i}"' for i in self._sources("protein"))
+        sources = self._sources("protein")
+        union = " UNION ALL BY NAME ".join(f'SELECT * FROM "protein_{i}"' for i in sources)
+        present = {column for i in sources for column in self._columns("protein", i)}
         with self._writer_class("protein")(self._output_dir / f"{self._prefix}{self._suffix('protein')}") as writer:
-            columns = [name for name in writer.arrow_schema.names if name != "accession"]
+            # An optional column no source has is left to the writer to fill.
+            columns = [name for name in writer.arrow_schema.names if name != "accession" and name in present]
             values = ", ".join(f"any_value({validate_identifier(name)}) AS {validate_identifier(name)}" for name in columns)
             reader = self._conn.sql(f"SELECT accession, {values} FROM ({union}) GROUP BY accession ORDER BY accession")
             for batch in reader.to_arrow_reader(_BATCH_ROWS):

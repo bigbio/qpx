@@ -15,7 +15,8 @@ Convert various mass spectrometry data formats to the QPX standard format:
 - **MaxQuant Conversion**: Convert MaxQuant PSM, feature, and protein group data
 - **FragPipe Conversion**: Convert FragPipe PSM data to QPX format
 - **Proteome Discoverer Conversion**: Convert PD PSM and protein exports to QPX format
-- **mzIdentML Conversion**: Convert mzIdentML format PSM data
+- **mzIdentML Conversion**: Convert peptide-spectrum matches or use `--top-down` for proteoform-spectrum matches
+- **TopPIC Conversion**: Convert PrSM and proteoform XML to the top-down views
 - **SDRF Conversion**: Convert SDRF metadata to QPX sample/run format
 
 [View detailed documentation →](convert.md)
@@ -126,7 +127,7 @@ Most commands support the following common options:
 
 ## Example Data Processing Workflow
 
-A typical data processing workflow:
+Install `qpx[quantify]` for the DirectLFQ step.
 
 ```bash
 # 1. Convert raw data from MaxQuant
@@ -137,14 +138,14 @@ qpxc convert maxquant \
 
 # 2. Protein quantification (DirectLFQ)
 qpxc transform quantify \
-    --feature-path ./output/diann.feature.parquet \
+    --feature-path ./output/maxquant.feature.parquet \
     --method directlfq \
     -o ./output/proteins.parquet
 
 # 3. Query the data
 qpxc query sql \
     --dataset ./output \
-    --sql "SELECT anchor_protein, AVG(intensity) FROM feature GROUP BY anchor_protein" \
+    --sql "SELECT anchor_protein, AVG(i.intensity) FROM feature CROSS JOIN UNNEST(intensities) AS t(i) GROUP BY anchor_protein" \
     --output results.csv
 
 # 4. Validate the dataset

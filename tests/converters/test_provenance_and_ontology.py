@@ -69,6 +69,21 @@ def test_field_terms_match_the_vocabulary(key):
     assert term["name"] == info["ontology_name"]
 
 
+def test_an_ontology_opened_in_a_command_keeps_to_its_resources():
+    """The connection of an ontology opened inside a command's resource block gets the block's memory and threads."""
+    from qpx.core.engine import duckdb_defaults
+    from qpx.core.ontology import registry
+
+    registry._instances.pop("psi_ms", None)
+    try:
+        with duckdb_defaults(memory_limit="512MB", threads=1):
+            ontology = PublicOntology("psi_ms", auto_update=False)
+            settings = ontology._conn.execute("SELECT current_setting('threads'), current_setting('memory_limit')").fetchone()
+    finally:
+        registry._instances.pop("psi_ms", None)
+    assert settings == (1, "488.2 MiB")
+
+
 def test_rows_for_names_never_written_are_dropped(tmp_path):
     _write_view(tmp_path, "feature", pa.table({"charge": [2]}))
     entries = field_ontology_entries("feature", {"charge": "Charge", "cscore": "CScore"}, "Tool")

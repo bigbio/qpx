@@ -169,7 +169,7 @@ Sample metadata fields map to biological ontologies. These mappings are critical
 | `predicted_rt` | predicted retention time | `MS:1000897` | Predicted retention time (seconds) |
 | `run_file_name` | --- | --- | Spectrum file name without path or extension |
 | `scan` | scan number | `MS:1003057` | Scan identifier as array of integer components |
-| `protein_accessions` | --- | --- | Protein accessions the peptide maps to (optional column) |
+| `protein_accessions` | --- | --- | Protein accessions the peptide maps to, or null when unknown |
 | `ion_mobility` | --- | --- | Ion mobility of the precursor as the producer reports it, 1/K0 (Vs/cm²) for TIMS data; from a `1/K0` source column, the inverse reduced ion mobility (`MS:1002815`) |
 | `ccs` | collisional cross sectional area | `MS:1002954` | Collisional cross section of the precursor (Å²) |
 | `compensation_voltage` | FAIMS compensation voltage | `MS:1001581` | FAIMS compensation voltage of the spectrum (volts) |
@@ -290,6 +290,8 @@ The trace (`xic`), `fragment`, `site`, `proteoform`, `protein` and `pepmap` view
 | `fragment` | `intensity_array` | intensity array | `MS:1000515` |
 | `site` | `protein_accession` | protein accession | `MS:1000885` |
 | `protein` | `gene_name` | gene name | `MS:1000934` |
+
+For [PrSM](prsm.md), the shared field mappings include `charge` (charge state, `MS:1000041`) and `observed_mz` (selected ion m/z, `MS:1000744`). QPX defines no CV term for `proteoform_composition_id`, `modification_signature` or `mass_shifts`. See the [top-down field mappings](tool-mappings.md#top-down-field-mappings) for the source fields of PrSM and proteoform composition.
 
 ---
 

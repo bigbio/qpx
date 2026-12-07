@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import duckdb
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -316,6 +317,21 @@ def test_orchestrator_mudata_expected_failure_is_best_effort(tmp_path, monkeypat
     output = _write_mudata(tmp_path, "broken")
 
     assert output is None
+    assert closed == [True]
+
+
+def test_orchestrator_mudata_out_of_memory_stops_the_command(tmp_path, monkeypatch):
+    """DuckDB running out of memory is raised, so --max-memory reports it instead of a run that lacks its .h5mu."""
+    closed = _patch_export_dataset(monkeypatch, feature=object(), pg=None)
+
+    def out_of_memory(*_args, **_kwargs):
+        raise duckdb.OutOfMemoryException("Out of Memory Error: could not allocate block")
+
+    monkeypatch.setattr("qpx.mudata.build_mudata", out_of_memory)
+
+    with pytest.raises(duckdb.OutOfMemoryException):
+        _write_mudata(tmp_path, "oom")
+    assert not (tmp_path / "oom.tmp.h5mu").exists()
     assert closed == [True]
 
 

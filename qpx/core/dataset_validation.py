@@ -237,11 +237,6 @@ class _DatasetValidationMixin:
             for name in targets
         }
         present = {name for name in results if self._structures.get(name) is not None}
-        if "dataset" in present and (rows := self.dataset_meta.count()) != 1:
-            message = f"The dataset view describes one dataset, so it has one row; it has {rows}"
-            results["dataset"].issues.append(
-                ValidationIssue(structure="dataset", check="single_row", severity="error", column=None, message=message)
-            )
         self._check_run_resolution(results, present, strict=strict)
         self._check_cross_references(results, present, semantic=semantic, strict=strict)
         if structures is None and not self._is_s3:
@@ -276,11 +271,12 @@ class _DatasetValidationMixin:
             self._check_grouped_runs_referential(results["pg"], strict=strict)
             self._check_grouped_runs_sample_mapping(results["pg"], strict=strict)
             self._cross_view_issues(results["pg"], "fraction order", partial(fraction_order_issues, self._engine), strict)
-        # A top-down proteoform names the runs its quantity spans, like pg.
-        if "proteoform_composition" in present:
-            self._check_grouped_runs_referential(results["proteoform_composition"], view="proteoform_composition", strict=strict)
-        # feature, psm and mz rows each name the run they were measured in, and
-        # each feature label must name exactly one sample of that run.
+        # A top-down proteoform, a site and a proteoform name the runs they span, like pg.
+        for view in ("proteoform_composition", "site", "proteoform"):
+            if view in present:
+                self._check_grouped_runs_referential(results[view], view=view, strict=strict)
+        # feature, psm, mz, prsm, fragment and xic rows each name the run they were
+        # measured in, and each feature label must name exactly one sample of that run.
         for view in _RUN_KEYED_VIEWS:
             if view in present:
                 self._check_run_file_names(view, results[view], strict=strict)

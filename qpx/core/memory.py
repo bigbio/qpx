@@ -22,6 +22,8 @@ from collections.abc import Callable, Iterator
 
 import duckdb
 
+from qpx.core.threads import command_cpus
+
 # Seconds between two reads of the process's high-water mark.
 _POLL_SECONDS = 0.05
 
@@ -125,14 +127,16 @@ class MemoryLimit:
     """A limit of *limit* bytes, ``--max-memory`` *text*, on the memory of the whole process.
 
     *mudata* says whether the command builds the MuData view, which an estimate of its peak
-    includes. The memory the process holds when the limit is made is
+    includes; *cpus*, the CPUs the command may use (its ``--max-cpus``, by default all), caps
+    DuckDB's threads. The memory the process holds when the limit is made is
     its *baseline*: on Linux, the imported modules of a command line.
     """
 
-    def __init__(self, limit: int, text: str, mudata: bool = False):
+    def __init__(self, limit: int, text: str, mudata: bool = False, cpus: int | None = None):
         self.limit = limit
         self.text = text
         self.mudata = mudata
+        self.cpus = cpus or command_cpus()
         self.baseline = resident_bytes() if _WATCHED else 0
         self.peak = self.baseline
         self._armed = False
@@ -152,9 +156,12 @@ class MemoryLimit:
         """The bytes of the limit beside the baseline."""
         return self.limit - self.baseline
 
-    def duckdb_threads(self, share: int, threads: int) -> int:
-        """DuckDB's threads with *share* bytes: one per :data:`_DUCKDB_BYTES_PER_THREAD` of it, at least two, and at most *threads*."""
-        return min(threads, max(_MIN_DUCKDB_THREADS, share // _DUCKDB_BYTES_PER_THREAD))
+    def duckdb_threads(self, share: int) -> int:
+        """DuckDB's threads with *share* bytes: one per :data:`_DUCKDB_BYTES_PER_THREAD` of it, at least two, and at most :attr:`cpus`.
+
+        A step that gives DuckDB a share of its own gets threads for it, not those of the command's first share.
+        """
+        return min(self.cpus, max(_MIN_DUCKDB_THREADS, share // _DUCKDB_BYTES_PER_THREAD))
 
     def held(self) -> int:
         """The bytes beside the baseline that an estimate of the command's peak may reach: the limit less its reserve."""
@@ -206,7 +213,6 @@ class MemoryLimit:
         return self
 
     def __enter__(self) -> MemoryLimit:
-        _active.append(self)
         if _WATCHED and threading.current_thread() is threading.main_thread():
             _reset_peak()
             done = threading.Event()
@@ -217,6 +223,8 @@ class MemoryLimit:
             self._watching = (done, watcher, previous)
             self._armed = True
             watcher.start()
+        # Active once set up: a limit whose setup failed (an unwritable clear_refs) is not left behind.
+        _active.append(self)
         return self
 
     def __exit__(self, _kind, error, _traceback) -> None:

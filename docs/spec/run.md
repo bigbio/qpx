@@ -8,7 +8,7 @@ See the full YAML schema in [`run.yaml`](schemas/run.yaml).
 
 ## Instrument, Enzyme, and Dissociation Fields
 
-Instrument, enzyme, and dissociation method fields store **plain strings** (human-readable names). CV accession mappings are stored separately in `ontology.parquet`, keeping `run.parquet` simple and consistent with `sample.parquet`.
+Instrument, enzyme, and dissociation method fields store **plain strings** (human-readable names). `ontology.parquet` describes the fields. Resolved CV terms for individual SDRF values are stored in `run.additional_terms`. See [Ontology Mapping](ontology.md#run).
 
 ---
 
@@ -65,6 +65,13 @@ ONTOLOGY_TERM = pa.struct(
         ),
     ]
 )
+
+LABEL_DEFINITION = pa.struct(
+    [
+        pa.field("label", pa.string(), nullable=False),
+        pa.field("modifications", pa.list_(MODIFICATION), nullable=False),
+    ]
+)
 ```
 
 ---
@@ -74,7 +81,7 @@ ONTOLOGY_TERM = pa.struct(
 ```python
 import pyarrow as pa
 
-# (ONTOLOGY_TERM and MODIFICATION defined above)
+# (ONTOLOGY_TERM, MODIFICATION and LABEL_DEFINITION defined above)
 
 run_schema = pa.schema(
     [
@@ -92,13 +99,15 @@ run_schema = pa.schema(
                         pa.field("label", pa.string()),  # channel label, e.g. "TMT126", "LFQ"
                         pa.field("biological_replicate", pa.int32(), nullable=True),
                         pa.field("technical_replicate", pa.int32(), nullable=True),
+                        pa.field("channel_role", pa.string(), nullable=True),
+                        pa.field("mixture", pa.string(), nullable=True),
                     ]
                 )
             ),
         ),
         # Run-level properties
         pa.field("fraction", pa.string(), nullable=True),
-        # Instrument and method (plain strings; CV mappings in ontology.parquet)
+        # Instrument and method names, with resolved values in additional_terms
         pa.field("instrument", pa.string(), nullable=True),
         pa.field("enzymes", pa.list_(pa.string()), nullable=True),
         pa.field("dissociation_method", pa.string(), nullable=True),
@@ -108,6 +117,8 @@ run_schema = pa.schema(
         pa.field("additional_terms", pa.list_(ONTOLOGY_TERM), nullable=True),
         # Modification parameters -- list of typed modification structs
         pa.field("modification_parameters", pa.list_(MODIFICATION), nullable=True),
+        pa.field("label_definitions", pa.list_(LABEL_DEFINITION), nullable=True),
+        pa.field("gradient_length", pa.float32(), nullable=True),
     ]
 )
 ```
@@ -143,6 +154,8 @@ Each element in the `samples` list contains:
 | `label` | Channel label (e.g. `TMT126`, `TMT127N`, `LFQ`) | string |
 | `biological_replicate` | Biological replicate number | int32 (nullable) |
 | `technical_replicate` | Technical replicate number | int32 (nullable) |
+| `channel_role` | Role of the sample in a multiplexed run, such as `carrier` or `reference` | string (nullable) |
+| `mixture` | Mixture identifier from the SDRF | string (nullable) |
 
 !!! note "Why replicates live in the samples struct"
     `biological_replicate` and `technical_replicate` are stored per sample-run pair rather than at the run or sample level. This makes the `samples` list a self-contained design matrix: each entry fully describes one sample's role in one run, without requiring joins to additional tables.
@@ -180,6 +193,7 @@ Each MODIFICATION struct contains:
 | `fixed` | `true` = fixed modification, `false` = variable modification | bool | no |
 | `position` | Where the modification can occur (e.g. `Anywhere`, `Protein N-term`) | string | no |
 | `target_amino_acid` | Target residue(s), comma-separated (e.g. `S,T,Y`, `C`) | string | no |
+| `mass_delta` | Mass change in daltons, when known | float64 | no |
 
 ## Example Data
 
@@ -223,7 +237,7 @@ Each MODIFICATION struct contains:
 ```
 
 !!! note "CV accession resolution"
-    CV accessions for instrument, enzyme, and dissociation method names are stored in `ontology.parquet`, not in `run.parquet`. This keeps `run.parquet` simple and consistent with `sample.parquet`.
+    Each resolved term in `run.additional_terms` identifies the run field and its SDRF value in `properties`. If the resolved accession differs from the SDRF `AC=`, the original accession is kept in the `sdrf_accession` property.
 
 !!! tip "Relationship to per-PSM modifications"
     The `modification_parameters` list in `run.parquet` captures what was configured in the search engine. For per-peptide modification evidence with localization scores, see the [Modifications](modifications.md) specification.

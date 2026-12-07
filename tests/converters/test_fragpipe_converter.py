@@ -40,6 +40,22 @@ def _write_input(tmp_path):
     return path
 
 
+def test_fragpipe_provenance_omits_unwritten_sdrf_views(tmp_path):
+    from qpx.converters.fragpipe.converter import FragPipeConverter
+
+    annotation = tmp_path / "experiment_annotation.tsv"
+    annotation.write_text(_EXPERIMENT_ANNOTATION_TSV)
+    output = tmp_path / "out"
+    FragPipeConverter().convert(pg_file=_write_input(tmp_path), experiment_annotation_file=annotation, output_folder=output)
+
+    assert (output / "fragpipe.pg.parquet").is_file()
+    assert not (output / "fragpipe.sample.parquet").exists()
+    assert not (output / "fragpipe.run.parquet").exists()
+    steps = pq.read_table(output / "fragpipe.provenance.parquet").to_pylist()
+    assert steps[0]["output_views"] == ["pg"]
+    assert set(steps[1]["output_views"]) == {"pg", "ontology"}
+
+
 @pytest.mark.usefixtures("process_memory")
 def test_fragpipe_convert_under_a_limit_too_low_says_what_it_needs(tmp_path):
     """Reject an insufficient limit before writing any views."""
@@ -147,6 +163,17 @@ def test_fragpipe_orchestrator_passes_sdrf_to_pg_adapter(tmp_path):
     grouped = _grouped_runs_by_intensity(pq.read_table(output / "fragpipe.pg.parquet"))
     assert grouped[1000.0] == ["run_A1", "run_A2"]
     assert grouped[2000.0] == ["run_B1"]
+    steps = pq.read_table(output / "fragpipe.provenance.parquet").to_pylist()
+    assert steps[0]["output_views"] == ["pg"]
+    assert set(steps[1]["output_views"]) == {"pg", "ontology", "sample", "run"}
+
+    FragPipeConverter(output_directory=output).convert(pg_file=protein_path)
+
+    assert (output / "fragpipe.sample.parquet").is_file()
+    assert (output / "fragpipe.run.parquet").is_file()
+    steps = pq.read_table(output / "fragpipe.provenance.parquet").to_pylist()
+    assert steps[0]["output_views"] == ["pg"]
+    assert set(steps[1]["output_views"]) == {"pg", "ontology"}
 
 
 def test_experiment_annotation_expands_and_normalizes_member_runs(tmp_path):

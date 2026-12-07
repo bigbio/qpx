@@ -40,6 +40,8 @@ def generate_params_table(command):
 
             # Extract default value from help text if it contains "(default: ...)"
             description = param.help or ""
+            if param.name == "max_memory":
+                description = 'Memory limit of the whole command. See <a href="#memory">Memory</a>.'
             default_from_help = None
             if "(default:" in description.lower():
                 import re
@@ -70,7 +72,7 @@ def generate_params_table(command):
 
 def generate_description(command):
     if command.help:
-        help_text = command.help
+        help_text = command.help.replace("\b", "")
         if "Example" in help_text:
             description = help_text.split("Example")[0].strip()
         else:
@@ -84,7 +86,7 @@ def generate_description(command):
 
 def generate_example(command, default_text=""):
     if command.help and "Example" in command.help:
-        example_section = command.help.split("Example")[1]
+        example_section = command.help.replace("\b", "").split("Example")[1]
         if ":" in example_section:
             example_section = example_section.split(":", 1)[1]
         example_section = textwrap.dedent(example_section).strip()
@@ -100,7 +102,7 @@ def generate_example(command, default_text=""):
 
 The `convert` command group provides converters for multiple proteomics software outputs, enabling standardization of data formats for downstream analysis. All commands generate parquet-format output files following the QPX specification.
 
-**Shared metadata options.** The commands `diann`, `maxquant`, `fragpipe`, `mzidentml`, `openms-consensus`, `quantms-msstats`, `spectronaut` and `cdap` accept five options: `--software-name`, `--software-version`, `--software-config`, `--enrich-pride` and `--compute-integrity`. `--software-version` and `--software-config` require `--software-name`. `--enrich-pride` needs `--project-accession`. Without it, or when PRIDE cannot be reached, the command prints a warning and continues. `--compute-integrity` covers the Parquet and h5ad files, not the `.h5mu` file. The steps run in this order: conversion, `--fasta`, `--software-name`, `--enrich-pride`, MuData, `--compute-integrity`. The `--fasta` option and MuData exist only on `diann` and `openms-consensus`.
+**Shared metadata options.** The commands `diann`, `maxquant`, `fragpipe`, `mzidentml`, `toppic`, `openms-consensus`, `quantms-msstats`, `spectronaut` and `cdap` accept `--software-name`, `--software-version`, `--software-config`, `--enrich-pride` and `--compute-integrity`. `--software-version` and `--software-config` require `--software-name`. `--enrich-pride` needs `--project-accession`. Without it, or when PRIDE cannot be reached, the command prints a warning and continues. `--compute-integrity` covers the Parquet and h5ad files, not the `.h5mu` file. The steps run in this order: conversion, `--fasta`, `--software-name`, `--enrich-pride`, MuData, `--compute-integrity`. The `--fasta` option and MuData exist only on `diann` and `openms-consensus`.
 
 **Modifications.** The converters write `peptidoform` in ProForma with Unimod accessions (`PEPTM[UNIMOD:35]K`). Modification names (`maxquant`, `spectronaut`) and delta masses (`fragpipe`, `cdap`) are resolved with the Unimod release that ships with pyopenms (`ModificationsDB`). A name is looked up among Unimod names and synonyms, with or without the vendor site suffix (`Phospho (STY)`, `Deamidation (NQ)`, `Pyro-glu from E`), plus a few vendor names Unimod lacks (`GlyGly`, `TMT10plex`, `TMT16plex`); a name Unimod does not know stays a name in the peptidoform, with square brackets replaced by parentheses, and is logged. A name for a terminus (`Acetyl (Protein N-term)`, `Amidated (Protein C-term)`) is placed on that terminus. A mass gets the closest Unimod entry within 0.01 Da that Unimod defines at that residue or terminus. Entries of equal mass at the same site resolve only to the modification search engines are configured with (iTRAQ4plex `UNIMOD:214`, not mTRAQ:13C(3)15N(1) `UNIMOD:889`; Butyryl `UNIMOD:1289`, not Crotonaldehyde `UNIMOD:253`). Any other tie (Isovaleryl, 2-methylbutyryl and Pentanoyl on K) and a mass without an entry at that site, such as TMT6plex on Y, are kept as the signed mass (`[+999.1234]`). OpenMS' own `ModificationsDB` entries (record ids from 99900) are not used. `calculated_mz` uses the same Unimod masses.
 
@@ -113,7 +115,7 @@ The `convert` command group provides converters for multiple proteomics software
 - [maxquant](#maxquant) - Convert MaxQuant output to QPX format
 - [fragpipe](#fragpipe) - Convert FragPipe output to QPX format
 - [proteome-discoverer](#proteome-discoverer) - Convert Proteome Discoverer text exports to QPX format
-- [mzidentml](#mzidentml) - Convert mzIdentML file to PSM format
+- [mzidentml](#mzidentml) - Convert mzIdentML to the PSM view or use `--top-down` for the top-down views
 - [toppic](#toppic) - Convert TopPIC top-down PrSM and proteoform XML to QPX
 - [cdap](#cdap) - Convert CPTAC CDAP `.psm` files to QPX format
 - [mz](#mz) - Convert an mzML spectra directory to a QPX `<prefix>.mz.parquet` (full spectra)
@@ -124,9 +126,9 @@ The `convert` command group provides converters for multiple proteomics software
 
 ## Memory {#memory}
 
-`--max-memory` limits the whole command. DuckDB gets a share of it and spills what does not fit to `--temp-dir`; the Python side of the converter holds the rest. On Linux the command stops once the process holds more than the limit, which it checks every 50 ms, with the memory it held by then: `--max-memory 1GB is too low: the process held 1068MB, and this input needs more than the limit`. Every converter but `spectronaut` first estimates its peak from its input and, when the limit is too low, stops before it writes a view with the limit it needs: `--max-memory 1GB is too low: this input needs about 2010MB, or 1560MB with --no-mudata`. `diann` estimates it from the report's runs and precursors and the size of `--pg-matrix-path`, which the pg view loads whole, `cdap` and `quantms-msstats` from the size and lines of their input (decompressed, for a gzipped MSstats table), and the others from its size. A DIA-NN TSV report is estimated on its Parquet copy, so a limit too low to copy it stops with the memory it held, or with DuckDB running out of its share. Under a larger limit DuckDB gets what the estimate leaves of it; `spectronaut` gives DuckDB half of the limit beside what the process holds at the start, about 170 MB. `maxquant` converts the protein groups, the SDRF views and the PSMs on threads beside the features, each on its own DuckDB connection; with `--max-cpus`, or under a `--max-memory` without room for a connection per table, it converts one view after another, a lower peak in more time.
+`--max-memory` limits the whole command. DuckDB gets a share of it and spills what does not fit to `--temp-dir`; the Python side of the converter holds the rest. On Linux the command stops once the process holds more than the limit, which it checks every 50 ms, with the memory it held by then: `--max-memory 1GB is too low: the process held 1068MB, and this input needs more than the limit`. With `--max-memory`, `spectronaut`, `diann-xic` and `mzidentml --top-down` run without a peak estimate. The other converters that take this option estimate their peak from the input and reject a limit below the estimate before writing a view. For example, `--max-memory 1GB is too low: this input needs about 2010MB, or 1560MB with --no-mudata`. `diann` estimates it from the report's runs and precursors and the size of `--pg-matrix-path`, which the pg view loads whole, `cdap` and `quantms-msstats` from the size and lines of their input (decompressed, for a gzipped MSstats table), and the others from its size. A DIA-NN TSV report is estimated on its Parquet copy, so a limit too low to copy it stops with the memory it held, or with DuckDB running out of its share. Under a larger limit DuckDB gets what the estimate leaves of it; `spectronaut` gives DuckDB half of the limit beside what the process holds at the start, about 170 MB. `maxquant` converts the protein groups, the SDRF views and the PSMs on threads beside the features, each on its own DuckDB connection; with `--max-cpus`, or under a `--max-memory` without room for a connection per table, it converts one view after another, a lower peak in more time.
 
-On Linux, a command run with `--max-memory` also keeps glibc to two malloc arenas instead of up to eight per CPU, so that more of the memory it frees goes back to the system, for up to 20% more time. A converter that estimates its peak keeps to them only under a limit below about three times what its input needs, where its peak could pass the limit without them, and then to a third, that of the thread watching the limit: under `--max-memory 26100MB`, three times what PDC000615 needs, `cdap` converted it in 132–133 s instead of 157 s, peaking at 17.8–18.6 GiB instead of 17.8 GiB. `spectronaut`, `diann-xic` and the other commands, which estimate no peak, always keep to two, as does `diann` with a TSV report, whose estimate comes after its copy. Arrow keeps a heap of its own per thread: `ARROW_DEFAULT_MEMORY_POOL=system` in the environment makes it allocate from those arenas too, which lowered `diann` peaks by another 0.2–0.5 GiB.
+On Linux, a command run with `--max-memory` also keeps glibc to two malloc arenas instead of up to eight per CPU, so that more of the memory it frees goes back to the system, for up to 20% more time. A converter that estimates its peak keeps to them only under a limit below about three times what its input needs, where its peak could pass the limit without them, and then to a third, that of the thread watching the limit: under `--max-memory 26100MB`, three times what PDC000615 needs, `cdap` converted it in 132–133 s instead of 157 s, peaking at 17.8–18.6 GiB instead of 17.8 GiB. `spectronaut`, `diann-xic`, `mzidentml --top-down` and the other commands that do not estimate a peak always keep to two arenas with `--max-memory`, as does `diann` with a TSV report, whose estimate comes after its copy. Arrow keeps a heap of its own per thread: `ARROW_DEFAULT_MEMORY_POOL=system` in the environment makes it allocate from those arenas too, which lowered `diann` peaks by another 0.2–0.5 GiB.
 
 | Converter | Options | What sets the peak | If it runs out of memory |
 | --- | --- | --- | --- |
@@ -471,20 +473,19 @@ qpxc convert maxquant \
     --protein-groups-file tests/examples/maxquant/maxquant_full/proteinGroups.txt \
     --sdrf-file tests/examples/maxquant/maxquant_full/PXD001819.sdrf.tsv \
     --output-folder ./output \
-    --view feature \
+    --view feature --view pg \
     --verbose
 ```
 
-#### All Structures {#maxquant-example-all}
+#### PSM and Feature Data {#maxquant-example-all}
 
 ```bash
 qpxc convert maxquant \
-    --msms-file tests/examples/maxquant/maxquant_full/msms.txt.gz \
-    --evidence-file tests/examples/maxquant/maxquant_full/evidence.txt.gz \
-    --protein-groups-file tests/examples/maxquant/maxquant_full/proteinGroups.txt \
-    --sdrf-file tests/examples/maxquant/maxquant_full/PXD001819.sdrf.tsv \
+    --msms-file tests/examples/maxquant/maxquant_simple/msms.txt \
+    --evidence-file tests/examples/maxquant/maxquant_simple/evidence.txt \
+    --sdrf-file tests/examples/maxquant/maxquant_simple/sdrf.tsv \
     --output-folder ./output \
-    --view psm --view feature --view pg \
+    --view psm --view feature \
     --verbose
 ```
 
@@ -767,6 +768,10 @@ See [PrSM](../spec/prsm.md) and [Top-Down Proteoforms](../spec/proteoform-compos
 | `--project-accession` | PRIDE/ProteomeXchange accession | --- |
 | `--max-memory` | Memory limit of the whole command; see [Memory](#memory) | No limit |
 | `--max-cpus` | Maximum number of threads | All CPUs |
+| `--temp-dir` | Directory for DuckDB spill files | `.tmp` in the output folder |
+| `--verbose` | Enable verbose logging | Off |
+
+Run `qpxc convert toppic --help` for the full option list.
 
 ### Usage Examples {#toppic-examples}
 
@@ -1166,7 +1171,7 @@ qpxc convert openms-consensus \
 - `<prefix>.psm.parquet` — one row per spectrum match (scan, PEP, q-value, decoy).
 - `<prefix>.pg.parquet` — protein groups (`pg_accessions`, `grouped_runs`, peptide/feature counts, `global_qvalue`, decoy, genes); one row per channel with a populated `label` and an `intensity` = unnormalized sum of the group's unique peptides (stamped with a `quantification_method` cv_param; null where a group has no unique-peptide signal).
 - `<prefix>.run.parquet`, `<prefix>.sample.parquet` — from the SDRF (when provided).
-- `<prefix>.h5mu` — the dataset's MuData view, written by default; disable with `--no-mudata`. Best-effort: a view that cannot be built is reported and the conversion still succeeds, because the Parquet views are the dataset's source of truth.
+- `<prefix>.h5mu` — the dataset's MuData view, written by default; disable with `--no-mudata`. Best-effort: a view that cannot be built is reported and the conversion still succeeds, because the Parquet views are the dataset's source of truth. A build that runs out of memory stops the command instead, as the rest of the conversion would under `--max-memory`.
 
 ---
 

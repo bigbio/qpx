@@ -57,7 +57,7 @@ channel_detail:
     label: {type: string}
     mz: {type: float64, nullable: true}
     rt: {type: float32, nullable: true}
-    qvalue: {type: float64, nullable: true}
+    qvalue: {type: float64, nullable: true, minimum: 0, maximum: 1}
     evidence: {type: float64, nullable: true}
 
 protein_position:

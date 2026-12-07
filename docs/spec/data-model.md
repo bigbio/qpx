@@ -87,9 +87,12 @@ erDiagram
     SAMPLE ||--o{ SAMPLE_CHANNEL : "sample_accession (FK)"
     RUN ||--|{ SAMPLE_CHANNEL : "run.samples[]"
     RUN ||--o{ PSM : "run_file_name"
+    RUN ||--o{ PRSM : "run_file_name"
     RUN ||--o{ FEATURE : "run_file_name"
     RUN ||--o{ MZ : "run_file_name"
     PG }o--|{ RUN : "grouped_runs[] contains run_file_name"
+    PROTEOFORM_COMPOSITION }o--|{ RUN : "grouped_runs[] contains run_file_name"
+    PRSM }o--o| PROTEOFORM_COMPOSITION : "proteoform_composition_id (FK)"
     FEATURE }o--o{ PG : "softlink: canonical(pg_accessions)+run+label"
     PEPMAP ||--o{ PSM : "peptidoform"
     PEPMAP ||--o{ FEATURE : "peptidoform"
@@ -286,17 +289,19 @@ second.
 
 | Concept | Column(s) | View |
 |---------|-----------|------|
-| Raw file identity | `run_file_name` | run / feature / psm / mz |
-| Quantification unit | `grouped_runs` (`list<string>`) | pg |
-| Channel / label | `label` | run.samples[], feature.intensities[], pg |
-| Primary intensity | `intensities` (list) / `intensity` (scalar) | feature / pg |
+| Raw file identity | `run_file_name` | run / feature / psm / prsm / mz |
+| Quantification unit | `grouped_runs` (`list<string>`) | pg, proteoform_composition |
+| Channel / label | `label` | run.samples[], feature.intensities[], pg, prsm, proteoform_composition |
+| Primary intensity | `intensities` (list) / `intensity` (scalar) | feature / pg / prsm / proteoform_composition |
 | Derived intensity | `additional_intensities` | feature, pg |
 | Sample link | `run.samples[].sample_accession` → `sample.sample_accession` | run → sample |
 | Fraction | `run.fraction` | run |
 | Peptide identity | `peptidoform` (plus `charge` for PSM and feature) | psm, feature, pepmap |
 | Protein representative | `anchor_protein` | feature, pg |
 | Row identity | `psm_id` / `feature_id` / `pg_id` | psm / feature / pg |
+| Top-down row identity | `prsm_id` / `proteoform_composition_id` | prsm / proteoform_composition |
 | Explicit cross-reference | `psm.feature_id` (authoritative, persisted); `feature.psm_ids`, `feature.pg_ids` (optional producer hardlinks) | psm ↔ feature |
+| Top-down cross-reference | `prsm.proteoform_composition_id`, resolved within the PrSM's run and label | prsm → proteoform_composition |
 | Computed cross-reference | `Dataset.link_feature_psm()`, `Dataset.link_feature_pg()` softlinks | psm ↔ feature, feature → pg |
 
 ## Required, nullable and optional columns

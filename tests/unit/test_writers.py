@@ -540,3 +540,17 @@ def test_a_table_of_an_earlier_specification_gets_its_derived_columns(tmp_path, 
     assert pq.read_table(tmp_path / "rewritten.parquet").select(dropped).to_pylist() == expected
     parts = pq.ParquetDataset(tmp_path / "parts", partitioning="hive").read()
     assert parts.select(dropped).to_pylist() == expected
+
+
+@pytest.mark.parametrize("rows", [0, 3])
+def test_a_sampled_writer_whose_body_fails_leaves_no_file(tmp_path, rows):
+    """An unstaged rewrite that fails leaves no Parquet file that reads as complete, empty or truncated."""
+    from qpx.writers.encoding import SampledParquetWriter
+
+    path = tmp_path / "x.parquet"
+    table = pa.table({"a": list(range(rows))}, schema=pa.schema([("a", pa.int64())]))
+    with pytest.raises(RuntimeError, match="body failed"), SampledParquetWriter(path, table.schema, "zstd") as writer:
+        if rows:
+            writer.write_table(table, row_group_size=1)
+        raise RuntimeError("body failed")
+    assert not path.exists()

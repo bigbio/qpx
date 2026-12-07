@@ -73,12 +73,12 @@ class IdentityMixin:
                     f"Column '{field.name}' has {obj.column(i).null_count} null(s) but is marked as required in the schema"
                 )
 
-    def _persisted_composite_values(self, table: pa.Table, composite: Sequence[str]) -> dict[str, list]:
-        """Return composite columns cast to their persisted schema types."""
+    def _persisted_identity_values(self, table: pa.Table, fields: Sequence[str]) -> dict[str, list]:
+        """Return columns used for row identity cast to their persisted schema types."""
         names = set(table.schema.names)
         schema = self.arrow_schema
         values: dict[str, list] = {}
-        for field_name in composite:
+        for field_name in fields:
             if field_name not in names:
                 values[field_name] = [None] * table.num_rows
                 continue
@@ -139,11 +139,11 @@ class IdentityMixin:
         if ids is None:
             return None
         if table.num_rows:
-            self._note_derived_rows(columns, table.num_rows)
+            self._note_derived_rows(table)
         return pa.array(ids, type=pa.int64())
 
-    def _note_derived_rows(self, _columns: dict[str, pa.ChunkedArray | None], _num_rows: int) -> None:
-        """Record that ids were derived for a table without provided ids, given its persisted composite columns."""
+    def _note_derived_rows(self, _table: pa.Table) -> None:
+        """Record that ids were derived for a table without provided ids."""
         self._identity.sources.add("derived")
 
     def _should_override_provided_id(self, _index: int, _composite_values: dict[str, list]) -> bool:
@@ -205,7 +205,7 @@ class IdentityMixin:
         # is identical regardless of which write path built the table — e.g. a
         # float32 ``rt`` hashes to the same value whether it arrived as a raw
         # Python float (record path) or an already-cast float32 column (table path).
-        composite_values = self._persisted_composite_values(table, composite)
+        composite_values = self._persisted_identity_values(table, composite)
         existing = table.column(id_field).to_pylist() if id_field in names else [None] * table.num_rows
         override = self._identity.override_provided_ids
         any_provided = any(provided is not None for provided in existing)

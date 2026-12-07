@@ -10,14 +10,20 @@ _LISTS = {"--structures"}
 DATASET_PATH = {"--dataset-path": "--dataset"}
 
 
+def _value(remaining: list[str]) -> str:
+    """Take the value of an old option off *remaining*, none when the next argument is an option itself."""
+    return remaining.pop(0) if remaining and not remaining[0].startswith("-") else ""
+
+
 def _new_spellings(args: list[str], renamed: dict[str, str | None]) -> list[str]:
     """Rewrite each old option name to its new one, a comma-separated old list to a repeated option.
 
     An option renamed to None was removed without effect, and is dropped with its value.
     """
     rewritten = []
-    remaining = iter(args)
-    for arg in remaining:
+    remaining = list(args)
+    while remaining:
+        arg = remaining.pop(0)
         if arg == "--":
             rewritten += [arg, *remaining]
             break
@@ -29,13 +35,13 @@ def _new_spellings(args: list[str], renamed: dict[str, str | None]) -> list[str]
         if new is None:
             click.echo(f"WARNING: {name} is deprecated and ignored; it will be removed in the next release", err=True)
             if not equals:
-                next(remaining, None)
+                _value(remaining)
             continue
         click.echo(f"WARNING: {name} is deprecated and will be removed in the next release; use {new}", err=True)
         if name not in _LISTS:
             rewritten.append(f"{new}={value}" if equals else new)
             continue
-        for item in (value if equals else next(remaining, "")).split(","):
+        for item in (value if equals else _value(remaining)).split(","):
             if item.strip():
                 rewritten += [new, item.strip()]
     return rewritten

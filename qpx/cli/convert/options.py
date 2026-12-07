@@ -70,7 +70,7 @@ def _max_memory_option(func):
         "--max-memory",
         help=(
             "Memory limit of the whole command (e.g. '16GB'), stopped above it on Linux; "
-            "converters but spectronaut first check the input fits and say what it needs"
+            "converters other than spectronaut, diann-xic and mzidentml --top-down first check the input fits and say what it needs"
         ),
     )(func)
 
