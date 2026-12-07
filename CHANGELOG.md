@@ -128,6 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--spectral-data` of `convert maxquant` is `--include-spectra`, as on `convert mzidentml` and `pdc2qpx`.
 - The container image is built on Debian 13 (trixie) instead of Debian 12 (bookworm).
 - QPX requires pyarrow 21 or later instead of 14.0 (`pyproject.toml` and `environment.yml`): writers cast struct columns by field name, which earlier pyarrow refuses when the fields come in another order than the schema's.
+- The `quantify` and `all` extras require mokume below 0.2 (`mokume[directlfq]>=0.1.0,<0.2`): mokume 0.2 removes `MaxLFQQuantification`, `get_quantification_method` and `is_directlfq_available`, which `transform quantify` calls for every method but iBAQ.
 
 ### Removed
 
