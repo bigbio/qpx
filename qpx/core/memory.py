@@ -123,7 +123,7 @@ class _PassedLimit(BaseException):
     """
 
 
-class MemoryLimit:
+class MemoryLimit:  # pylint: disable=too-many-instance-attributes
     """A limit of *limit* bytes, ``--max-memory`` *text*, on the memory of the whole process.
 
     *mudata* says whether the command builds the MuData view, which an estimate of its peak

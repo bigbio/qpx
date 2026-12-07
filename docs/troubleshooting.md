@@ -94,7 +94,7 @@ pip install pyopenms
 
 **Problem**: `MemoryError` or system becomes unresponsive with large datasets.
 
-`--max-memory` limits the whole command: above it the command stops with an error that gives the memory it held, and every converter but `convert spectronaut` says what its input needs before it writes a view. Each converter uses memory differently; see [Memory](guide/convert.md#memory) for what to do with each one.
+`--max-memory` limits the whole command: above it the command stops with an error that gives the memory it held, and every converter but `convert spectronaut`, `convert diann-xic` and `convert mzidentml --top-down` says what its input needs before it writes a view. Each converter uses memory differently; see [Memory](guide/convert.md#memory) for what to do with each one.
 
 ### Invalid file format errors
 

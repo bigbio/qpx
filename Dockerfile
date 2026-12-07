@@ -29,7 +29,7 @@ COPY pyproject.toml README.md LICENSE ./
 COPY qpx ./qpx
 
 RUN pip install --no-cache-dir --upgrade pip==26.3 \
- && SETUPTOOLS_SCM_PRETEND_VERSION_FOR_QPX=${QPX_VERSION} pip install --no-cache-dir ".[mzidentml]" \
+ && SETUPTOOLS_SCM_PRETEND_VERSION_FOR_QPX=${QPX_VERSION} pip install --no-cache-dir "./[mzidentml]" \
  && rm -rf /src
 
 LABEL org.opencontainers.image.source="https://github.com/bigbio/qpx"
