@@ -252,6 +252,7 @@ def test_pg_carries_the_spec_mapped_quantities_and_scores(tmp_path):
             "Genes.Normalised": 850.0,
             "PG.MaxLFQ.Quality": 0.8,
             "Genes.MaxLFQ.Quality": 0.7,
+            "Genes.MaxLFQ.Unique.Quality": 0.65,
             "Lib.PG.Q.Value": 0.005,
             "Protein.Q.Value": 0.006,
         }
@@ -272,6 +273,7 @@ def test_pg_carries_the_spec_mapped_quantities_and_scores(tmp_path):
     }
     assert scores["pg_maxlfq_quality"] == (pytest.approx(0.8), True)
     assert scores["genes_maxlfq_quality"] == (pytest.approx(0.7), True)
+    assert scores["genes_maxlfq_unique_quality"] == (pytest.approx(0.65), True)
     assert scores["lib_pg_qvalue"] == (pytest.approx(0.005), False)
     assert scores["protein_qvalue"] == (pytest.approx(0.006), False)
     # PG.Q.Value is the pg_qvalue column only (#377).
