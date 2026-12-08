@@ -176,6 +176,8 @@ Each `intensity_name` has one meaning, including its level: a name on a feature 
 |---|---|---|
 | `normalize_intensity` | DIA-NN | The tool's normalised precursor quantity (`Precursor.Normalised`) |
 | `ms1_area` | DIA-NN | MS1 area of the precursor |
+| `ms1_normalize_intensity` | DIA-NN | The tool's normalised MS1 area (`Ms1.Normalised`) |
+| `ms1_apex_area` | DIA-NN | MS1 area of the precursor integrated only near the apex (`Ms1.Apex.Area`) |
 | `precursor_translated` | DIA-NN 1.8 | The tool's translated precursor quantity (`Precursor.Translated`) |
 | `ms1_translated` | DIA-NN 1.8 | The tool's translated MS1 area (`Ms1.Translated`) |
 | `ms1_isotope_0` … `ms1_isotope_3` | DIA-NN (`--export-quant`) | MS1 intensity of the precursor's isotopic peaks 0 to 3 (`Ms1.0` … `Ms1.3`) |

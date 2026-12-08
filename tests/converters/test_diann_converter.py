@@ -1097,6 +1097,30 @@ def test_diann_library_decoys_drop_the_caret_and_keep_distinct_ids(tmp_path):
     assert ("UNIMOD:35", 5, "M") in sites
 
 
+def test_diann_feature_warns_on_report_runs_missing_from_the_sdrf(tmp_path, caplog):
+    """A report run the SDRF does not list, such as the '-PRM' run of DIA-NN --hybrid, is warned about.
+
+    Its features are written, but no run or sample row describes them.
+    """
+    import logging
+
+    from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
+
+    quantified, _ = _two_precursor_report_rows()
+    report_path = tmp_path / "report.tsv"
+    pd.DataFrame([quantified, {**quantified, "Run": "run_A-PRM"}]).to_csv(report_path, sep="\t", index=False)
+    sdrf_path = tmp_path / "hybrid.sdrf.tsv"
+    pd.DataFrame([{"source name": "S1", "comment[data file]": "run_A.raw"}]).to_csv(sdrf_path, sep="\t", index=False)
+    output_path = tmp_path / "out.feature.parquet"
+
+    with caplog.at_level(logging.WARNING), DiannFeatureAdapter() as adapter:
+        adapter.convert(diann_report=str(report_path), output_path=str(output_path), sdrf_path=str(sdrf_path))
+
+    assert set(pq.read_table(output_path).column("run_file_name").to_pylist()) == {"run_A", "run_A-PRM"}
+    [warning] = [rec.getMessage() for rec in caplog.records if "not in the SDRF" in rec.getMessage()]
+    assert warning.endswith(": run_A-PRM")
+
+
 def test_diann_feature_warns_on_runs_missing_ms_info(tmp_path, caplog):
     """A report Run without a matching *_ms_info.parquet must be warned about.
 
@@ -2249,9 +2273,9 @@ def test_diann_2_8_feature_columns_become_scores_cv_params_and_isotope_intensiti
 
     MS1 q-values (DDA), Empirical.Quality, FWHM, FWHM.DP and the Enterprise
     peak profile go to additional_scores / cv_params, FWHM in seconds as rt;
-    the --export-quant per-isotope MS1 intensities Ms1.0..3 become additional
-    intensities and their scores scores. The ontology names each cv param's
-    report column.
+    the --export-quant per-isotope MS1 intensities Ms1.0..3 and the MS1 areas
+    Ms1.Normalised and Ms1.Apex.Area become additional intensities, the
+    isotopes' scores scores. The ontology names each cv param's report column.
     """
     quantified, _ = _two_precursor_report_rows()
     quantified.update(
@@ -2267,6 +2291,8 @@ def test_diann_2_8_feature_columns_become_scores_cv_params_and_isotope_intensiti
             "Profile.After": 0.2,
             **{f"Ms1.{n}": 10.0 * (n + 1) for n in range(4)},
             **{f"Ms1.{n}.Score": 0.5 + n / 10 for n in range(4)},
+            "Ms1.Normalised": 55.0,
+            "Ms1.Apex.Area": 45.0,
         }
     )
 
@@ -2297,6 +2323,8 @@ def test_diann_2_8_feature_columns_become_scores_cv_params_and_isotope_intensiti
         "ms1_isotope_2": 30.0,
         "ms1_isotope_3": 40.0,
     }
+    assert intensities["ms1_normalize_intensity"] == 55.0
+    assert intensities["ms1_apex_area"] == 45.0
 
     from qpx.converters.base import resolve_columns
     from qpx.converters.mappings import get_field_mappings

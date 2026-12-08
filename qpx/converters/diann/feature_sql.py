@@ -615,6 +615,8 @@ def _build_additional_intensities_sql(r: dict, _has, label_expr: str = "'LFQ'") 
     for name in (
         "normalize_intensity",
         "ms1_area",
+        "ms1_normalize_intensity",
+        "ms1_apex_area",
         "precursor_translated",
         "ms1_translated",
         *(f"ms1_isotope_{isotope}" for isotope in range(4)),

@@ -246,6 +246,10 @@ Output files generated:
 
 - **Solution**: Ensure all mzML info TSV files are in the specified folder with correct naming
 
+**Issue**: Warning that report runs are not in the SDRF
+
+- **Solution**: Add an SDRF row for each run the warning names, with that name in `comment[data file]` and the columns of the sample it was acquired from. Their features are written, but without the row no run or sample row describes them and `qpxc validate` reports them. DIA-NN `--hybrid` (2.8 Enterprise) reports the PRM identifications of each raw file as a separate virtual run, named after the file with `-PRM` added, which an SDRF of the raw files does not list.
+
 ### Best Practices {#diann-best-practices}
 
 - Use Q-value threshold of 0.05 or lower for high-confidence results

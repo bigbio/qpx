@@ -107,6 +107,8 @@ diann:
       mp_accessions: ["Protein.Ids"]
       normalize_intensity: ["Precursor.Normalised"]
       ms1_area: ["Ms1.Area"]
+      ms1_normalize_intensity: ["Ms1.Normalised"]
+      ms1_apex_area: ["Ms1.Apex.Area"]
       precursor_translated: ["Precursor.Translated"]
       ms1_translated: ["Ms1.Translated"]
       ms1_isotope_0: ["Ms1.0"]
