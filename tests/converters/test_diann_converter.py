@@ -1097,6 +1097,67 @@ def test_diann_library_decoys_drop_the_caret_and_keep_distinct_ids(tmp_path):
     assert ("UNIMOD:35", 5, "M") in sites
 
 
+def test_diann_feature_warns_on_report_runs_missing_from_the_sdrf(tmp_path, caplog):
+    """A report run the SDRF does not list, such as the '-PRM' run of DIA-NN --hybrid, is warned about.
+
+    Its features are written, but no run or sample row describes them.
+    """
+    import logging
+
+    from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
+
+    quantified, _ = _two_precursor_report_rows()
+    report_path = tmp_path / "report.tsv"
+    pd.DataFrame([quantified, {**quantified, "Run": "run_A-PRM"}]).to_csv(report_path, sep="\t", index=False)
+    sdrf_path = tmp_path / "hybrid.sdrf.tsv"
+    pd.DataFrame([{"source name": "S1", "comment[data file]": "run_A.raw"}]).to_csv(sdrf_path, sep="\t", index=False)
+    output_path = tmp_path / "out.feature.parquet"
+
+    with caplog.at_level(logging.WARNING), DiannFeatureAdapter() as adapter:
+        adapter.convert(diann_report=str(report_path), output_path=str(output_path), sdrf_path=str(sdrf_path))
+
+    assert set(pq.read_table(output_path).column("run_file_name").to_pylist()) == {"run_A", "run_A-PRM"}
+    [warning] = [rec.getMessage() for rec in caplog.records if "not in the SDRF" in rec.getMessage()]
+    assert warning.endswith(": run_A-PRM")
+
+
+def test_diann_hybrid_prm_run_without_ms_info_is_dropped_but_still_named_for_the_sdrf(tmp_path, caplog):
+    """With an MS-info folder, a '-PRM' run, which has no MS-info file, loses its features.
+
+    Its protein groups are still written, so the SDRF warning keeps naming it beside the dropped-run warning.
+    """
+    import logging
+
+    from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
+
+    quantified, _ = _two_precursor_report_rows()
+    report_path = tmp_path / "report.tsv"
+    pd.DataFrame([quantified, {**quantified, "Run": "run_A-PRM"}]).to_csv(report_path, sep="\t", index=False)
+    sdrf_path = tmp_path / "hybrid.sdrf.tsv"
+    pd.DataFrame([{"source name": "S1", "comment[data file]": "run_A.raw"}]).to_csv(sdrf_path, sep="\t", index=False)
+    ms_info_dir = tmp_path / "ms_info"
+    ms_info_dir.mkdir()
+    pd.DataFrame({"rt": [10.0], "scan": [1], "precursor_mz": [500.0]}).to_parquet(
+        ms_info_dir / "run_A_ms_info.parquet", index=False
+    )
+    output_path = tmp_path / "out.feature.parquet"
+
+    with caplog.at_level(logging.WARNING), DiannFeatureAdapter() as adapter:
+        adapter.convert(
+            diann_report=str(report_path),
+            output_path=str(output_path),
+            sdrf_path=str(sdrf_path),
+            mzml_info_folder=str(ms_info_dir),
+        )
+
+    assert set(pq.read_table(output_path).column("run_file_name").to_pylist()) == {"run_A"}
+    messages = [rec.getMessage() for rec in caplog.records]
+    [dropped] = [message for message in messages if "*_ms_info.parquet" in message]
+    [missing] = [message for message in messages if "not in the SDRF" in message]
+    assert dropped.endswith(": run_A-PRM")
+    assert missing.endswith(": run_A-PRM")
+
+
 def test_diann_feature_warns_on_runs_missing_ms_info(tmp_path, caplog):
     """A report Run without a matching *_ms_info.parquet must be warned about.
 
@@ -2242,3 +2303,96 @@ def test_diann_provenance_credits_the_fragments_to_dia_nn(tmp_path):
     steps = pq.read_table(output / "diann.provenance.parquet").to_pylist()
     assert "fragment" in steps[0]["output_views"]
     assert "fragment" in steps[1]["output_views"]
+
+
+def test_diann_2_8_feature_columns_become_scores_cv_params_and_isotope_intensities(tmp_path):
+    """Columns of a DIA-NN 2.8.0 report are carried instead of dropped (bigbio/qpx#422).
+
+    MS1 q-values (DDA), Empirical.Quality, FWHM, FWHM.DP and the Enterprise
+    peak profile go to additional_scores / cv_params, FWHM in seconds as rt;
+    the --export-quant per-isotope MS1 intensities Ms1.0..3 and the MS1 areas
+    Ms1.Normalised and Ms1.Apex.Area become additional intensities, the
+    isotopes' scores scores. The ontology names each cv param's report column.
+    """
+    quantified, _ = _two_precursor_report_rows()
+    quantified.update(
+        {
+            "Ms1.Q.Value": 0.01,
+            "Global.Ms1.Q.Value": 0.02,
+            "Global.Ms1.Quality": 0.9,
+            "Empirical.Quality": 0.8,
+            "FWHM": 0.12,
+            "FWHM.DP": 4.0,
+            "Profile.Before": 0.1,
+            "Profile.HM": 0.5,
+            "Profile.After": 0.2,
+            **{f"Ms1.{n}": 10.0 * (n + 1) for n in range(4)},
+            **{f"Ms1.{n}.Score": 0.5 + n / 10 for n in range(4)},
+            "Ms1.Normalised": 55.0,
+            "Ms1.Apex.Area": 45.0,
+        }
+    )
+
+    row = _feature_rows_single_run(tmp_path, [quantified])[0]
+
+    scores = {entry["score_name"]: entry["score_value"] for entry in row["additional_scores"]}
+    assert scores["diann_ms1_qvalue"] == pytest.approx(0.01)
+    assert scores["diann_global_ms1_qvalue"] == pytest.approx(0.02)
+    assert scores["diann_global_ms1_quality"] == pytest.approx(0.9)
+    assert scores["diann_empirical_quality"] == pytest.approx(0.8)
+    assert [scores[f"diann_ms1_isotope_{n}_score"] for n in range(4)] == pytest.approx([0.5, 0.6, 0.7, 0.8])
+
+    cv = {entry["cv_name"]: entry["cv_value"] for entry in row["cv_params"]}
+    assert {name: float(cv[name]) for name in cv if name.startswith(("diann_fwhm", "diann_profile"))} == pytest.approx(
+        {
+            "diann_fwhm": 7.2,  # 0.12 min
+            "diann_fwhm_dp": 4.0,
+            "diann_profile_before": 0.1,
+            "diann_profile_hm": 0.5,
+            "diann_profile_after": 0.2,
+        }
+    )
+
+    intensities = {entry["intensity_name"]: entry["intensity_value"] for entry in row["additional_intensities"][0]["intensities"]}
+    assert {name: intensities[name] for name in intensities if name.startswith("ms1_isotope")} == {
+        "ms1_isotope_0": 10.0,
+        "ms1_isotope_1": 20.0,
+        "ms1_isotope_2": 30.0,
+        "ms1_isotope_3": 40.0,
+    }
+    assert intensities["ms1_normalize_intensity"] == 55.0
+    assert intensities["ms1_apex_area"] == 45.0
+
+    from qpx.converters.base import resolve_columns
+    from qpx.converters.mappings import get_field_mappings
+    from qpx.core.scores import field_ontology_entries
+
+    resolved = resolve_columns(get_field_mappings("diann", "feature"), list(quantified))
+    entries = field_ontology_entries(view="feature", resolved_mappings=resolved, tool_name="DIA-NN")
+    assert {
+        e["field_name"]: e["source_column_name"] for e in entries if e["field_name"].startswith(("diann_fwhm", "diann_profile"))
+    } == {
+        "diann_fwhm": "FWHM",
+        "diann_fwhm_dp": "FWHM.DP",
+        "diann_profile_before": "Profile.Before",
+        "diann_profile_hm": "Profile.HM",
+        "diann_profile_after": "Profile.After",
+    }
+
+
+def test_diann_2_8_enterprise_pg_empirical_qualities_are_scores(tmp_path):
+    """Enterprise PG/Genes MaxLFQ empirical qualities become pg additional_scores (bigbio/qpx#422)."""
+    row = _diann_row(
+        **{
+            "PG.MaxLFQ.Empirical.Quality": 0.7,
+            "Genes.MaxLFQ.Empirical.Quality": 0.6,
+            "Genes.MaxLFQ.Empirical.Unique.Quality": 0.5,
+        }
+    )
+
+    out = _pg_rows_single_run(tmp_path, [row])
+
+    scores = {entry["score_name"]: entry["score_value"] for entry in out[0]["additional_scores"]}
+    assert scores["pg_maxlfq_empirical_quality"] == pytest.approx(0.7)
+    assert scores["genes_maxlfq_empirical_quality"] == pytest.approx(0.6)
+    assert scores["genes_maxlfq_empirical_unique_quality"] == pytest.approx(0.5)

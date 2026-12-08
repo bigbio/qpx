@@ -81,6 +81,11 @@ _PG_EXTRA_COLS = [
     ('"Genes.Normalised"', "genes_normalised"),
     ('"PG.MaxLFQ.Quality"', "pg_maxlfq_quality"),
     ('"Genes.MaxLFQ.Quality"', "genes_maxlfq_quality"),
+    ('"Genes.MaxLFQ.Unique.Quality"', "genes_maxlfq_unique_quality"),
+    # Enterprise empirical qualities of the MaxLFQ quantities
+    ('"PG.MaxLFQ.Empirical.Quality"', "pg_maxlfq_empirical_quality"),
+    ('"Genes.MaxLFQ.Empirical.Quality"', "genes_maxlfq_empirical_quality"),
+    ('"Genes.MaxLFQ.Empirical.Unique.Quality"', "genes_maxlfq_empirical_unique_quality"),
     ('"Lib.PG.Q.Value"', "lib_pg_qvalue"),
     ('"Protein.Q.Value"', "protein_qvalue"),
 ]

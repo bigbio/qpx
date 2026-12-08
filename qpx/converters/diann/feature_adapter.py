@@ -25,6 +25,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from qpx.converters.base import resolve_columns
+from qpx.converters.channel_labels import experiment_runs_from_sdrf
 from qpx.converters.diann.base_adapter import BATCH_ROWS, DiaNNBaseAdapter, run_name_sql
 from qpx.converters.diann.constants import occupancy_sites, to_proforma
 from qpx.converters.diann.feature_sql import _SCORE_MAPPINGS, _build_batch_sql, build_pepmap_sql
@@ -214,7 +215,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         )
 
         # 8. Discover runs
-        run_names = self._discover_runs(mzml_info_folder)
+        run_names = self._discover_runs(mzml_info_folder, sdrf_path)
         self._pepmap_query = self._fill_runs(build_pepmap_sql(self._resolved, report_cols, qvalue_threshold), run_names)
         self._pepmap_rows = None
 
@@ -336,8 +337,10 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
             for c in self._conn.execute("SELECT column_name FROM information_schema.columns WHERE table_name='report'").fetchall()
         }
 
-    def _discover_runs(self, mzml_info_folder: Optional[str]) -> list[str]:
-        """Discover run names from ms_info files or from the report."""
+    def _discover_runs(self, mzml_info_folder: Optional[str], sdrf_path: Optional[str] = None) -> list[str]:
+        """Discover run names from ms_info files or from the report, and warn about report runs the SDRF lacks."""
+        if sdrf_path:
+            self._warn_on_runs_missing_from_sdrf(sdrf_path)
         if mzml_info_folder:
             info_files = list(Path(mzml_info_folder).glob("*_ms_info.parquet"))
         else:
@@ -393,6 +396,25 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
                 "%d report run(s) have no matching *_ms_info.parquet and will be dropped from feature.parquet: %s",
                 len(dropped),
                 ", ".join(dropped),
+            )
+
+    def _warn_on_runs_missing_from_sdrf(self, sdrf_path: str) -> None:
+        """Warn about report runs the SDRF does not list.
+
+        Their protein groups are written, and their features too unless an MS-info
+        folder lacks their file (see :meth:`_warn_on_dropped_runs`), but no run or
+        sample row describes them, which ``qpxc validate`` reports. DIA-NN ``--hybrid``
+        reports the PRM identifications of each raw file as a virtual run named after
+        it with '-PRM' added, which an SDRF listing the raw files lacks.
+        """
+        sdrf_runs = {run for runs in (experiment_runs_from_sdrf(sdrf_path) or {}).values() for run in runs}
+        missing = sorted(self._report_run_names() - sdrf_runs)
+        if missing:
+            self.logger.warning(
+                "%d report run(s) are not in the SDRF, so no run or sample row describes them; "
+                "add an SDRF row for each (DIA-NN --hybrid reports PRM identifications as a '-PRM' run): %s",
+                len(missing),
+                ", ".join(missing),
             )
 
     # ------------------------------------------------------------------
