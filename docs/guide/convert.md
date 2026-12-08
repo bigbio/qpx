@@ -248,7 +248,8 @@ Output files generated:
 
 **Issue**: Warning that report runs are not in the SDRF
 
-- **Solution**: Add an SDRF row for each run the warning names, with that name in `comment[data file]` and the columns of the sample it was acquired from. Their features are written, but without the row no run or sample row describes them and `qpxc validate` reports them. DIA-NN `--hybrid` (2.8 Enterprise) reports the PRM identifications of each raw file as a separate virtual run, named after the file with `-PRM` added, which an SDRF of the raw files does not list.
+- **Solution**: Add an SDRF row for each run the warning names, with that name in `comment[data file]` and the columns of the sample it was acquired from. Without it, no run or sample row describes the run's protein groups and features, and `qpxc validate` reports them. DIA-NN `--hybrid` (2.8 Enterprise) reports the PRM identifications of each raw file as a separate virtual run, named after the file with `-PRM` added, which an SDRF of the raw files does not list.
+- **MS-info folder**: With `--mzml-info-folder`, only runs that have a `*_ms_info.parquet` keep their features. A `-PRM` run has none, so its features are dropped and a second warning names it; its protein groups are still written and still need the SDRF row. To keep its features, convert without `--mzml-info-folder`: features then get no scan numbers from MS-info, and no `mz.parquet` is written.
 
 ### Best Practices {#diann-best-practices}
 

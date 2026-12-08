@@ -1121,6 +1121,43 @@ def test_diann_feature_warns_on_report_runs_missing_from_the_sdrf(tmp_path, capl
     assert warning.endswith(": run_A-PRM")
 
 
+def test_diann_hybrid_prm_run_without_ms_info_is_dropped_but_still_named_for_the_sdrf(tmp_path, caplog):
+    """With an MS-info folder, a '-PRM' run, which has no MS-info file, loses its features.
+
+    Its protein groups are still written, so the SDRF warning keeps naming it beside the dropped-run warning.
+    """
+    import logging
+
+    from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
+
+    quantified, _ = _two_precursor_report_rows()
+    report_path = tmp_path / "report.tsv"
+    pd.DataFrame([quantified, {**quantified, "Run": "run_A-PRM"}]).to_csv(report_path, sep="\t", index=False)
+    sdrf_path = tmp_path / "hybrid.sdrf.tsv"
+    pd.DataFrame([{"source name": "S1", "comment[data file]": "run_A.raw"}]).to_csv(sdrf_path, sep="\t", index=False)
+    ms_info_dir = tmp_path / "ms_info"
+    ms_info_dir.mkdir()
+    pd.DataFrame({"rt": [10.0], "scan": [1], "precursor_mz": [500.0]}).to_parquet(
+        ms_info_dir / "run_A_ms_info.parquet", index=False
+    )
+    output_path = tmp_path / "out.feature.parquet"
+
+    with caplog.at_level(logging.WARNING), DiannFeatureAdapter() as adapter:
+        adapter.convert(
+            diann_report=str(report_path),
+            output_path=str(output_path),
+            sdrf_path=str(sdrf_path),
+            mzml_info_folder=str(ms_info_dir),
+        )
+
+    assert set(pq.read_table(output_path).column("run_file_name").to_pylist()) == {"run_A"}
+    messages = [rec.getMessage() for rec in caplog.records]
+    [dropped] = [message for message in messages if "*_ms_info.parquet" in message]
+    [missing] = [message for message in messages if "not in the SDRF" in message]
+    assert dropped.endswith(": run_A-PRM")
+    assert missing.endswith(": run_A-PRM")
+
+
 def test_diann_feature_warns_on_runs_missing_ms_info(tmp_path, caplog):
     """A report Run without a matching *_ms_info.parquet must be warned about.
 

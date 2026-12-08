@@ -401,16 +401,17 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
     def _warn_on_runs_missing_from_sdrf(self, sdrf_path: str) -> None:
         """Warn about report runs the SDRF does not list.
 
-        Their features are written, but no run or sample row describes them, which
-        ``qpxc validate`` reports. DIA-NN ``--hybrid`` reports the PRM identifications
-        of each raw file as a virtual run named after it with '-PRM' added, which an
-        SDRF listing the raw files lacks.
+        Their protein groups are written, and their features too unless an MS-info
+        folder lacks their file (see :meth:`_warn_on_dropped_runs`), but no run or
+        sample row describes them, which ``qpxc validate`` reports. DIA-NN ``--hybrid``
+        reports the PRM identifications of each raw file as a virtual run named after
+        it with '-PRM' added, which an SDRF listing the raw files lacks.
         """
         sdrf_runs = {run for runs in (experiment_runs_from_sdrf(sdrf_path) or {}).values() for run in runs}
         missing = sorted(self._report_run_names() - sdrf_runs)
         if missing:
             self.logger.warning(
-                "%d report run(s) are not in the SDRF, so no run or sample row describes their features; "
+                "%d report run(s) are not in the SDRF, so no run or sample row describes them; "
                 "add an SDRF row for each (DIA-NN --hybrid reports PRM identifications as a '-PRM' run): %s",
                 len(missing),
                 ", ".join(missing),
