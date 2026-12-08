@@ -72,6 +72,11 @@ The following score names are commonly used across QPX views. All names are `sna
 | `diann_ms1_profile_corr` | Feature | higher is better | MS1 profile correlation from DIA-NN |
 | `diann_mass_evidence` | Feature | higher is better | Mass evidence score from DIA-NN |
 | `diann_quantity_quality` | Feature | higher is better | Quantity quality score from DIA-NN |
+| `diann_empirical_quality` | Feature | higher is better | Empirical quantity quality from DIA-NN 2.8 (`Empirical.Quality`) |
+| `diann_ms1_qvalue` | Feature | lower is better | Run-level MS1 q-value from DIA-NN 2.8 DDA (`Ms1.Q.Value`) |
+| `diann_global_ms1_qvalue` | Feature | lower is better | Experiment-level MS1 q-value from DIA-NN 2.8 DDA (`Global.Ms1.Q.Value`) |
+| `diann_global_ms1_quality` | Feature | higher is better | Experiment-level MS1 quality from DIA-NN 2.8 DDA (`Global.Ms1.Quality`) |
+| `diann_ms1_isotope_0_score` … `diann_ms1_isotope_3_score` | Feature | higher is better | Scores of the MS1 isotopic peaks 0 to 3 from a DIA-NN 2.8 `--export-quant` report (`Ms1.N.Score`) |
 | `consensus_support` | PSM | higher is better | Number of search engines supporting the identification |
 
 !!! tip "Naming convention for new scores"

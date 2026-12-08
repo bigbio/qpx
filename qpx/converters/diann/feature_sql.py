@@ -33,6 +33,13 @@ _SCORE_MAPPINGS = [
     ("Peptidoform.Q.Value", "diann_peptidoform_qvalue", False),
     ("Global.Peptidoform.Q.Value", "diann_global_peptidoform_qvalue", False),
     ("Lib.Peptidoform.Q.Value", "diann_lib_peptidoform_qvalue", False),
+    # DIA-NN 2.8: MS1-level confidence of DDA runs, and the empirical quantity quality
+    ("Ms1.Q.Value", "diann_ms1_qvalue", False),
+    ("Global.Ms1.Q.Value", "diann_global_ms1_qvalue", False),
+    ("Global.Ms1.Quality", "diann_global_ms1_quality", True),
+    ("Empirical.Quality", "diann_empirical_quality", True),
+    # DIA-NN 2.8 --export-quant: scores of the MS1 isotopic peaks 0-3
+    *((f"Ms1.{n}.Score", f"diann_ms1_isotope_{n}_score", True) for n in range(4)),
 ]
 
 # CV param mappings: (DIA-NN column, output cv_name)
@@ -43,6 +50,12 @@ _CV_MAPPINGS = [
     ("Predicted.iIM", "predicted_iim"),
     ("iIM", "iim"),
     ("Precursor.Lib.Index", "diann_precursor_lib_index"),
+    ("FWHM", "diann_fwhm"),
+    ("FWHM.DP", "diann_fwhm_dp"),
+    # DIA-NN 2.8 Enterprise: elution profile of the precursor peak
+    ("Profile.Before", "diann_profile_before"),
+    ("Profile.HM", "diann_profile_hm"),
+    ("Profile.After", "diann_profile_after"),
 ]
 
 # The scores of _SCORE_MAPPINGS stored as the typed feature columns of their name, not in additional_scores.
@@ -594,8 +607,14 @@ def _aggregate_channel_rows_sql(row_sql: str, target_schema: pa.Schema) -> str:
 def _build_additional_intensities_sql(r: dict, _has, label_expr: str = "'LFQ'") -> str:
     """Build SQL for the additional_intensities nested column."""
     candidates = [("PG.MaxLFQ", "pg_maxlfq")]
-    # Precursor.Translated and Ms1.Translated are in DIA-NN 1.8 reports.
-    for name in ("normalize_intensity", "ms1_area", "precursor_translated", "ms1_translated"):
+    # Precursor.Translated and Ms1.Translated are in DIA-NN 1.8 reports; Ms1.0-3 in DIA-NN 2.8 --export-quant reports.
+    for name in (
+        "normalize_intensity",
+        "ms1_area",
+        "precursor_translated",
+        "ms1_translated",
+        *(f"ms1_isotope_{isotope}" for isotope in range(4)),
+    ):
         if name in r:
             candidates.append((r[name], name))
     entries, checks = [], []

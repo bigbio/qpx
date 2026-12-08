@@ -2242,3 +2242,74 @@ def test_diann_provenance_credits_the_fragments_to_dia_nn(tmp_path):
     steps = pq.read_table(output / "diann.provenance.parquet").to_pylist()
     assert "fragment" in steps[0]["output_views"]
     assert "fragment" in steps[1]["output_views"]
+
+
+def test_diann_2_8_feature_columns_become_scores_cv_params_and_isotope_intensities(tmp_path):
+    """DIA-NN 2.8.0 columns are carried instead of dropped (bigbio/qpx#422).
+
+    MS1 q-values (DDA), Empirical.Quality, FWHM.DP and the Enterprise peak
+    profile go to additional_scores / cv_params; --export-quant MS1 isotope
+    areas Ms1.0..3 become additional intensities and their scores scores.
+    """
+    quantified, _ = _two_precursor_report_rows()
+    quantified.update(
+        {
+            "Ms1.Q.Value": 0.01,
+            "Global.Ms1.Q.Value": 0.02,
+            "Global.Ms1.Quality": 0.9,
+            "Empirical.Quality": 0.8,
+            "FWHM": 0.12,
+            "FWHM.DP": 4.0,
+            "Profile.Before": 0.1,
+            "Profile.HM": 0.5,
+            "Profile.After": 0.2,
+            **{f"Ms1.{n}": 10.0 * (n + 1) for n in range(4)},
+            **{f"Ms1.{n}.Score": 0.5 + n / 10 for n in range(4)},
+        }
+    )
+
+    row = _feature_rows_single_run(tmp_path, [quantified])[0]
+
+    scores = {entry["score_name"]: entry["score_value"] for entry in row["additional_scores"]}
+    assert scores["diann_ms1_qvalue"] == pytest.approx(0.01)
+    assert scores["diann_global_ms1_qvalue"] == pytest.approx(0.02)
+    assert scores["diann_global_ms1_quality"] == pytest.approx(0.9)
+    assert scores["diann_empirical_quality"] == pytest.approx(0.8)
+    assert [scores[f"diann_ms1_isotope_{n}_score"] for n in range(4)] == pytest.approx([0.5, 0.6, 0.7, 0.8])
+
+    cv = {entry["cv_name"]: entry["cv_value"] for entry in row["cv_params"]}
+    assert {name: float(cv[name]) for name in cv if name.startswith(("diann_fwhm", "diann_profile"))} == pytest.approx(
+        {
+            "diann_fwhm": 0.12,
+            "diann_fwhm_dp": 4.0,
+            "diann_profile_before": 0.1,
+            "diann_profile_hm": 0.5,
+            "diann_profile_after": 0.2,
+        }
+    )
+
+    intensities = {entry["intensity_name"]: entry["intensity_value"] for entry in row["additional_intensities"][0]["intensities"]}
+    assert {name: intensities[name] for name in intensities if name.startswith("ms1_isotope")} == {
+        "ms1_isotope_0": 10.0,
+        "ms1_isotope_1": 20.0,
+        "ms1_isotope_2": 30.0,
+        "ms1_isotope_3": 40.0,
+    }
+
+
+def test_diann_2_8_enterprise_pg_empirical_qualities_are_scores(tmp_path):
+    """Enterprise PG/Genes MaxLFQ empirical qualities become pg additional_scores (bigbio/qpx#422)."""
+    row = _diann_row(
+        **{
+            "PG.MaxLFQ.Empirical.Quality": 0.7,
+            "Genes.MaxLFQ.Empirical.Quality": 0.6,
+            "Genes.MaxLFQ.Empirical.Unique.Quality": 0.5,
+        }
+    )
+
+    out = _pg_rows_single_run(tmp_path, [row])
+
+    scores = {entry["score_name"]: entry["score_value"] for entry in out[0]["additional_scores"]}
+    assert scores["pg_maxlfq_empirical_quality"] == pytest.approx(0.7)
+    assert scores["genes_maxlfq_empirical_quality"] == pytest.approx(0.6)
+    assert scores["genes_maxlfq_empirical_unique_quality"] == pytest.approx(0.5)

@@ -26,10 +26,22 @@ _CHANNEL_SCORES = {
     "protein_qvalue": False,
     "pg_maxlfq_quality": True,
     "genes_maxlfq_quality": True,
+    "pg_maxlfq_empirical_quality": True,
+    "genes_maxlfq_empirical_quality": True,
+    "genes_maxlfq_empirical_unique_quality": True,
 }
 
 # Protein-group scores carried in additional_scores (pg.md); pg_qvalue is the flat column only.
-_ADDITIONAL_SCORES = ("pg_pep", "lib_pg_qvalue", "protein_qvalue", "pg_maxlfq_quality", "genes_maxlfq_quality")
+_ADDITIONAL_SCORES = (
+    "pg_pep",
+    "lib_pg_qvalue",
+    "protein_qvalue",
+    "pg_maxlfq_quality",
+    "genes_maxlfq_quality",
+    "pg_maxlfq_empirical_quality",
+    "genes_maxlfq_empirical_quality",
+    "genes_maxlfq_empirical_unique_quality",
+)
 
 # Additional protein-group quantities and their intensity names (pg.md). PG.MaxLFQ
 # ("lfq") is the primary intensity instead when the report has no PG.Quantity.
