@@ -33,12 +33,12 @@ _SCORE_MAPPINGS = [
     ("Peptidoform.Q.Value", "diann_peptidoform_qvalue", False),
     ("Global.Peptidoform.Q.Value", "diann_global_peptidoform_qvalue", False),
     ("Lib.Peptidoform.Q.Value", "diann_lib_peptidoform_qvalue", False),
-    # DIA-NN 2.8: MS1-level confidence of DDA runs, and the empirical quantity quality
+    # MS1-level confidence of DDA runs (DDA reports only), and the QuantUMS empirical quantity quality
     ("Ms1.Q.Value", "diann_ms1_qvalue", False),
     ("Global.Ms1.Q.Value", "diann_global_ms1_qvalue", False),
     ("Global.Ms1.Quality", "diann_global_ms1_quality", True),
     ("Empirical.Quality", "diann_empirical_quality", True),
-    # DIA-NN 2.8 --export-quant: scores of the MS1 isotopic peaks 0-3
+    # --export-quant: quality scores of the MS1 isotopic peaks 0-3
     *((f"Ms1.{n}.Score", f"diann_ms1_isotope_{n}_score", True) for n in range(4)),
 ]
 
@@ -52,7 +52,7 @@ _CV_MAPPINGS = [
     ("Precursor.Lib.Index", "diann_precursor_lib_index"),
     ("FWHM", "diann_fwhm"),
     ("FWHM.DP", "diann_fwhm_dp"),
-    # DIA-NN 2.8 Enterprise: elution profile of the precursor peak
+    # Enterprise: elution profile of the precursor peak
     ("Profile.Before", "diann_profile_before"),
     ("Profile.HM", "diann_profile_hm"),
     ("Profile.After", "diann_profile_after"),
@@ -68,6 +68,10 @@ _TYPED_SCORES = ("precursor_qvalue", "global_qvalue")
 # own and a 0 is written as null (or left out of cv_params).
 _ION_MOBILITY_FIELDS = ("ion_mobility", "ion_mobility_start", "ion_mobility_stop")
 _ION_MOBILITY_CV_COLUMNS = frozenset({"Predicted.IM", "Predicted.iIM", "iIM"})
+
+# FWHM is a peak width in the report's RT unit (minutes); cv_params holds it in
+# seconds, as the rt fields are.
+_RT_CV_COLUMNS = frozenset({"FWHM"})
 
 
 _RT_SECONDS_FACTOR = 60.0
@@ -607,7 +611,7 @@ def _aggregate_channel_rows_sql(row_sql: str, target_schema: pa.Schema) -> str:
 def _build_additional_intensities_sql(r: dict, _has, label_expr: str = "'LFQ'") -> str:
     """Build SQL for the additional_intensities nested column."""
     candidates = [("PG.MaxLFQ", "pg_maxlfq")]
-    # Precursor.Translated and Ms1.Translated are in DIA-NN 1.8 reports; Ms1.0-3 in DIA-NN 2.8 --export-quant reports.
+    # Precursor.Translated and Ms1.Translated are in DIA-NN 1.8 reports; Ms1.0-3 in --export-quant reports.
     for name in (
         "normalize_intensity",
         "ms1_area",
@@ -668,6 +672,7 @@ def _build_cv_params_sql(_has, params: pa.StructType) -> str:
     """Build the cv_params column in the writer's fixed struct *params*, a field per cv param.
 
     ``Quantity.Quality`` is the score ``diann_quantity_quality``, so it is not repeated here.
+    ``FWHM`` is written in seconds, as ``rt`` is.
     """
     columns = {cv_name: diann_col for diann_col, cv_name in _CV_MAPPINGS}
     fields, checks = [], []
@@ -679,6 +684,9 @@ def _build_cv_params_sql(_has, params: pa.StructType) -> str:
             if diann_col in _ION_MOBILITY_CV_COLUMNS:
                 chk = f'({chk} AND TRY_CAST(r."{diann_col}" AS DOUBLE) IS DISTINCT FROM 0)'
             checks.append(chk)
-            value = f'CASE WHEN {chk} THEN CAST(r."{diann_col}" AS VARCHAR) END'
+            source = f'r."{diann_col}"'
+            if diann_col in _RT_CV_COLUMNS:
+                source = f"CAST(CAST({source} AS DOUBLE) * {_RT_SECONDS_FACTOR} AS FLOAT)"
+            value = f"CASE WHEN {chk} THEN CAST({source} AS VARCHAR) END"
         fields.append(f"{validate_identifier(field.name)} := {value}")
     return _fixed_struct_sql("cv_params", fields, checks)

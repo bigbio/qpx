@@ -268,9 +268,10 @@ The following score names are commonly used in `additional_scores` for the PG vi
 | `top_peptide_probability` | FragPipe | higher is better | Highest PeptideProphet probability among peptides |
 | `pg_maxlfq_quality` | DIA-NN | higher is better | QuantUMS quality for PG.MaxLFQ estimate |
 | `genes_maxlfq_quality` | DIA-NN | higher is better | QuantUMS quality for gene-level MaxLFQ |
-| `pg_maxlfq_empirical_quality` | DIA-NN 2.8 Enterprise | higher is better | Empirical quality of the PG.MaxLFQ estimate |
-| `genes_maxlfq_empirical_quality` | DIA-NN 2.8 Enterprise | higher is better | Empirical quality of the gene-level MaxLFQ estimate |
-| `genes_maxlfq_empirical_unique_quality` | DIA-NN 2.8 Enterprise | higher is better | Empirical quality of the gene-level MaxLFQ estimate from unique peptides |
+| `genes_maxlfq_unique_quality` | DIA-NN | higher is better | QuantUMS quality for gene-level MaxLFQ from proteotypic precursors |
+| `pg_maxlfq_empirical_quality` | DIA-NN Enterprise | higher is better | Empirical quality of the PG.MaxLFQ estimate |
+| `genes_maxlfq_empirical_quality` | DIA-NN Enterprise | higher is better | Empirical quality of the gene-level MaxLFQ estimate |
+| `genes_maxlfq_empirical_unique_quality` | DIA-NN Enterprise | higher is better | Empirical quality of the gene-level MaxLFQ estimate from unique peptides |
 | `pg_pep` | DIA-NN | lower is better | Posterior error probability at the protein group level |
 | `lib_pg_qvalue` | DIA-NN | lower is better | Library protein group q-value |
 | `protein_qvalue` | DIA-NN | lower is better | Unique protein q-value (proteotypic evidence) |
@@ -372,9 +373,10 @@ DIA-NN's main report is precursor-level. PG-level columns (`PG.*`, `Genes.*`) ar
     | `Lib.PG.Q.Value` | `additional_scores` → `lib_pg_qvalue` | Library PG q-value |
     | `Protein.Q.Value` | `additional_scores` → `protein_qvalue` | Unique protein q-value |
     | `Genes.MaxLFQ.Quality` | `additional_scores` → `genes_maxlfq_quality` | |
-    | `PG.MaxLFQ.Empirical.Quality` | `additional_scores` → `pg_maxlfq_empirical_quality` | DIA-NN 2.8 Enterprise |
-    | `Genes.MaxLFQ.Empirical.Quality` | `additional_scores` → `genes_maxlfq_empirical_quality` | DIA-NN 2.8 Enterprise |
-    | `Genes.MaxLFQ.Empirical.Unique.Quality` | `additional_scores` → `genes_maxlfq_empirical_unique_quality` | DIA-NN 2.8 Enterprise |
+    | `Genes.MaxLFQ.Unique.Quality` | `additional_scores` → `genes_maxlfq_unique_quality` | |
+    | `PG.MaxLFQ.Empirical.Quality` | `additional_scores` → `pg_maxlfq_empirical_quality` | DIA-NN Enterprise |
+    | `Genes.MaxLFQ.Empirical.Quality` | `additional_scores` → `genes_maxlfq_empirical_quality` | DIA-NN Enterprise |
+    | `Genes.MaxLFQ.Empirical.Unique.Quality` | `additional_scores` → `genes_maxlfq_empirical_unique_quality` | DIA-NN Enterprise |
 
 ### FragPipe (`combined_protein.tsv`)
 

@@ -2245,11 +2245,13 @@ def test_diann_provenance_credits_the_fragments_to_dia_nn(tmp_path):
 
 
 def test_diann_2_8_feature_columns_become_scores_cv_params_and_isotope_intensities(tmp_path):
-    """DIA-NN 2.8.0 columns are carried instead of dropped (bigbio/qpx#422).
+    """Columns of a DIA-NN 2.8.0 report are carried instead of dropped (bigbio/qpx#422).
 
-    MS1 q-values (DDA), Empirical.Quality, FWHM.DP and the Enterprise peak
-    profile go to additional_scores / cv_params; --export-quant MS1 isotope
-    areas Ms1.0..3 become additional intensities and their scores scores.
+    MS1 q-values (DDA), Empirical.Quality, FWHM, FWHM.DP and the Enterprise
+    peak profile go to additional_scores / cv_params, FWHM in seconds as rt;
+    the --export-quant per-isotope MS1 intensities Ms1.0..3 become additional
+    intensities and their scores scores. The ontology names each cv param's
+    report column.
     """
     quantified, _ = _two_precursor_report_rows()
     quantified.update(
@@ -2280,7 +2282,7 @@ def test_diann_2_8_feature_columns_become_scores_cv_params_and_isotope_intensiti
     cv = {entry["cv_name"]: entry["cv_value"] for entry in row["cv_params"]}
     assert {name: float(cv[name]) for name in cv if name.startswith(("diann_fwhm", "diann_profile"))} == pytest.approx(
         {
-            "diann_fwhm": 0.12,
+            "diann_fwhm": 7.2,  # 0.12 min
             "diann_fwhm_dp": 4.0,
             "diann_profile_before": 0.1,
             "diann_profile_hm": 0.5,
@@ -2294,6 +2296,22 @@ def test_diann_2_8_feature_columns_become_scores_cv_params_and_isotope_intensiti
         "ms1_isotope_1": 20.0,
         "ms1_isotope_2": 30.0,
         "ms1_isotope_3": 40.0,
+    }
+
+    from qpx.converters.base import resolve_columns
+    from qpx.converters.mappings import get_field_mappings
+    from qpx.core.scores import field_ontology_entries
+
+    resolved = resolve_columns(get_field_mappings("diann", "feature"), list(quantified))
+    entries = field_ontology_entries(view="feature", resolved_mappings=resolved, tool_name="DIA-NN")
+    assert {
+        e["field_name"]: e["source_column_name"] for e in entries if e["field_name"].startswith(("diann_fwhm", "diann_profile"))
+    } == {
+        "diann_fwhm": "FWHM",
+        "diann_fwhm_dp": "FWHM.DP",
+        "diann_profile_before": "Profile.Before",
+        "diann_profile_hm": "Profile.HM",
+        "diann_profile_after": "Profile.After",
     }
 
 

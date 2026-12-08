@@ -54,6 +54,7 @@ FIXED_STRUCT_TABLES = {
                 {"name": "protein_qvalue", "higher_better": False},
                 {"name": "pg_maxlfq_quality", "higher_better": True},
                 {"name": "genes_maxlfq_quality", "higher_better": True},
+                {"name": "genes_maxlfq_unique_quality", "higher_better": True},
                 {"name": "pg_maxlfq_empirical_quality", "higher_better": True},
                 {"name": "genes_maxlfq_empirical_quality", "higher_better": True},
                 {"name": "genes_maxlfq_empirical_unique_quality", "higher_better": True},
