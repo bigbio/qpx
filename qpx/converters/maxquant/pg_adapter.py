@@ -232,7 +232,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         self._resolved = resolve_columns(_PG_MAP, actual_cols)
 
         # Step 3: Load SDRF mapping and the SILAC labels
-        self._run_labels, experiment_type, channels = self._load_sdrf(sdrf_path, actual_cols)
+        self._run_labels, experiment_type, channels = self.load_sdrf(sdrf_path, actual_cols)
         self._multiplet = multiplet_labels(ratio_letters(actual_cols), self._run_labels, experiment_type)
 
         # Step 4: Detect intensity columns in the data, and require every
@@ -282,7 +282,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         if not experiment_runs:
             raise ValueError("Sites.txt names experiments, not runs: convert it with --evidence-file or --sdrf-file")
         for path in sites_files:
-            convert_sites_file(Path(path), experiment_runs, lambda columns: self._load_sdrf(sdrf, columns), writer)
+            convert_sites_file(Path(path), experiment_runs, lambda columns: self.load_sdrf(sdrf, columns), writer)
 
     def _build_experiment_to_runs(self, evidence_path: Optional[str]) -> dict[str, list[str]]:
         """Each MaxQuant *Experiment* of the evidence.txt at *evidence_path* and its raw files; empty without one.

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **`convert maxquant` stops when the reporter columns cannot place the SDRF channels.** When the SDRF labels are neither one per `Reporter intensity` column nor channels of a plex with as many channels as the table has reporter columns, such as the eleven TMT11 labels for a MaxQuant run set up with eight of them, the conversion fails before any view is written. It used to warn and read each label from the column of its position in the SDRF's plex, which put each of the eight channels of that run on another channel's label. List in the SDRF only the channels MaxQuant was set up with.
+
+### Fixed
+
+- **`convert maxquant` TMT6 labels in a larger plex's table** — TMT6 labels in a ten- or eleven-column table read columns 1 to 6, so `TMT128`, `TMT129`, `TMT130` and `TMT131` took the intensities of `TMT127C`, `TMT128N`, `TMT128C` and `TMT129N`. Each label now reads the channel of its reporter mass (`TMT128` is `TMT128C`, column 5), as TMT10's `TMT131` reads `TMT131N` of an eleven-column table.
+
 ## [1.4.0] - 2026-12-09
 
 ### Added

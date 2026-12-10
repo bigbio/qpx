@@ -32,6 +32,16 @@ CASES = [
     ("itraq8_partial", ITRAQ8, ITRAQ4, 1),
     # Eight TMT11 channels in eight columns, as in PXD014145: no plex has eight channels.
     ("tmt11_set_up_partial", TMT11[3:], TMT11[3:], 0),
+    # A TMT10 SDRF on a TMT11 setup: TMT131 has the reporter mass of TMT11's TMT131N, column 10.
+    ("tmt10_set_up_as_tmt11", TMT10 + ["TMT131C"], TMT10, 0),
+    # A TMT6 SDRF on a TMT10 setup: TMT127 to TMT131 have the reporter masses of TMT10's
+    # TMT127N, TMT128C, TMT129N, TMT130C and TMT131, so they read columns 2, 5, 6, 9 and 10.
+    (
+        "tmt6_set_up_as_tmt10",
+        ["TMT126", "TMT127", "TMT127C", "TMT128N", "TMT128", "TMT129", "TMT129C", "TMT130N", "TMT130", "TMT131"],
+        TMT6,
+        0,
+    ),
 ]
 
 _EVIDENCE_COLUMNS = [
@@ -209,19 +219,30 @@ def test_reporter_columns_without_sdrf_warn(tmp_path, caplog):
 
 
 @pytest.mark.parametrize(
-    ("family", "labels", "n_columns", "warns"),
-    [
-        ("TMT", TMT6, 10, True),
-        ("TMT", ["TMT126", "TMT131"], 11, True),
-        ("TMT", TMT10, 10, False),
-        ("iTRAQ", ITRAQ4, 8, False),
-    ],
-    ids=["tmt6_in_10_columns", "tmt6_in_11_columns", "tmt10", "itraq4_in_itraq8"],
+    ("labels", "n_columns"),
+    [(TMT11, 8), (TMT11, 10), (TMT10[:6], 8)],
+    ids=["tmt11_in_8_columns", "tmt11_in_10_columns", "six_tmt10_channels_in_8_columns"],
 )
-def test_reporter_column_count_of_no_plex_warns(caplog, family, labels, n_columns, warns):
-    """Labels of a plex with another channel count than the table's reporter columns are mapped with a warning."""
+def test_labels_no_column_count_places_fail(labels, n_columns):
+    """Labels neither one per reporter column nor of a plex of that many channels fail: which column holds which is unknown."""
     from qpx.converters.channel_labels import plex_for_columns
 
-    with caplog.at_level("WARNING"):
-        plex_for_columns(family, set(labels), n_columns)
-    assert (f"has {n_columns} reporter columns" in caplog.text) is warns
+    with pytest.raises(ValueError, match=f"has {n_columns} reporter columns"):
+        plex_for_columns("TMT", set(labels), n_columns)
+
+
+@pytest.mark.parametrize("views", ["feature", "pg"])
+def test_unplaceable_labels_fail_before_writing(tmp_path, views):
+    """Eleven TMT11 labels in eight reporter columns stop the conversion before any view is written."""
+    from qpx.converters.maxquant.converter import MaxQuantConverter
+    from qpx.core.constants import PG
+
+    evidence, protein_groups, sdrf = _write_inputs(tmp_path, TMT11[3:], TMT11, 0)
+    inputs = {
+        "feature": {"evidence_file": str(evidence)},
+        "pg": {"protein_groups_file": str(protein_groups), "structures": [PG]},
+    }[views]
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="has 8 reporter columns"):
+        MaxQuantConverter().convert(output_folder=str(out), sdrf_file=str(sdrf), **inputs)
+    assert list(out.glob("*.parquet")) == []
