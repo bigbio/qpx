@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **`convert maxquant` TMT6 labels in a larger plex's table** — TMT6 labels in a ten- or eleven-column table read columns 1 to 6, so `TMT128`, `TMT129`, `TMT130` and `TMT131` took the intensities of `TMT127C`, `TMT128N`, `TMT128C` and `TMT129N`. Each label now reads the channel of its reporter mass (`TMT128` is `TMT128C`, column 5), as TMT10's `TMT131` reads `TMT131N` of an eleven-column table.
+- **DIA-NN ontology rows of scores and additional intensities name their report column** — the DIA-NN scores in `additional_scores` (`diann_cscore`, pg `protein_qvalue` and the others), `feature.pg_maxlfq` and the pg additional intensities (`maxlfq`, `normalize_intensity`, `genes_quantity` and the others) had no `source_column_name` or `source_tool` in `ontology.parquet`: the column mappings named them by names the views do not write. They now name the DIA-NN column (`CScore`, `Protein.Q.Value`, `PG.MaxLFQ`, `Genes.Quantity`). Only the ontology view changes.
 
 ## [1.4.0] - 2026-12-09
 
