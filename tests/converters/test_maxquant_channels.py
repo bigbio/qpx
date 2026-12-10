@@ -231,17 +231,35 @@ def test_labels_no_column_count_places_fail(labels, n_columns):
         plex_for_columns("TMT", set(labels), n_columns)
 
 
-@pytest.mark.parametrize("views", ["feature", "pg"])
-def test_unplaceable_labels_fail_before_writing(tmp_path, views):
-    """Eleven TMT11 labels in eight reporter columns stop the conversion before any view is written."""
-    from qpx.converters.maxquant.converter import MaxQuantConverter
-    from qpx.core.constants import PG
+@pytest.mark.parametrize("eight_columns", ["feature", "pg", "pg_beside_feature", "sites_beside_feature"])
+def test_unplaceable_labels_fail_before_writing(tmp_path, eight_columns):
+    """Eleven TMT11 labels and a table of eight reporter columns stop the conversion before any view is written.
 
-    evidence, protein_groups, sdrf = _write_inputs(tmp_path, TMT11[3:], TMT11, 0)
+    Every table to be read is checked first: protein groups or sites converted after valid features fail first too.
+    """
+    from qpx.converters.maxquant.converter import MaxQuantConverter
+    from qpx.core.constants import FEATURE, PG
+
+    evidence, protein_groups, sdrf = _write_inputs(tmp_path, TMT11, TMT11, 0)
+    evidence_8 = _write_tsv(tmp_path / "evidence_8.txt", list(zip(_EVIDENCE_COLUMNS, _EVIDENCE_VALUES)) + _reporter(8, 0))
+    pg_head = [("Protein IDs", "P1"), ("Majority protein IDs", "P1"), ("MS/MS count EXP1", "3")]
+    protein_groups_8 = _write_tsv(tmp_path / "proteinGroups_8.txt", pg_head + _reporter(8, 0, " EXP1"))
+    corrected = [pair for pair in _reporter(8, 0, " EXP1") if "corrected" in pair[0]]
+    sites_8 = _write_tsv(tmp_path / "Phospho (STY)Sites.txt", [("Protein", "P1"), ("Position", "12"), *corrected])
     inputs = {
-        "feature": {"evidence_file": str(evidence)},
-        "pg": {"protein_groups_file": str(protein_groups), "structures": [PG]},
-    }[views]
+        "feature": {"evidence_file": str(evidence_8)},
+        "pg": {"protein_groups_file": str(protein_groups_8), "structures": [PG]},
+        "pg_beside_feature": {
+            "evidence_file": str(evidence),
+            "protein_groups_file": str(protein_groups_8),
+            "structures": [FEATURE, PG],
+        },
+        "sites_beside_feature": {
+            "evidence_file": str(evidence),
+            "protein_groups_file": str(protein_groups),
+            "sites_files": [str(sites_8)],
+        },
+    }[eight_columns]
     out = tmp_path / "out"
     with pytest.raises(ValueError, match="has 8 reporter columns"):
         MaxQuantConverter().convert(output_folder=str(out), sdrf_file=str(sdrf), **inputs)

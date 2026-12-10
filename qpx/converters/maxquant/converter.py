@@ -100,7 +100,7 @@ class MaxQuantConverter(BaseOrchestrator):
         pg = _wants(structures, PG, protein_groups_file)
         features = _wants(structures, FEATURE, evidence_file)
         psms = _wants(structures, PSM, msms_file)
-        self._place_channels(sdrf_file, evidence_file if features else protein_groups_file if pg else None)
+        self._place_channels(sdrf_file, features and evidence_file, pg and protein_groups_file, *sites_files)
         pg_view = partial(self._convert_pg, protein_groups_file, evidence_file, sdrf_file, output_folder / f"{prefix}.pg.parquet")
         psm_view = partial(
             self._convert_psms,
@@ -161,16 +161,17 @@ class MaxQuantConverter(BaseOrchestrator):
         self._write_conversion_metadata(output_folder, prefix, earlier, project_accession, ontology_entries)
 
     @staticmethod
-    def _place_channels(sdrf_file, reporters) -> None:
-        """Place the SDRF channels in the reporter columns of the *reporters* table, so one no column holds fails first.
+    def _place_channels(sdrf_file, *tables) -> None:
+        """Place the SDRF channels in the reporter columns of each of the *tables* to be read, so one none places fails first.
 
-        Called before any view is written; the feature and pg adapters place them again in the tables they read.
+        Called before any view is written; the adapters place them again in the tables they read. A falsy table is skipped.
         """
-        if not sdrf_file or not reporters:
+        if not sdrf_file:
             return
-        with open_decompressed(reporters) as table:
-            columns = table.readline().decode(errors="replace").rstrip("\r\n").split("\t")
-        MaxQuantBaseAdapter.load_sdrf(str(sdrf_file), columns)
+        for path in filter(None, tables):
+            with open_decompressed(path) as table:
+                columns = table.readline().decode(errors="replace").rstrip("\r\n").split("\t")
+            MaxQuantBaseAdapter.load_sdrf(str(sdrf_file), columns)
 
     def _beside(self, pool, features: bool):
         """*pool*, to load the protein groups, SDRF views and msms.txt beside the features, or None.
