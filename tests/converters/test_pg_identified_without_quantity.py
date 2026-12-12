@@ -113,6 +113,8 @@ def test_maxquant_tmt_retains_declared_labels_in_identified_unit(tmp_path):
         "Reporter intensity 1 exp1": None,
         "Reporter intensity 0 exp2": 0,
         "Reporter intensity 1 exp2": None,
+        # exp2 holds every TMT10 column, which places the channels; exp1 lacks those of channels 3 to 10.
+        **{f"Reporter intensity {n} exp2": None for n in range(2, 10)},
     }
     quantified = {**identified, "Protein IDs": "P2", "MS/MS count exp1": 0, "Reporter intensity 0 exp1": 100}
     source = _write_tsv(tmp_path / "proteinGroups.txt", [identified, quantified])

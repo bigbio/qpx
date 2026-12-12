@@ -42,6 +42,9 @@ _SCORE_MAPPINGS = [
     *((f"Ms1.{n}.Score", f"diann_ms1_isotope_{n}_score", True) for n in range(4)),
 ]
 
+# The report column of each score, the source column of its ontology row.
+SCORE_SOURCE_COLUMNS = {name: [column] for column, name, _ in _SCORE_MAPPINGS}
+
 # CV param mappings: (DIA-NN column, output cv_name)
 _CV_MAPPINGS = [
     ("Proteotypic", "proteotypic"),
