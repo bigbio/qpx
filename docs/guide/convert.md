@@ -531,6 +531,10 @@ Depending on `--view`:
 
 - **Solution**: Each `Reporter intensity N` column is read as the channel at that position of the TMT or iTRAQ plex (TMT6 to TMTpro 18, iTRAQ 4 and 8; partial plexes too) that holds all SDRF `comment[label]` values, so labels from different plexes cannot be mapped. When MaxQuant was set up with only the SDRF's channels, so that the table has one reporter column per label and no plex has that many channels (TMT128N to TMT131C of TMT11 in eight columns), the columns are those channels in plex order. Every conversion given `--sdrf-file`, a PSM-only one too, resolves the plex first and stops before writing any file.
 
+**Issue**: `The table has N reporter columns, but the SDRF labels [...] are neither one per column nor channels of a N-channel ... plex`
+
+- **Solution**: The reporter columns are the channels MaxQuant was set up with, and these SDRF labels do not say which column is which: the eleven TMT11 labels for a run set up with eight of them, say. List in the SDRF only the channels of the MaxQuant setup. A table of a larger plex than the SDRF's is read by reporter mass: TMT6 labels in ten columns read the TMT10 channels of their mass (`TMT128` is `TMT128C`, column 5), and TMT10 labels in eleven columns read columns 1 to 10. The conversion stops before writing any file.
+
 **Issue**: `proteinGroups.txt has no per-experiment intensity columns`
 
 - **Solution**: MaxQuant set up without experiment names writes only the total columns (`Intensity`, `Reporter intensity N`), the quantities of one experiment of all its raw files. Give `--evidence-file`: its raw files are the `grouped_runs` of the protein groups

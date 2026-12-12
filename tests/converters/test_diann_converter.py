@@ -1248,6 +1248,25 @@ class TestDiaNNOntologyConversion:
         assert entries[0]["source_column_name"] == "Q.Value"
         assert entries[0]["source_tool"] == "DIA-NN"
 
+    def test_copied_scores_and_intensities_name_their_report_column(self, converted_output):
+        """A score or additional intensity copied from a report column names it; a field QPX derives names none."""
+        table = pq.read_table(str(converted_output / "diann_test.ontology.parquet"))
+        rows = {(row["view"], row["field_name"]): row for row in table.to_pylist()}
+        expected = {
+            ("feature", "diann_cscore"): "CScore",
+            ("feature", "diann_lib_pg_qvalue"): "Lib.PG.Q.Value",
+            ("feature", "pg_maxlfq"): "PG.MaxLFQ",
+            ("pg", "maxlfq"): "PG.MaxLFQ",
+            ("pg", "normalize_intensity"): "PG.Normalised",
+            ("pg", "genes_maxlfq"): "Genes.MaxLFQ",
+            ("pg", "genes_quantity"): "Genes.Quantity",
+            ("pg", "protein_qvalue"): "Protein.Q.Value",
+        }
+        assert {key: (rows[key]["source_column_name"], rows[key]["source_tool"]) for key in expected} == {
+            key: (column, "DIA-NN") for key, column in expected.items()
+        }
+        assert rows[("feature", "anchor_protein")]["source_column_name"] is None
+
     def test_pg_qvalue_column_keeps_its_cv_term(self, converted_output):
         """PG.Q.Value is only the pg_qvalue column, and its row still names the PSI-MS term (#377)."""
         table = pq.read_table(str(converted_output / "diann_test.ontology.parquet"))

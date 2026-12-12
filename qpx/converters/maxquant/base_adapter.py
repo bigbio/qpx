@@ -37,7 +37,7 @@ _REPORTER_COLUMN = re.compile(r"Reporter intensity (?:corrected )?(\d+)(?: .+)?"
 class MaxQuantBaseAdapter(BaseConverter):
     """Base adapter with MaxQuant-specific loading utilities.
 
-    Subclasses inherit ``_load_sdrf()`` so the SDRF loading logic is
+    Subclasses inherit ``load_sdrf()`` so the SDRF loading logic is
     defined once rather than duplicated across the feature and PG adapters.
     """
 
@@ -295,7 +295,7 @@ class MaxQuantBaseAdapter(BaseConverter):
         return fixed
 
     @staticmethod
-    def _load_sdrf(
+    def load_sdrf(
         sdrf_path: Optional[str], columns: Iterable[str] = ()
     ) -> tuple[dict[str, set[str]], str, list[tuple[str, int]]]:
         """Load SDRF and return ``(run_labels, experiment_type, channels)``.

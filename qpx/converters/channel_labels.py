@@ -14,7 +14,6 @@ channel indices present in the data.
 
 from __future__ import annotations
 
-import logging
 import re
 from collections import defaultdict
 from functools import cache
@@ -24,8 +23,6 @@ from typing import Iterable, NamedTuple, Optional
 
 from qpx.core.files import load_yaml, run_file_stem
 from qpx.core.lazy_pandas import pd
-
-logger = logging.getLogger(__name__)
 
 _MS1_LABEL = re.compile(r"(?i)^(?:silac|dimethyl|mtraq)")
 
@@ -39,6 +36,8 @@ __all__ = [
 ]
 
 _FAMILY_PREFIX = {"TMT": "tmt", "ITRAQ": "itraq", "iTRAQ": "itraq"}
+# The TMT6 channels, and TMT10's TMT131, have the reporter mass of a larger plex's N or C isomer.
+_SAME_REPORTER = {"TMT127": "TMT127N", "TMT128": "TMT128C", "TMT129": "TMT129N", "TMT130": "TMT130C", "TMT131": "TMT131N"}
 # TMTpro-134C, iTRAQ4plex-114, "iTRAQ reagent 114"
 _REPORTER_SPELLING = re.compile(r"(?i)(TMT|iTRAQ)(?:(\d+)plex|pro)?[\s_-]*(?:reagent)?[\s_-]*(\d{3}[NC]?)")
 _BARE_REPORTER = re.compile(r"\d{3}[NC]?D?")
@@ -308,27 +307,31 @@ def plex_for_columns(family: str, labels: set[str], n_columns: int) -> dict[int,
 
     A label's position depends on the plex: ``ITRAQ114`` is channel 1 of iTRAQ4
     and channel 2 of iTRAQ8, so four labels in an 8-column table read 8-plex columns.
+    A TMT6 label, or TMT10's ``TMT131``, is the channel of the larger plex with its
+    reporter mass, so TMT10 labels in an 11-column table read columns 1 to 10.
     A table with one column per label and no plex of that size was set up with
     these channels only, which take its columns in plex order: TMT128N to TMT131C
     of TMT11 in eight columns read columns 1 to 8.
+
+    Raises:
+        ValueError: none of these places the labels, as the eleven TMT11 labels in
+            eight columns: which column holds which channel is unknown.
     """
     plex = resolve_channel_labels(family, labels)
     if not plex or not n_columns or len(plex) == n_columns:
         return plex
     for name, channels in _channel_map().labels.items():
-        if name.startswith(_FAMILY_PREFIX[family]) and len(channels) == n_columns and labels <= set(channels.values()):
-            return channels
+        if name.startswith(_FAMILY_PREFIX[family]) and len(channels) == n_columns:
+            positions = {_SAME_REPORTER.get(label, label): position for position, label in channels.items()}
+            if all(_SAME_REPORTER.get(label, label) in positions for label in labels):
+                return {positions[_SAME_REPORTER.get(label, label)]: label for label in labels}
     if len(labels) == n_columns:
         return dict(enumerate((label for _, label in sorted(plex.items()) if label in labels), start=1))
-    logger.warning(
-        "The table has %d reporter columns, but the SDRF labels %s are channels of a %d-channel %s plex; "
-        "each is read from the column of its position in that plex, so check the labels if the run used another plex",
-        n_columns,
-        sorted(labels),
-        len(plex),
-        family,
+    raise ValueError(
+        f"The table has {n_columns} reporter columns, but the SDRF labels {sorted(labels)} are neither one per column "
+        f"nor channels of a {n_columns}-channel {family} plex, so which column holds which channel is unknown; "
+        "list in the SDRF only the channels the search was set up with"
     )
-    return plex
 
 
 def _channel_indices(channel_indices: Optional[Iterable]) -> set[int]:

@@ -254,7 +254,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
 
     def _load_labels(self, sdrf_path: Optional[str], evidence_path: str, columns: set[str]) -> list[tuple[str, int]]:
         """Load the SDRF run labels, SILAC labels and fixed modifications; return the isobaric channels."""
-        self._run_labels, experiment_type, channels = self._load_sdrf(sdrf_path, columns)
+        self._run_labels, experiment_type, channels = self.load_sdrf(sdrf_path, columns)
         self._multiplet = multiplet_labels(ratio_letters(columns), self._run_labels, experiment_type)
         self._states_by_evidence = identified_states(self._conn, columns, evidence_path) if self._multiplet else {}
         self._fixed = self._fixed_mods(sdrf_path, evidence_path)
