@@ -22,6 +22,7 @@ from qpx.core.files import run_file_stem
         ("file:///data/run.part.1.mzXML", "run.part.1"),
         (r"C:\data\run.part.1.wiff", "run.part.1"),
         ("run.part.1.dia", "run.part.1"),
+        ("/data/run.part.1.mgf.gz", "run.part.1"),
         ("run.part.1", "run.part.1"),
         ("A549_R1_S2-A1_1_10090.d", "A549_R1_S2-A1_1_10090"),
         ("A549_R1_S2-A1_1_10090.d.zip", "A549_R1_S2-A1_1_10090"),
