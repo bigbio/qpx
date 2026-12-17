@@ -37,6 +37,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from qpx.converters.utils import canonical_accession
 from qpx.core.lazy_pandas import pd
 from qpx.core.protein_annotation import NO_GENE_NAME
 from qpx.core.struct_lists import file_layouts
@@ -69,6 +70,10 @@ def _parse_fasta_header(header: str) -> tuple[str, str, Optional[str]]:
         accession = name = parts[1]
     else:
         accession = name = identifier
+    # A marked entry is written with its marker (CONTAM_sp|P05787|.. -> CONTAM_P05787), not as its target
+    bare = canonical_accession(identifier)
+    if bare != identifier:
+        accession = bare
 
     match = _GENE_NAME_RE.search(header)
     gene = match.group(1) if match else None

@@ -31,6 +31,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from qpx.converters.utils import DECOY_AFFIXES, DECOY_SUFFIX
+from qpx.converters.utils import canonical_accession as bare_accession
 from qpx.core.files import sha256_file
 from qpx.core.protein_annotation import write_protein_view
 from qpx.core.protein_sequence import (
@@ -137,9 +138,12 @@ class FastaSequences:
         sequence = "".join(chunks).upper().rstrip("*")
         if not sequence:
             return
-        keys = {identifier}
+        # Converters write a marked entry with its marker (CONTAM_sp|P05787|.. -> CONTAM_P05787); its accession
+        # field is the target's, so it is not a key, as a different sequence would erase the target
+        bare = bare_accession(identifier)
+        keys = {identifier, bare}
         parts = identifier.split("|")
-        if len(parts) >= 2 and parts[1]:
+        if len(parts) >= 2 and parts[1] and bare in (identifier, parts[1]):
             keys.add(parts[1])
         for key in keys:
             if key in self._conflicting:
@@ -188,6 +192,9 @@ class FastaSequences:
         """Share an evidence key only for an unambiguous target FASTA accession."""
         if self.is_decoy(accession):
             return accession
+        bare = bare_accession(accession)
+        if bare in self._sequences:
+            return bare
         parts = accession.split("|")
         if len(parts) >= 2 and parts[1] in self._sequences:
             return parts[1]

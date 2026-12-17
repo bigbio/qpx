@@ -37,6 +37,22 @@ class TestFastaSequences:
     def test_bare_identifier_header(self, tmp_path):
         assert FastaSequences.from_path(_fasta(tmp_path, ">P12345\nMPEP\n")).get("P12345") == "MPEP"
 
+    @pytest.mark.parametrize(
+        ("header", "bare"),
+        [("CONTAM_sp|P05787|K2C8_HUMAN", "CONTAM_P05787"), ("CONTAM_sp|CONTAM_P02768|ALBU_HUMAN", "CONTAM_P02768")],
+    )
+    def test_contaminant_reachable_by_the_bare_accession_converters_write(self, tmp_path, header, bare):
+        """Converters keep the contaminant marker on the bare accession; the FASTA must resolve it."""
+        fasta = FastaSequences.from_path(_fasta(tmp_path, f">{header}\nMPEP\n"))
+        assert fasta.get(bare) == "MPEP"
+        assert fasta.canonical_accession(header) == fasta.canonical_accession(bare) == bare
+
+    def test_a_contaminant_does_not_erase_its_target(self, tmp_path):
+        """A contaminant copy with another sequence shares the target's accession field."""
+        fasta = FastaSequences.from_path(_fasta(tmp_path, ">sp|P05787|K2C8_HUMAN\nMPEP\n>CONTAM_sp|P05787|K2C8_HUMAN\nMKKK\n"))
+        assert fasta.get("P05787") == "MPEP"
+        assert fasta.get("CONTAM_P05787") == "MKKK"
+
     def test_decoy_entries_do_not_erase_the_target(self, tmp_path):
         """DECOY_sp|P12345|.. shares the accession field with the target; indexing it
         would turn P12345 into a conflict and lose the real sequence."""
@@ -115,6 +131,28 @@ def test_fills_pg_properties_and_feature_positions(dataset_dir, tmp_path):
     # Its group's protein does not contain it: no position from another protein.
     assert features["THIRDPEP"]["pg_positions"] is None
     assert [r["feature_id"] for r in _rows(dataset_dir, "feature")] == before_ids
+
+
+def test_fills_a_contaminant_written_with_its_marker(dataset_dir, tmp_path):
+    """Positions and coverage reach CONTAM_P05787, and its target keeps its own sequence."""
+    from qpx.writers import FeatureWriter, PgWriter
+    from tests.conftest import make_feature_record, make_pg_record
+
+    contaminant = "CONTAM_P05787"
+    feature = make_feature_record(sequence="PEPTIDEK", anchor_protein=contaminant)
+    feature["pg_accessions"] = [{"accession": contaminant, "start": None, "end": None}]
+    with FeatureWriter(dataset_dir / "exp.feature.parquet") as writer:
+        writer.write_batch([feature])
+    with PgWriter(dataset_dir / "exp.pg.parquet") as writer:
+        writer.write_batch([make_pg_record(anchor_protein=anchor, pg_accessions=[anchor]) for anchor in (contaminant, "P05787")])
+    fasta = _fasta(tmp_path, f">sp|P05787|K2C8_HUMAN\n{P67890}\n>CONTAM_sp|P05787|K2C8_HUMAN\n{P12345}\n")
+
+    _run(dataset_dir, fasta, "--in-place")
+
+    assert _rows(dataset_dir, "feature")[0]["pg_positions"] == [{"protein_accession": contaminant, "start": 2, "end": 9}]
+    pg = {row["anchor_protein"]: row for row in _rows(dataset_dir, "pg")}
+    assert pg[contaminant]["sequence_coverage"] == pytest.approx(100 * 8 / 22, rel=1e-5)
+    assert pg["P05787"]["molecular_weight"] > 0
 
 
 def test_keeps_the_qpx_footer_identity(dataset_dir, tmp_path):
