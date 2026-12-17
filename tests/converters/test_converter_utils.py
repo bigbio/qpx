@@ -247,6 +247,7 @@ class TestStripUniprotPrefix:
             ("P55011", "P55011"),  # bare accession untouched
             ("CON__P1", "CON__P1"),  # contaminant prefix, no sp|/tr| -> verbatim
             ("REV__sp|P55011|N", "REV__P55011"),  # the decoy marker stays on the bare accession
+            ("XXX_sp|P04066|FUCO_HUMAN", "XXX_P04066"),  # the MS-GF+ and andes decoy marker
             ("CONTAM_sp|CONTAM_P02768|N", "CONTAM_P02768"),  # the marker is not doubled
             ("sp|Cont_Q7SIH1|A2MG_BOVIN", "Cont_Q7SIH1"),  # the quantms contaminant marker
             ("sp|MYPROT1|X_HUMAN", "sp|MYPROT1|X_HUMAN"),  # not a UniProtKB accession -> verbatim

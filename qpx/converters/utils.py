@@ -72,7 +72,7 @@ _UNIPROT_ID = re.compile(r"^(?P<marker>[A-Za-z]+_{1,2})?(?:sp|tr)\|(?P<accession
 # A UniProtKB accession, optionally an isoform, behind the decoy, contaminant or entrapment marker of its
 # database; quantms writes ``Cont_`` in any case, as is_contaminant_accession reads it.
 _UNIPROT_ACCESSION = re.compile(
-    r"^(?:DECOY_|REV__|rev_)?(?:CONTAM_|ENTRAP_|(?i:CONT_))?"
+    r"^(?:DECOY_|REV__|rev_|XXX_)?(?:CONTAM_|ENTRAP_|(?i:CONT_))?"
     r"(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-\d+)?$"
 )
 
@@ -81,7 +81,8 @@ def canonical_accession(accession: str) -> str:
     """Return the accession of a UniProt ``db|ACCESSION|NAME`` id, keeping a decoy or contaminant marker.
 
     ``sp|P55011|S12A2_HUMAN`` -> ``P55011``; ``REV__sp|Q00402|NUM1_YEAST`` ->
-    ``REV__Q00402``; ``CONTAM_sp|CONTAM_P02768|ALBU_HUMAN`` -> ``CONTAM_P02768``.
+    ``REV__Q00402``; ``XXX_sp|P04066|FUCO_HUMAN`` (MS-GF+ and andes decoys) -> ``XXX_P04066``;
+    ``CONTAM_sp|CONTAM_P02768|ALBU_HUMAN`` -> ``CONTAM_P02768``.
     Any other id, including a ``sp|``/``tr|`` header whose accession is not a
     UniProtKB accession and a decoy marked by a suffix, as ``tr|A9ET61|A9ET61_SORC5_rev``,
     is returned unchanged. The marker stays so that a decoy
