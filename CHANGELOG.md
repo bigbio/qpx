@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`validate` fraction order of identification-only protein groups** — the `grouped_runs` of a pg row without a label, which names the runs its group was identified in, was checked for fraction order like a quantification unit. andes lists the runs of every plex of a search there (fractions 1 to 12 of one plex, then of the other), so `--conformance` failed. Only rows with a label are checked now.
 - **`migrate` of an empty view** — a feature or psm file without rows, as andes writes for a quantification that kept none, stopped `qpxc migrate` with `FileNotFoundError`: no rows write no file, which the migration then read. The view is now left out.
 - **Run names of gzipped MGF files** — `run.mgf.gz` kept `.mgf.gz` in `run_file_name` while `run.mzML.gz` lost its suffix. Both are now `run`.
 - **`XXX_` decoy accessions take their canonical form** — UniProt decoys marked `XXX_`, as MS-GF+ and andes write them (`XXX_sp|P04066|FUCO_HUMAN`), kept the whole header in `protein_accessions`, `pg_accessions` and `anchor_protein`. They now take the accession with the marker, `XXX_P04066`, as `DECOY_`, `REV__` and `rev_` decoys already did.

@@ -243,13 +243,15 @@ def _skipped_check_reason(exc: duckdb.Error) -> str:
 
 
 # Multi-run units whose grouped_runs are not stored in ascending numeric
-# fraction order; units with a run that has no numeric fraction are skipped.
+# fraction order; units with a run that has no numeric fraction are skipped. Only
+# rows with a label are quantification units: an identification-only row names
+# the runs the group was found in, as andes's name the runs of several plexes.
 _FRACTION_ORDER_SQL = """
                 WITH members AS (
                     SELECT grouped_runs,
                            unnest(grouped_runs) AS run_file_name,
                            unnest(range(len(grouped_runs))) AS position
-                    FROM (SELECT DISTINCT grouped_runs FROM pg WHERE len(grouped_runs) > 1)
+                    FROM (SELECT DISTINCT grouped_runs FROM pg WHERE len(grouped_runs) > 1 AND label IS NOT NULL)
                 ),
                 fractions AS (
                     SELECT m.grouped_runs,

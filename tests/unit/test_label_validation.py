@@ -68,16 +68,30 @@ def test_psm_label_outside_identified_labels(tmp_path):
     assert strict_issue.severity == "error"
 
 
-@pytest.mark.parametrize(("grouped_runs", "flagged"), [(["run_02", "run_10"], False), (["run_10", "run_02"], True)])
-def test_grouped_runs_follow_the_fraction_order(tmp_path, grouped_runs, flagged):
-    """grouped_runs is stored in fraction order, compared as numbers (fraction 10 after fraction 2)."""
+@pytest.mark.parametrize(
+    ("grouped_runs", "quantified", "flagged"),
+    [
+        (["run_02", "run_10"], True, False),
+        (["run_10", "run_02"], True, True),
+        (["run_10", "run_02", "run_02b"], True, True),
+        (["run_10", "run_02"], False, False),
+    ],
+)
+def test_grouped_runs_follow_the_fraction_order(tmp_path, grouped_runs, quantified, flagged):
+    """grouped_runs is stored in fraction order, compared as numbers (fraction 10 after fraction 2).
+
+    A technical replicate repeats a fraction and is still ordered; an identification-only row
+    (no label) names the runs its group was found in, which need not be one sample's fractions.
+    """
     runs = []
-    for name, fraction in (("run_02", "2"), ("run_10", "10")):
+    for name, fraction in (("run_02", "2"), ("run_10", "10"), ("run_02b", "2")):
         run = make_run_record(run_accession=name, run_file_name=name)
         run["fraction"] = fraction
         runs.append(run)
     pg = make_pg_record()
     pg["grouped_runs"] = grouped_runs
+    if not quantified:
+        pg["intensities"] = None
     with RunWriter(tmp_path / "exp.run.parquet") as w:
         w.write_batch(runs)
     with PgWriter(tmp_path / "exp.pg.parquet") as w:
