@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `qpxc convert andes` reads the directory [andes](https://github.com/bigbio/andes) writes with `--output-parquet`. `psms.parquet` becomes the psm view: the run is each hit's spectrum file, the scan every number of its native id, the hit's position among those andes writes for its spectrum the `rank` score, `missed_cleavages` follows andes' cleavage rules, the predicted retention time is converted from minutes to seconds, and the IPF site probabilities of `--localize ipf` become `modification_candidates`. `quantms.feature.parquet` and `quantms.pg.parquet` are brought to the current specification, with the reporter scan, its MS level and purity and, with `--mbr`, the identification type and transfer q-value in their fields and andes' other `--mbr` columns as scores and cv parameters. andes features name their PSMs by row number in `psm_ids`, and the converter writes each link as the PSM's `feature_id`. `--sdrf-file` writes the sample and run views. `qpxc migrate` now warns when it drops the `psm_ids` of features in a dataset without a psm view, as in an andes directory.
+
 ### Changed
 
 - **`convert maxquant` stops when the reporter columns cannot place the SDRF channels.** When the SDRF labels are neither one per `Reporter intensity` column nor channels of a plex with as many channels as the table has reporter columns, such as the eleven TMT11 labels for a MaxQuant run set up with eight of them, the conversion fails before any view is written. It used to warn and read each label from the column of its position in the SDRF's plex, which put each of the eight channels of that run on another channel's label. List in the SDRF only the channels MaxQuant was set up with.

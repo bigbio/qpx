@@ -67,7 +67,7 @@ _REPEATED_CELLS_SQL = """
 
 # Why a sample has several quantification units, for the design_matrix error.
 # Converters that write a pg row per raw file (grouped_runs holds one run: CDAP,
-# Spectronaut) leave each fraction of a sample a protein unit of its own that
+# Spectronaut, andes) leave each fraction of a sample a protein unit of its own that
 # holds part of the sample's quantity; peptide units join such fractions.
 _REPEATED_UNIT_CAUSES = (
     "technical replicates",
@@ -76,7 +76,7 @@ _REPEATED_UNIT_CAUSES = (
 )
 _PER_FRACTION_PG_CAUSE = (
     "fractions whose pg rows name only their own run in grouped_runs "
-    "(CDAP, Spectronaut; agg='sum' adds up their partial quantities)"
+    "(CDAP, Spectronaut, andes; agg='sum' adds up their partial quantities)"
 )
 
 

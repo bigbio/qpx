@@ -14,6 +14,7 @@ This page lists which QPX data views each converter produces and explains the so
 | **OpenMS consensusXML** | Yes | Yes | Yes | No | If SDRF | If SDRF | Yes | If terms | Yes | No |
 | **CDAP** | Yes | Yes | Yes | No | No (direct CLI) | No (direct CLI) | Yes | Yes | Yes | No |
 | **mzIdentML** | Yes | No | If in file | Yes | No | No | Yes | Yes | Yes | No |
+| **andes** | Yes | If quantified | If grouped | No | If SDRF | If SDRF | Yes | Yes | Yes | No |
 | **QuantMS MSstats** | No | Yes | No | No | Yes | Yes | Yes | Yes | Yes | No |
 | **SDRF** | No | No | No | No | Yes | Yes | No | No | No | No |
 
@@ -22,6 +23,8 @@ This page lists which QPX data views each converter produces and explains the so
 - **If SDRF** — the view is produced only when an SDRF file is provided. Whether SDRF is optional or required depends on the converter; see its CLI contract below.
 - **If `Proteins`** — the view is produced when `evidence.txt` has a `Proteins` column.
 - **If terms** — the view is produced when the converter discovers resolvable ontology entries.
+- **If quantified** — the view is produced only when andes quantified the spectra, writing `quantms.feature.parquet` beside `psms.parquet`.
+- **If grouped** — the view is produced only when andes also inferred protein groups, writing `quantms.pg.parquet`.
 - **If in file** — the view is produced only when the input contains the source section (mzIdentML: a `ProteinDetectionList`).
 - **If MS2 info** — the view is produced only when `--mzml-info-folder` contains `*_ms2_info.parquet` files (quantms-utils mzML statistics run with `--ms2_file`) and the generated feature view can be read. It holds the MS2 spectra matched to features; if no spectrum matches, no file is written.
 - **CDAP sample/run** — `qpxc convert cdap` does not write these views; its `--sdrf-file` only defines quantification units. `qpxc pdc2qpx` builds them from PDC GraphQL metadata by default, including the TMT/iTRAQ channel → biological-sample mapping. Disable with `--no-metadata`.
@@ -366,6 +369,7 @@ Reporter labels come from the column (`127N` is `TMT127N`), and must match the S
 | OpenMS consensusXML | `qpxc convert openms-consensus` |
 | CDAP | `qpxc convert cdap` |
 | mzIdentML | `qpxc convert mzidentml` |
+| andes | `qpxc convert andes` |
 | QuantMS MSstats | `qpxc convert quantms-msstats` |
 | SDRF only | `qpxc convert sdrf` |
 
@@ -381,6 +385,7 @@ Reporter labels come from the column (`127N` is `TMT127N`), and must match the S
 | OpenMS consensusXML | consensusXML; optional SDRF |
 | CDAP | CPTAC CDAP `.psm` files in one study directory |
 | mzIdentML | .mzid / .mzid.gz; optional MGF file (`--mgf-path`); `--include-spectra` embeds peaks in PSM rows |
+| andes | The `--output-parquet` directory: psms.parquet, search_params.parquet and, when andes quantifies, quantms.feature.parquet and its protein groups, quantms.pg.parquet; optional SDRF |
 | QuantMS MSstats | QuantMS-generated `*_msstats_in.csv`; required SDRF |
 | SDRF | Single SDRF TSV file |
 
