@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`migrate` of an empty view** — a feature or psm file without rows, as andes writes for a quantification that kept none, stopped `qpxc migrate` with `FileNotFoundError`: no rows write no file, which the migration then read. The view is now left out.
 - **Run names of gzipped MGF files** — `run.mgf.gz` kept `.mgf.gz` in `run_file_name` while `run.mzML.gz` lost its suffix. Both are now `run`.
 - **`XXX_` decoy accessions take their canonical form** — UniProt decoys marked `XXX_`, as MS-GF+ and andes write them (`XXX_sp|P04066|FUCO_HUMAN`), kept the whole header in `protein_accessions`, `pg_accessions` and `anchor_protein`. They now take the accession with the marker, `XXX_P04066`, as `DECOY_`, `REV__` and `rev_` decoys already did.
 - **`convert maxquant` TMT6 labels in a larger plex's table** — TMT6 labels in a ten- or eleven-column table read columns 1 to 6, so `TMT128`, `TMT129`, `TMT130` and `TMT131` took the intensities of `TMT127C`, `TMT128N`, `TMT128C` and `TMT129N`. Each label now reads the channel of its reporter mass (`TMT128` is `TMT128C`, column 5), as TMT10's `TMT131` reads `TMT131N` of an eleven-column table.

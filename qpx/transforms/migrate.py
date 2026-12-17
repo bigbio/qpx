@@ -544,9 +544,17 @@ def _migrate_view(view: str, source: Path, target: Path, ids: dict[str, dict[int
     if view == "feature" and source_rows > rows:
         logger.warning("Dropped %d features of %s that hold a label twice", source_rows - rows, source.name)
     if track:
-        new_ids = pq.read_table(target, columns=[ORDINAL_IDS[view]]).column(0).to_pylist()
-        ids.setdefault(view, {}).update((old, new) for old, new in zip(old_ids, new_ids) if old is not None)
+        _track_ids(view, target, old_ids, ids)
     return rows
+
+
+def _track_ids(view: str, target: Path, old_ids: list, ids: dict[str, dict[int, int]]) -> None:
+    """Add the new id of each of *old_ids* to *ids*, read back from the rows of *target* in the same order."""
+    # A writer given no rows writes no file.
+    if not old_ids:
+        return
+    new_ids = pq.read_table(target, columns=[ORDINAL_IDS[view]]).column(0).to_pylist()
+    ids.setdefault(view, {}).update((old, new) for old, new in zip(old_ids, new_ids) if old is not None)
 
 
 def _repeated_rows(target: Path, id_field: str) -> list[int]:
@@ -597,7 +605,7 @@ def _without_repeated_ids(output: Path, files: dict[str, list[Path]], written: d
     copy shares its id with the kept one, which the references follow.
     """
     dropped = {
-        view: sum(_drop_repeated_ids(output / path.name) for path in files[view])
+        view: sum(_drop_repeated_ids(output / path.name) for path in files[view] if (output / path.name).is_file())
         for view in ("feature", "psm")
         if view in written
     }
