@@ -95,25 +95,18 @@ _LOCALIZATION_ALGORITHMS = ("Luciphor", "Ascore", "PhosphoRS", "AScore")
 def localization_scores(hit) -> tuple[list[dict] | None, dict[int, list[dict]]]:
     """Return ``(additional_scores, site_scores)`` from a hit's site-localisation UserParams.
 
-    For each known localisation algorithm present on the hit, ``<Algo>_pep_score``
-    and ``<Algo>_global_flr`` (when present) become ``additional_scores`` entries
-    (the QPX ``score`` struct); ``<Algo>_site_scores`` is parsed into
-    ``{position: [score, ...]}`` so :func:`to_modifications` can attach the
-    per-site localisation score(s) to the matching modification position.
+    For each known localisation algorithm present on the hit, ``<Algo>_pep_score``,
+    ``<Algo>_global_flr`` and ``<Algo>_local_flr`` (when present) become
+    ``additional_scores`` entries (the QPX ``score`` struct); ``<Algo>_site_scores``
+    is parsed into ``{position: [score, ...]}`` so :func:`to_modifications` can
+    attach the per-site localisation score(s) to the matching modification position.
     """
     additional: list[dict] = []
     site_scores: dict[int, list[dict]] = {}
     for algo in _LOCALIZATION_ALGORITHMS:
-        pep_key = f"{algo}_pep_score"
-        if hit.metaValueExists(pep_key):
-            additional.append(
-                {"score_name": pep_key.lower(), "score_value": float(hit.getMetaValue(pep_key)), "higher_better": None}
-            )
-        flr_key = f"{algo}_global_flr"
-        if hit.metaValueExists(flr_key):
-            additional.append(
-                {"score_name": flr_key.lower(), "score_value": float(hit.getMetaValue(flr_key)), "higher_better": None}
-            )
+        for key in (f"{algo}_pep_score", f"{algo}_global_flr", f"{algo}_local_flr"):
+            if hit.metaValueExists(key):
+                additional.append({"score_name": key.lower(), "score_value": float(hit.getMetaValue(key)), "higher_better": None})
         site_key = f"{algo}_site_scores"
         if hit.metaValueExists(site_key):
             parsed = _parse_site_scores(hit.getMetaValue(site_key))

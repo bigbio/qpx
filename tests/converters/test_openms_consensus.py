@@ -5,6 +5,8 @@ extraction runs in CI without a large fixture file and without depending on the
 pyopenms setter APIs, which differ across versions.
 """
 
+from types import SimpleNamespace
+
 import duckdb
 import pytest
 
@@ -14,6 +16,7 @@ import pyopenms as oms  # noqa: E402
 import qpx  # noqa: E402
 from qpx.converters.openms_consensus.converter import OpenMSConsensusConverter  # noqa: E402
 from qpx.converters.openms_consensus.feature_adapter import to_proforma  # noqa: E402
+from qpx.converters.openms_consensus.modifications import localization_scores  # noqa: E402
 
 
 @pytest.mark.parametrize(
@@ -27,6 +30,24 @@ from qpx.converters.openms_consensus.feature_adapter import to_proforma  # noqa:
 )
 def test_to_proforma(openms_seq, expected):
     assert to_proforma(oms.AASequence.fromString(openms_seq)) == expected
+
+
+def test_luciphor_error_rates_are_kept():
+    """The local FLR, which a site filter uses, is kept next to the global one."""
+    meta = {
+        "Luciphor_pep_score": "12.5",
+        "Luciphor_global_flr": "0.004",
+        "Luciphor_local_flr": "0.02",
+        "Luciphor_site_scores": "{4: 12.5, 6: -12.5}",
+    }
+    hit = SimpleNamespace(metaValueExists=meta.__contains__, getMetaValue=meta.__getitem__)
+    additional, site_scores = localization_scores(hit)
+    assert [(s["score_name"], s["score_value"]) for s in additional] == [
+        ("luciphor_pep_score", 12.5),
+        ("luciphor_global_flr", 0.004),
+        ("luciphor_local_flr", 0.02),
+    ]
+    assert sorted(site_scores) == [4, 6]
 
 
 # A 2-channel isobaric consensusXML written as a literal fixture: one peptide,
