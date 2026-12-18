@@ -52,6 +52,15 @@ class TestFastaSequences:
         fasta = FastaSequences.from_path(_fasta(tmp_path, ">sp|P05787|K2C8_HUMAN\nMPEP\n>CONTAM_sp|P05787|K2C8_HUMAN\nMKKK\n"))
         assert fasta.get("P05787") == "MPEP"
         assert fasta.get("CONTAM_P05787") == "MKKK"
+        # A header the FASTA does not hold, as one with an older entry name, falls back to its own accession
+        assert fasta.get("CONTAM_sp|P05787|OLD_ENTRY") == fasta.entry("CONTAM_sp|P05787|OLD_ENTRY")[1] == "MKKK"
+        assert fasta.get("sp|P05787|OLD_ENTRY") == "MPEP"
+
+    def test_a_contaminant_missing_from_the_fasta_does_not_take_its_targets_key(self, tmp_path):
+        """Without its own entry a contaminant resolves to nothing, not to its target's sequence."""
+        fasta = FastaSequences.from_path(_fasta(tmp_path, ">sp|P05787|K2C8_HUMAN\nMPEP\n"))
+        assert fasta.get("CONTAM_sp|P05787|K2C8_HUMAN") is None
+        assert fasta.canonical_accession("CONTAM_sp|P05787|K2C8_HUMAN") == "CONTAM_sp|P05787|K2C8_HUMAN"
 
     def test_decoy_entries_do_not_erase_the_target(self, tmp_path):
         """DECOY_sp|P12345|.. shares the accession field with the target; indexing it

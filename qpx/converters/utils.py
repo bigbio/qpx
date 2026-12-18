@@ -97,6 +97,19 @@ def canonical_accession(accession: str) -> str:
     return canonical if _UNIPROT_ACCESSION.match(canonical) else accession
 
 
+def accession_key(identifier: str) -> str:
+    """The accession a protein *identifier* is looked up by besides itself.
+
+    Its canonical accession, which keeps a decoy or contaminant marker (``CONTAM_sp|P05787|K2C8_HUMAN`` ->
+    ``CONTAM_P05787``), else the second field of a ``db|ID|...`` id, else the identifier.
+    """
+    canonical = canonical_accession(identifier)
+    if canonical != identifier:
+        return canonical
+    parts = identifier.split("|")
+    return parts[1] if len(parts) >= 2 and parts[1] else identifier
+
+
 def protein_groups_of(groups) -> dict[str, set[frozenset[str]]]:
     """Each protein of the protein *groups* with the memberships of the groups that hold it, for :func:`group_unique`."""
     memberships: dict[str, set[frozenset[str]]] = {}
