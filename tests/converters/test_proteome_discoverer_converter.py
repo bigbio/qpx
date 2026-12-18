@@ -237,6 +237,32 @@ def test_pepmap_lists_the_proteins_of_every_converted_precursor(tmp_path):
     assert pepmap[0]["is_unique"] is False
 
 
+def test_feature_group_unique_against_the_proteins_groups(tmp_path):
+    """A precursor is specific to its group unless one of its proteins leads or joins another group."""
+    rows = [
+        _psm_row(**{"Protein Accessions": "P12345;P99999"}),
+        _psm_row(**{"Annotated Sequence": "[K].mOTHERk.[A]", "First Scan": "101", "Protein Accessions": "P12345;P77777"}),
+        _psm_row(**{"Annotated Sequence": "[K].mSHAREDk.[A]", "First Scan": "102", "Protein Accessions": "P12345;P55555"}),
+    ]
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    other = pd.DataFrame([{"Master": "IsMasterProtein", "Protein Group IDs": "2", "Accession": "P55555"}])
+    pd.concat([proteins, other]).to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame(rows).to_csv(psms, sep="\t", index=False)
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+
+    features = pq.read_table(out / "pd.feature.parquet").to_pylist()
+    # P99999 is in P12345's group and P77777 in no group; P55555 leads another group.
+    assert {row["sequence"]: row["is_group_unique"] for row in features} == {
+        "MPEPTIDEK": True,
+        "MOTHERK": True,
+        "MSHAREDK": False,
+    }
+
+
 def test_feature_sums_the_reporters_of_the_used_psms(tmp_path):
     rows = [
         _psm_row(),

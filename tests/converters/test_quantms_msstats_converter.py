@@ -95,6 +95,8 @@ def test_lfq_conversion_writes_only_supported_views(tmp_path):
         "PEPTM[UNIMOD:35]IDEK",
     ]
     assert table.column("unique").to_pylist() == [True, False]
+    # One ProteinName does not say whether the peptide maps to proteins of other groups.
+    assert table.column("is_group_unique").to_pylist() == [None, None]
     assert [values[0]["label"] for values in table.column("intensities").to_pylist()] == ["LFQ", "LFQ"]
     assert sum(values[0]["intensity"] for values in table.column("intensities").to_pylist()) == 300.0
     assert len(set(table.column("feature_id").to_pylist())) == 2
@@ -116,6 +118,18 @@ def test_lfq_conversion_writes_only_supported_views(tmp_path):
     provenance = pq.read_table(output / "test.provenance.parquet").to_pylist()
     config = json.loads(provenance[1]["config"])
     assert config["protein_aggregation"] == "not performed"
+
+
+def test_peptide_under_several_protein_names_is_not_group_unique(tmp_path):
+    """A sequence MSstats lists under two protein groups is shared by them."""
+    sdrf = tmp_path / "lfq.sdrf.tsv"
+    msstats = tmp_path / "lfq_msstats_in.csv"
+    _write_sdrf(sdrf, {"run1.mzML": ["label free sample"]})
+    row = {"PeptideSequence": "PEPTIDEK", "PrecursorCharge": 2, "Run": 1, "Intensity": 100.0, "Reference": "run1.mzML"}
+    pd.DataFrame([{**row, "ProteinName": "P1"}, {**row, "ProteinName": "P3"}]).to_csv(msstats, index=False)
+
+    table = pq.read_table(_convert(msstats, sdrf, tmp_path / "output"))
+    assert table.column("is_group_unique").to_pylist() == [False]
 
 
 def test_quoted_comma_after_csv_sniff_sample_is_parsed(tmp_path):

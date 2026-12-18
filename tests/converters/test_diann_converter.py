@@ -1627,6 +1627,69 @@ def _diann_row(**overrides) -> dict:
     return row
 
 
+def _group_unique_rows(q_c: float = 0.002) -> list[dict]:
+    """Four precursors: A;B maps to its group, A;B also to C's group, C alone, D also to E (in no group)."""
+    precursors = [
+        ("AAAK", "A;B", "A;B", 0.002),
+        ("BBBK", "A;B", "A;B;C", 0.002),
+        ("CCCK", "C", "C", q_c),
+        ("DDDK", "D", "D;E", 0.002),
+    ]
+    return [
+        _diann_row(
+            **{
+                "Stripped.Sequence": sequence,
+                "Modified.Sequence": sequence,
+                "Precursor.Id": f"{sequence}2",
+                "Protein.Group": group,
+                "Protein.Ids": ids,
+                "Q.Value": qvalue,
+            }
+        )
+        for sequence, group, ids, qvalue in precursors
+    ]
+
+
+@pytest.mark.parametrize(
+    ("qvalue_threshold", "expected"),
+    [
+        (None, {"AAAK": True, "BBBK": False, "CCCK": True, "DDDK": True}),
+        # C's only precursor is filtered out, so C is no group of the converted rows.
+        (0.01, {"AAAK": True, "BBBK": True, "DDDK": True}),
+    ],
+)
+def test_diann_group_unique_against_the_groups_of_the_converted_rows(tmp_path, qvalue_threshold, expected):
+    """A precursor is specific to its group unless a protein of Protein.Ids is in another converted group."""
+    rows = _feature_rows_single_run(tmp_path, _group_unique_rows(q_c=0.5), qvalue_threshold=qvalue_threshold)
+    assert {row["sequence"]: row["is_group_unique"] for row in rows} == expected
+
+
+def test_diann_group_unique_counts_target_groups_and_is_null_for_decoys(tmp_path):
+    """Groups only decoys carry are DECOY_ groups, not targets' groups; a decoy itself has no flag."""
+
+    def row(sequence, group, ids, decoy):
+        return _diann_row(
+            **{
+                "Stripped.Sequence": sequence,
+                "Modified.Sequence": sequence,
+                "Precursor.Id": f"{sequence}2",
+                "Protein.Group": group,
+                "Protein.Ids": ids,
+                "Decoy": decoy,
+            }
+        )
+
+    rows = [row("YYYK", "Y", "Y;X", 0), row("XXXK", "X", "X", 1), row("BLANKK", " ", "Z", 0)]
+    flags = {r["sequence"]: (r["is_decoy"], r["is_group_unique"]) for r in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"YYYK": (False, True), "XXXK": (True, None), "BLANKK": (False, None)}
+
+
+def test_diann_group_unique_is_null_without_protein_ids(tmp_path):
+    """Without Protein.Ids the proteins a precursor maps to are unknown."""
+    rows = [{k: v for k, v in row.items() if k != "Protein.Ids"} for row in _group_unique_rows()]
+    assert {row["is_group_unique"] for row in _feature_rows_single_run(tmp_path, rows)} == {None}
+
+
 def test_diann_pg_flags_contaminants_like_the_openms_path(tmp_path):
     """pg.contaminant was hard-coded None for DIA-NN (bigbio/qpx#300).
 

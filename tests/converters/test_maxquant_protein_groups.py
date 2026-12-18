@@ -173,6 +173,24 @@ def test_feature_group_resolved_from_protein_group_ids(tmp_path):
     }
 
 
+def test_feature_group_unique_from_protein_group_ids(tmp_path):
+    """A peptide in one group is specific to it, whatever its size; a shared one is not, in its razor group either."""
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+
+    evidence, protein_groups = _write_group_id_inputs(tmp_path)
+    output = tmp_path / "feature.parquet"
+    with MaxQuantFeatureAdapter() as adapter:
+        adapter.convert(str(evidence), str(output), protein_groups_path=str(protein_groups))
+
+    rows = pq.read_table(output).to_pylist()
+    assert {r["sequence"]: (r["unique"], r["is_group_unique"]) for r in rows} == {
+        "PEPTIDEA": (False, True),
+        "PEPTIDEB": (True, True),
+        "PEPTIDEC": (False, False),
+        "PEPTIDED": (False, False),
+    }
+
+
 def test_feature_shared_peptide_without_razor_group_is_unresolved(tmp_path):
     """A shared peptide whose razor protein is in none of its groups gets no group."""
     from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
@@ -183,7 +201,7 @@ def test_feature_shared_peptide_without_razor_group_is_unresolved(tmp_path):
         adapter.convert(str(evidence), str(output), protein_groups_path=str(protein_groups))
 
     (row,) = pq.read_table(output).to_pylist()
-    assert (row["pg_accessions"], row["anchor_protein"], row["unique"]) == (None, None, None)
+    assert (row["pg_accessions"], row["anchor_protein"], row["unique"], row["is_group_unique"]) == (None, None, None, None)
 
 
 def test_feature_pg_softlink_covers_every_group_id_feature(tmp_path):

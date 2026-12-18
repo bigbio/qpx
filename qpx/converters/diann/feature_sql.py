@@ -7,6 +7,7 @@ from typing import Optional
 import pyarrow as pa
 
 from qpx.converters.diann.base_adapter import decoy_protein_group_sql, run_name_sql
+from qpx.converters.diann.group_specificity import group_join_sql, group_unique_select
 from qpx.core.sql import sql_build, validate_identifier
 
 # Score mappings: (DIA-NN column, output score name, higher_better)
@@ -87,12 +88,11 @@ _BATCH_SQL = """
         ON r.$mod_col = lk.modified_sequence
         AND r.$seq_col = lk.sequence
         AND r.$chg_col = lk.charge
-    $channel_join
+    $joins
     WHERE r.$run_col IN ({run_placeholders})
       $qvalue_filter
       AND r.$pg_col IS NOT NULL
     """
-
 
 _CHANNEL_ROWS_SQL = """
         WITH channel_rows AS (
@@ -382,6 +382,8 @@ def _build_metadata_select_parts(
     if ids_col and has_column(ids_col):
         single += f" AND len(list_filter(string_split(r.\"{ids_col}\", ';'), lambda x: trim(x) <> '')) = 1"
     parts.append(f'CASE WHEN len({members}) > 0 THEN {single} END AS "unique"')
+    decoy = decoy_flag_sql(resolved, resolved.get("decoy") is not None)
+    parts.append(group_unique_select(resolved, report_cols, members, decoy))
 
     pg_qvalue_col = resolved.get("pg_global_qvalue")
     parts.append(
@@ -481,7 +483,7 @@ def _build_batch_sql(
         mod_col=validate_identifier(mod_col),
         seq_col=validate_identifier(seq_col),
         chg_col=validate_identifier(chg_col),
-        channel_join=channel_join,
+        joins=channel_join + group_join_sql(r, report_cols),
         run_col=validate_identifier(run_col),
         qvalue_filter=qvalue_filter,
         pg_col=validate_identifier(pg_col),

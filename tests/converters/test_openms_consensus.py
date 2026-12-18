@@ -721,7 +721,7 @@ def test_feature_pg_accessions_populated_full_membership(tmp_path):
     written = OpenMSConsensusConverter().convert(str(cx), str(out), output_prefix="t", structures=("feature", "pg"))
     con = duckdb.connect()
     feat = con.execute(
-        "SELECT anchor_protein, pg_accessions FROM read_parquet($1)",
+        "SELECT anchor_protein, pg_accessions, is_group_unique FROM read_parquet($1)",
         [str(written["feature"])],
     ).fetchall()
     pg = con.execute(
@@ -731,7 +731,8 @@ def test_feature_pg_accessions_populated_full_membership(tmp_path):
     con.close()
 
     assert len(feat) == 1
-    anchor, pg_accessions = feat[0]
+    anchor, pg_accessions, group_unique = feat[0]
+    assert group_unique is True  # a resolved group holds every evidence protein of a group
     assert pg_accessions is not None  # populated, not omitted
     accs = [p["accession"] for p in pg_accessions]
     assert accs == ["P12345"] and anchor == "P12345"  # the full membership, incl. the leader

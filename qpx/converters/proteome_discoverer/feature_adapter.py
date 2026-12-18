@@ -7,7 +7,7 @@ import re
 from qpx.converters.channel_labels import normalize_label
 from qpx.converters.proteome_discoverer.reports import PdPsmTable, peptide_identity, split_accessions
 from qpx.converters.ptm import compute_precursor_mz
-from qpx.converters.utils import safe_float
+from qpx.converters.utils import group_unique, safe_float
 from qpx.core.sql import sql_build
 from qpx.writers.feature import FeatureWriter
 
@@ -43,12 +43,14 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
 
     _pepmap: dict[str, tuple[str, set[str]]] = {}
     _protein_groups: dict[str, list[str]] = {}
+    _grouped: frozenset[str] = frozenset()
     _genes: dict[str, str] = {}
     _channels: dict[str, str] = {}
 
     def load_protein_groups(self, groups: dict[str, list[str]], genes: dict[str, str]) -> None:
         """The members and gene of each master protein, from the Proteins export."""
         self._protein_groups, self._genes = groups, genes
+        self._grouped = frozenset(protein for members in groups.values() for protein in members)
 
     def convert(self, output_path: str, *, chunksize: int = 20_000) -> bool:
         """Write the features; returns whether the export held any quantity."""
@@ -165,6 +167,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
             or None,
             "anchor_protein": anchor,
             "unique": len(mapped) == 1 if mapped else None,
+            "is_group_unique": group_unique(mapped, members, self._grouped),
             "gg_names": [gene] if gene else None,
             "id_run_file_name": row["_run"],
             "identification_type": "direct",

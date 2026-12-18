@@ -583,6 +583,12 @@ def test_features_carry_their_group_and_mapped_proteins(tmp_path):
         "ONLYK": ["P3"],
     }
     assert {seq: row["unique"] for seq, row in features.items()} == {"SHAREDK": False, "OTHERK": False, "ONLYK": True}
+    # SHAREDK maps to its group's two proteins; OTHERK also to P3, which is another group's.
+    assert {seq: row["is_group_unique"] for seq, row in features.items()} == {
+        "SHAREDK": True,
+        "OTHERK": False,
+        "ONLYK": True,
+    }
     pepmap = pq.read_table(out / "fp.pepmap.parquet").to_pylist()
     assert {row["sequence"]: [p["accession"] for p in row["pg_accessions"]] for row in pepmap} == {
         "SHAREDK": ["P1", "P2"],

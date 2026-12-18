@@ -23,7 +23,7 @@ from qpx.converters.openms_consensus.modifications import localization_scores, t
 from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex, identification_identifier
 from qpx.converters.openms_consensus.quant_scan import quant_scan_fields
 from qpx.converters.openms_consensus.runs import _run_resolver, _scan_of, column_runs
-from qpx.converters.utils import canonical_accession, mass_error_ppm, safe_float
+from qpx.converters.utils import canonical_accession, group_unique, mass_error_ppm, safe_float
 from qpx.core.cleavage import count_missed_cleavages
 
 _log = logging.getLogger(__name__)
@@ -428,6 +428,15 @@ def feature_map_info(cm) -> dict[int, tuple[str, str]]:
     return {idx: (runs[idx], label) for idx, label in column_labels(cm).items()}
 
 
+def _group_unique(accessions, group, group_map) -> bool | None:
+    """Whether evidence on *accessions* is specific to its resolved *group*: none of them is in another group.
+
+    The groups are those of the whole consensusXML; a run's own inference resolves the group but may place
+    an evidence protein in no group of its own.
+    """
+    return group_unique(accessions, group, group_map.by_accession.keys()) if group else None
+
+
 def _protein_group_fields(pid, group_map, group_meta) -> dict:
     """Attach metadata only after resolving the identification's protein group."""
     accessions = {ev.getProteinAccession() for ev in pid.getHits()[0].getPeptideEvidences()}
@@ -442,6 +451,7 @@ def _protein_group_fields(pid, group_map, group_meta) -> dict:
         if group
         else None,
         "unique": len(group) == 1 if group else None,
+        "is_group_unique": _group_unique(accessions, group, group_map),
         "pg_global_qvalue": qvalue,
         "gg_accessions": genes,
         "gg_names": genes,

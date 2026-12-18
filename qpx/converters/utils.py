@@ -97,6 +97,17 @@ def canonical_accession(accession: str) -> str:
     return canonical if _UNIPROT_ACCESSION.match(canonical) else accession
 
 
+def group_unique(mapped, members, grouped) -> Optional[bool]:
+    """Whether a peptide mapping to the proteins *mapped* is specific to its group *members* (feature.is_group_unique).
+
+    It is when none of those proteins belongs to another group; *grouped* holds every protein of the
+    dataset's groups. None when the peptide's proteins, its group or the groups are unknown.
+    """
+    if not mapped or not members or not grouped:
+        return None
+    return set(mapped) & grouped <= set(members)
+
+
 def mq_flag_to_bool(val) -> bool:
     """Convert MaxQuant '+' flag to boolean."""
     return str(val).strip() == "+"

@@ -87,6 +87,11 @@ class TestSpectronautFeatureConversion:
         for seq in sequences:
             assert isinstance(seq, str) and len(seq) > 0
 
+    def test_group_unique_only_for_proteotypic_peptides(self, feature_table):
+        """The report does not list a peptide's proteins: only a proteotypic one is known to be group-unique."""
+        pairs = set(zip(feature_table.column("unique").to_pylist(), feature_table.column("is_group_unique").to_pylist()))
+        assert pairs == {(True, True), (False, None)}
+
     def test_charge_values_are_valid(self, feature_table):
         charges = feature_table.column("charge").to_pylist()
         for charge in charges:
