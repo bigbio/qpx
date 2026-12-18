@@ -33,7 +33,7 @@ def test_to_proforma(openms_seq, expected):
 
 
 def test_luciphor_error_rates_are_kept():
-    """The local FLR, which a site filter uses, is kept next to the global one."""
+    """The local FLR, which a site filter uses, is kept next to the global one; both are lower-is-better."""
     meta = {
         "Luciphor_pep_score": "12.5",
         "Luciphor_global_flr": "0.004",
@@ -42,10 +42,10 @@ def test_luciphor_error_rates_are_kept():
     }
     hit = SimpleNamespace(metaValueExists=meta.__contains__, getMetaValue=meta.__getitem__)
     additional, site_scores = localization_scores(hit)
-    assert [(s["score_name"], s["score_value"]) for s in additional] == [
-        ("luciphor_pep_score", 12.5),
-        ("luciphor_global_flr", 0.004),
-        ("luciphor_local_flr", 0.02),
+    assert [(s["score_name"], s["score_value"], s["higher_better"]) for s in additional] == [
+        ("luciphor_pep_score", 12.5, None),
+        ("luciphor_global_flr", 0.004, False),
+        ("luciphor_local_flr", 0.02, False),
     ]
     assert sorted(site_scores) == [4, 6]
 

@@ -106,7 +106,11 @@ def localization_scores(hit) -> tuple[list[dict] | None, dict[int, list[dict]]]:
     for algo in _LOCALIZATION_ALGORITHMS:
         for key in (f"{algo}_pep_score", f"{algo}_global_flr", f"{algo}_local_flr"):
             if hit.metaValueExists(key):
-                additional.append({"score_name": key.lower(), "score_value": float(hit.getMetaValue(key)), "higher_better": None})
+                # A false localization rate is lower-is-better, as an FDR; the peptide score's direction is unknown
+                higher_better = False if key.endswith("_flr") else None
+                additional.append(
+                    {"score_name": key.lower(), "score_value": float(hit.getMetaValue(key)), "higher_better": higher_better}
+                )
         site_key = f"{algo}_site_scores"
         if hit.metaValueExists(site_key):
             parsed = _parse_site_scores(hit.getMetaValue(site_key))
