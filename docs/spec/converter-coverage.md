@@ -92,7 +92,8 @@ Further DIA-NN feature fields:
   `intensity`; an `IM`, `IM.Start`, `IM.Stop`, `iIM` or predicted ion mobility of
   `0` (data acquired without ion mobility) is null or left out of `cv_params`.
 - **`unique`.** True when `Protein.Group` and `Protein.Ids` both name one protein
-  and no other converted group holds it.
+  and no other converted group holds it; without `Protein.Ids`, when `Protein.Group`
+  names one protein that no other converted group holds.
   `Proteotypic` follows DIA-NN's protein-grouping level (genes by default) and
   stays in `cv_params`.
 - **`is_group_unique`.** True when no protein of `Protein.Ids` belongs to another

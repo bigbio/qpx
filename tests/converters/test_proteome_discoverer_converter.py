@@ -287,6 +287,13 @@ def test_a_protein_in_two_groups_makes_its_precursors_shared(tmp_path):
     }
 
 
+def test_a_precursor_without_a_master_protein_has_no_specificity(tmp_path):
+    """Without a master protein its group is unresolved, so neither flag is known."""
+    out = _convert(tmp_path, [_psm_row(**{"Master Protein Accessions": ""})])
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert (row["pg_accessions"], row["unique"], row["is_group_unique"]) == (None, None, None)
+
+
 def test_feature_sums_the_reporters_of_the_used_psms(tmp_path):
     rows = [
         _psm_row(),
