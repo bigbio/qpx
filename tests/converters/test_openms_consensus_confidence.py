@@ -55,11 +55,34 @@ def test_openms_consensus_confidence_is_attributed_per_run(tmp_path, streaming):
     assert records["run_02"]["peptide_qvalue"] == pytest.approx(0.02)
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+def test_openms_consensus_reads_pep_kept_by_proteomicslfq_fdr(tmp_path, streaming):
+    """A PEP that ProteomicsLFQ's FDR kept as MS:1001493_score reaches psm and feature."""
+    cx = tmp_path / "prose-pep.consensusXML"
+    _write_multirun_confidence_consensusxml(cx)
+    cx.write_text(cx.read_text().replace("Posterior Error Probability_score", "MS:1001493_score"))
+    written = OpenMSConsensusConverter().convert(
+        str(cx),
+        str(tmp_path / ("stream" if streaming else "mem")),
+        output_prefix="t",
+        structures=("feature", "psm"),
+        streaming=streaming,
+    )
+
+    features = {record["run_file_name"]: record for record in pq.read_table(written["feature"]).to_pylist()}
+    assert features["run_01"]["posterior_error_probability"] == pytest.approx(0.001)
+    assert features["run_02"]["posterior_error_probability"] == pytest.approx(0.02)
+    psm_peps = sorted(record["posterior_error_probability"] for record in pq.read_table(written["psm"]).to_pylist())
+    assert psm_peps == pytest.approx([0.001, 0.02])
+
+
 def test_pep_of_reads_openms_meta_keys():
     """PEP is read from whichever meta key OpenMS used."""
     assert pep_of(_scored_hit(meta={"Posterior Error Probability_score": 0.004})) == 0.004
     assert pep_of(_scored_hit(meta={"PEP": 0.02})) == 0.02
     assert pep_of(_scored_hit(meta={"pep": 0.03})) == 0.03
+    assert pep_of(_scored_hit(meta={"MS:1001493": 0.04})) == 0.04
+    assert pep_of(_scored_hit(meta={"MS:1001493_score": 0.05})) == 0.05
     assert pep_of(_scored_hit()) is None
 
 

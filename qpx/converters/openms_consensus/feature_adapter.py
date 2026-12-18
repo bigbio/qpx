@@ -28,8 +28,9 @@ from qpx.core.cleavage import count_missed_cleavages
 
 _log = logging.getLogger(__name__)
 
-# Meta values OpenMS uses for the posterior error probability, best first.
-_PEP_META_KEYS = ("Posterior Error Probability_score", "PEP", "pep", "MS:1001493")
+# Meta values OpenMS uses for the posterior error probability, best first. "MS:1001493_score" is where
+# ProteomicsLFQ's PSM FDR keeps the PEP after switching to the MS:1001493 meta value ProSE writes.
+_PEP_META_KEYS = ("Posterior Error Probability_score", "PEP", "pep", "MS:1001493", "MS:1001493_score")
 
 # Score types that mean the PeptideIdentification's primary score IS a q-value.
 _QVALUE_SCORE_TYPES = ("q-value", "qvalue", "fdr")
