@@ -295,6 +295,28 @@ def test_unique_asks_for_a_group_of_one_protein_and_is_group_unique_takes_andes_
     ]
 
 
+def test_migrating_a_converted_dataset_keeps_its_features(tmp_path):
+    """The andes fixes apply to andes' own files: QPX output migrated again keeps is_group_unique and the transfer fields."""
+    table = pq.read_table(ANDES / "quantms.feature.parquet")
+    groups = table.column("pg_accessions").to_pylist()
+    groups[1] = groups[1] + groups[0]
+    table = table.set_column(
+        table.schema.get_field_index("pg_accessions"), "pg_accessions", pa.array(groups, table.schema.field("pg_accessions").type)
+    )
+    table = table.append_column(
+        "evidence_type", pa.array(["identified", "transfer_ms1", "identified", "identified", "transfer_ms2", "identified"])
+    )
+    table = table.append_column("transfer_q", pa.array([None, 0.004, None, None, 0.012, None], pa.float64()))
+    out = AndesConverter().convert(_bundle(tmp_path, {"quantms.feature.parquet": table}), tmp_path / "out")
+    migrate_dataset(out, tmp_path / "again")
+    columns = ["feature_id", "unique", "is_group_unique", "identification_type", "match_qvalue"]
+    once = pq.read_table(out / "andes.feature.parquet", columns=columns).sort_by("feature_id").to_pylist()
+    twice = pq.read_table(tmp_path / "again" / "andes.feature.parquet", columns=columns).sort_by("feature_id").to_pylist()
+    assert twice == once
+    assert {(row["unique"], row["is_group_unique"]) for row in once} == {(False, False), (False, True), (True, True)}
+    assert sorted(row["match_qvalue"] for row in once if row["match_qvalue"] is not None) == pytest.approx([0.004, 0.012])
+
+
 def test_migrate_warns_that_the_feature_psm_ids_are_dropped(tmp_path, caplog):
     """Without a psm view, migrate cannot keep the PSMs that andes features name by row number."""
     with caplog.at_level(logging.WARNING, logger="qpx.transforms.migrate"):

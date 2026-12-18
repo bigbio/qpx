@@ -263,9 +263,13 @@ def _andes_pg_row(row: dict) -> dict:
 
 
 def _row_fix(view: str, footer: dict[bytes, bytes]) -> Callable[[dict], dict] | None:
-    """The producer fix of the *view* rows of a file, or None."""
+    """The producer fix of the *view* rows of a file, or None.
+
+    The andes fixes apply to the files andes wrote; a file ``qpxc convert andes`` wrote, whose
+    ``software_provider`` is qpx, holds the fields of the specification already.
+    """
     creator = footer.get(b"creator")
-    if creator == b"andes":
+    if creator == b"andes" and footer.get(b"software_provider") != b"qpx":
         return {"feature": _andes_feature_row, "pg": _andes_pg_row}.get(view)
     if view != "pg":
         return None
