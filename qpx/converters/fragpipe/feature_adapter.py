@@ -509,8 +509,8 @@ class FragPipeFeatureAdapter(BaseConverter):
             assigned_mods_str = with_sequence_mods(assigned_mods_str, modified_sequence)
         peptidoform = to_proforma(assigned_mods_str, sequence)
 
-        # Protein group: the lead protein's group members; every protein the
-        # peptide maps to (null without Mapped Proteins) decides uniqueness.
+        # Protein group: the lead protein's group members; with every protein the
+        # peptide maps to (null without Mapped Proteins), they decide uniqueness.
         protein_raw = row.get(r.get("pg_accessions", "Protein"))
         leads = protein_accessions(protein_raw)
         anchor_protein = leads[0] if leads else ""
@@ -541,7 +541,7 @@ class FragPipeFeatureAdapter(BaseConverter):
                 "compensation_voltage": compensation_voltage,
                 "pg_accessions": _pg_proteins(members),
                 "anchor_protein": anchor_protein,
-                "unique": len(mapped) == 1 and specific is not False if mapped is not None else None,
+                "unique": len(members) == 1 and len(mapped) == 1 and specific is not False if mapped is not None else None,
                 "is_group_unique": specific,
                 "gg_names": gg_names,
             },

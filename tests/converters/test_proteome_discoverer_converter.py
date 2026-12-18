@@ -303,7 +303,8 @@ def test_feature_sums_the_reporters_of_the_used_psms(tmp_path):
     assert feature["intensities"] == [{"label": "TMT126", "intensity": 15.0}, {"label": "TMT127N", "intensity": 7.0}]
     assert feature["additional_intensities"][0]["intensities"][0]["intensity_name"] == "ms1_intensity"
     assert feature["scan"] == [100]
-    assert feature["unique"] is True
+    # It maps to P12345 alone, which leads a group of two: specific to the group, not unique.
+    assert (feature["unique"], feature["is_group_unique"]) == (False, True)
     assert feature["anchor_protein"] == "P12345"
     assert [protein["accession"] for protein in feature["pg_accessions"]] == ["P12345", "P99999"]
     assert feature["gg_names"] == ["GENE1"]

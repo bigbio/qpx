@@ -249,8 +249,9 @@ conversion. Without either, each experiment is written, with a warning, as one r
 of its own name, which no run view describes. Its
 `pg_accessions` are the members of the group led by `Protein`: the lead and its
 `Indistinguishable Proteins` in `combined_protein.tsv` (only the lead without
-`--pg-file`). `unique` is true when `Protein` and `Mapped Proteins` name one
-protein that no other group of `combined_protein.tsv` holds, and the pepmap view lists those proteins for each converted
+`--pg-file`). `unique` is true when the group has one member, and `Protein` and
+`Mapped Proteins` name that protein and no other group of `combined_protein.tsv`
+holds it, and the pepmap view lists those proteins for each converted
 peptidoform. `is_group_unique` is true when none of those proteins belongs to
 another group of `combined_protein.tsv`; null without `Mapped Proteins` or
 `--pg-file`.

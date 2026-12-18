@@ -242,15 +242,13 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         self.logger.info(f"DIA-NN feature conversion complete -> {output_path}")
 
     def _register_group_specificity(self, report_cols: set[str], qvalue_threshold: Optional[float]) -> None:
-        """Register the ``group_specificity`` table the feature query joins, when the report has ``Protein.Ids``.
+        """Register the ``group_specificity`` table the feature query joins.
 
         Its groups are those of the target rows the features keep: a group only decoys carry is a ``DECOY_`` group.
         """
         decoy = decoy_flag_sql(self._resolved, self._resolved.get("decoy") is not None)
         row_filter = f"{_qvalue_filter_sql(qvalue_threshold, self._resolved.get('precursor_qvalue'))} AND NOT {decoy}"
-        sql = build_group_specificity_sql(self._resolved, report_cols, row_filter)
-        if sql:
-            self._conn.execute(sql)
+        self._conn.execute(build_group_specificity_sql(self._resolved, report_cols, row_filter))
 
     def write_fragments(self, output_path: str, qvalue_threshold: Optional[float] = None) -> bool:
         """Write the report's fragment quantities as the fragment view; False when it has none.

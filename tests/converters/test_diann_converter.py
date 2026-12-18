@@ -1703,6 +1703,47 @@ def test_diann_groups_sharing_a_protein_are_not_group_unique(tmp_path):
     assert flags == {"AAAK": (False, False), "CCCK": (False, False), "DDDK": (False, False), "EEEK": (False, False)}
 
 
+def _precursor_rows(precursors) -> list[dict]:
+    """A report row per (sequence, Protein.Group, Protein.Ids, Decoy)."""
+    return [
+        _diann_row(
+            **{
+                "Stripped.Sequence": sequence,
+                "Modified.Sequence": sequence,
+                "Precursor.Id": f"{sequence}2",
+                "Protein.Group": group,
+                "Protein.Ids": ids,
+                "Decoy": decoy,
+            }
+        )
+        for sequence, group, ids, decoy in precursors
+    ]
+
+
+def test_diann_spellings_of_one_group_are_one_group(tmp_path):
+    """A;C and C;A are the one group the pg view writes as [A, C], which shares no protein with D."""
+    rows = _precursor_rows([("AAAK", "A;C", "A;C", 0), ("CCCK", "C;A", "A;C", 0), ("DDDK", "D", "D", 0)])
+    flags = {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"AAAK": (False, True), "CCCK": (False, True), "DDDK": (True, True)}
+
+
+def test_diann_target_groups_do_not_decide_a_decoys_unique(tmp_path):
+    """Target A is shared with A;C; a decoy of group A maps to its parent's proteins, so its unique is its own."""
+    rows = _precursor_rows([("AAAK", "A", "A", 0), ("CCCK", "A;C", "A;C", 0), ("XXXK", "A", "A", 1)])
+    flags = {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"AAAK": (False, False), "CCCK": (False, False), "XXXK": (True, None)}
+
+
+def test_diann_one_protein_group_another_group_shares_is_not_unique_without_protein_ids(tmp_path):
+    """Without Protein.Ids a peptide still maps to its group's protein, which A;C also holds."""
+    rows = [
+        {k: v for k, v in row.items() if k != "Protein.Ids"}
+        for row in _precursor_rows([("AAAK", "A", "A", 0), ("CCCK", "A;C", "A;C", 0), ("DDDK", "D", "D", 0)])
+    ]
+    flags = {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"AAAK": (False, None), "CCCK": (False, None), "DDDK": (True, None)}
+
+
 def test_diann_group_unique_is_null_without_protein_ids(tmp_path):
     """Without Protein.Ids the proteins a precursor maps to are unknown."""
     rows = [{k: v for k, v in row.items() if k != "Protein.Ids"} for row in _group_unique_rows()]

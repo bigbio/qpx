@@ -167,7 +167,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
             ]
             or None,
             "anchor_protein": anchor,
-            "unique": len(mapped) == 1 and specific is not False if mapped else None,
+            "unique": len(members) == 1 and len(mapped) == 1 and specific is not False if mapped else None,
             "is_group_unique": specific,
             "gg_names": [gene] if gene else None,
             "id_run_file_name": row["_run"],
