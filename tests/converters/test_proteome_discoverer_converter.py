@@ -237,6 +237,63 @@ def test_pepmap_lists_the_proteins_of_every_converted_precursor(tmp_path):
     assert pepmap[0]["is_unique"] is False
 
 
+def test_feature_group_unique_against_the_proteins_groups(tmp_path):
+    """A precursor is specific to its group unless one of its proteins leads or joins another group."""
+    rows = [
+        _psm_row(**{"Protein Accessions": "P12345;P99999"}),
+        _psm_row(**{"Annotated Sequence": "[K].mOTHERk.[A]", "First Scan": "101", "Protein Accessions": "P12345;P77777"}),
+        _psm_row(**{"Annotated Sequence": "[K].mSHAREDk.[A]", "First Scan": "102", "Protein Accessions": "P12345;P55555"}),
+    ]
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    other = pd.DataFrame([{"Master": "IsMasterProtein", "Protein Group IDs": "2", "Accession": "P55555"}])
+    pd.concat([proteins, other]).to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame(rows).to_csv(psms, sep="\t", index=False)
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+
+    features = pq.read_table(out / "pd.feature.parquet").to_pylist()
+    # P99999 is in P12345's group and P77777 in no group; P55555 leads another group.
+    assert {row["sequence"]: row["is_group_unique"] for row in features} == {
+        "MPEPTIDEK": True,
+        "MOTHERK": True,
+        "MSHAREDK": False,
+    }
+
+
+def test_a_protein_in_two_groups_makes_its_precursors_shared(tmp_path):
+    """P99999 is in P12345's group and in P55555's: a precursor mapping to it is neither group unique nor unique."""
+    rows = [
+        _psm_row(**{"Protein Accessions": "P12345;P99999"}),
+        _psm_row(**{"Annotated Sequence": "[K].mONLYk.[A]", "First Scan": "101", "Protein Accessions": "P99999"}),
+    ]
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    proteins.loc[proteins["Accession"] == "P99999", "Protein Group IDs"] = "1;2"
+    other = pd.DataFrame([{"Master": "IsMasterProtein", "Protein Group IDs": "2", "Accession": "P55555"}])
+    pd.concat([proteins, other]).to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame(rows).to_csv(psms, sep="\t", index=False)
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+
+    features = pq.read_table(out / "pd.feature.parquet", columns=["sequence", "unique", "is_group_unique"]).to_pylist()
+    assert {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in features} == {
+        "MPEPTIDEK": (False, False),
+        "MONLYK": (False, False),
+    }
+
+
+def test_a_precursor_without_a_master_protein_has_no_specificity(tmp_path):
+    """Without a master protein its group is unresolved, so neither flag is known."""
+    out = _convert(tmp_path, [_psm_row(**{"Master Protein Accessions": ""})])
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert (row["pg_accessions"], row["unique"], row["is_group_unique"]) == (None, None, None)
+
+
 def test_feature_sums_the_reporters_of_the_used_psms(tmp_path):
     rows = [
         _psm_row(),
@@ -253,7 +310,8 @@ def test_feature_sums_the_reporters_of_the_used_psms(tmp_path):
     assert feature["intensities"] == [{"label": "TMT126", "intensity": 15.0}, {"label": "TMT127N", "intensity": 7.0}]
     assert feature["additional_intensities"][0]["intensities"][0]["intensity_name"] == "ms1_intensity"
     assert feature["scan"] == [100]
-    assert feature["unique"] is True
+    # It maps to P12345 alone, which leads a group of two: specific to the group, not unique.
+    assert (feature["unique"], feature["is_group_unique"]) == (False, True)
     assert feature["anchor_protein"] == "P12345"
     assert [protein["accession"] for protein in feature["pg_accessions"]] == ["P12345", "P99999"]
     assert feature["gg_names"] == ["GENE1"]

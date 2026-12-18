@@ -18,7 +18,11 @@ _NORMALIZED_SQL = """
                    $order_expr AS channel_order,
                    count(DISTINCT trim(CAST(m.$protein AS VARCHAR)))
                      OVER (PARTITION BY p.sequence) = 1
-                     AND NOT contains(trim(CAST(m.$protein AS VARCHAR)), ';') AS is_unique
+                     AND NOT contains(trim(CAST(m.$protein AS VARCHAR)), ';') AS is_unique,
+                   -- A peptide under several protein groups is shared; one group's name does not say
+                   -- whether the peptide maps to proteins of other groups, so it leaves the flag unknown.
+                   CASE WHEN count(DISTINCT trim(CAST(m.$protein AS VARCHAR)))
+                     OVER (PARTITION BY p.sequence) > 1 THEN false END AS is_group_unique
             FROM _msstats_input m
             LEFT JOIN _run_aliases rr ON rr.alias_key = $reference_key
             LEFT JOIN _run_aliases ru ON ru.alias_key = $run_key

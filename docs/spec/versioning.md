@@ -31,7 +31,7 @@ All serialized QPX views (PSM, Feature, PG, MZ, and the other Parquet and AnnDat
 import pyarrow.parquet as pq
 
 # Writing a file with version metadata
-metadata = {"qpx_version": "1.4"}
+metadata = {"qpx_version": "1.5"}
 ```
 
 !!! tip "Reading the version from a file"
@@ -46,14 +46,22 @@ metadata = {"qpx_version": "1.4"}
 
 ## Current Version
 
-The current QPX specification version is **1.4**.
+The current QPX specification version is **1.5**.
 
-qpx 1.4.0 is the first package release to write specification 1.4, which includes the changes of 1.3; no release writes specification 1.3 alone. qpx 1.3.0 writes specification 1.2.
+qpx 1.4.0 writes specification 1.4, which includes the changes of 1.3; no release writes specification 1.3 alone. qpx 1.3.0 writes specification 1.2.
 
 This version defines the core serialized views (`psm`, `feature`, `pg`, `mz`), the top-down views (`prsm` and `proteoform_composition`), the derived [API views](views.md) computed on demand, the expression views (Absolute, Differential), and the metadata views (`dataset`, `sample`, `run`, `ontology`, `provenance`). See the [view overview](index.md) for the full list.
 
 ### Changelog
 
+- **1.5** (backward-compatible): `feature` adds the optional `is_group_unique`,
+  true when the peptide maps to no protein of another protein group of the
+  dataset. `unique` is true only for a group of one protein, so it cannot tell a
+  peptide specific to a group of several proteins from a shared one;
+  `is_group_unique` can. It is null where the producer does not report every
+  protein the peptide maps to. A peptide that maps to a protein of another group
+  is not `unique` either, even in a group of one protein. Nothing is removed or retyped, so 1.4 files are
+  valid 1.5 files.
 - **1.4** (backward-compatible): adds the [prsm](prsm.md) and
   [proteoform_composition](proteoform-composition.md) views for top-down proteomics, and the
   `alteration` and `mass_shift` shared struct types they use. A `prsm` row
@@ -256,12 +264,14 @@ Both fields are free-text strings in the Parquet metadata.
 | 1.1 | 1.0 | No\* | 1.0 core files lack the mandatory identity-ID columns, and 1.0 PG uses scalar `run_file_name`; re-convert the dataset. |
 | 1.0 | 1.1 | No | 1.1 adds mandatory identity-ID columns and replaces PG `run_file_name` with `grouped_runs`; a strict 1.0 reader cannot read it. |
 | 1.3 | 1.2 | Yes\* | Existing 1.2 columns remain readable; 1.3 adds optional fields and views and changes identity and value conventions. Do not merge 1.2 and 1.3 files of one dataset |
+| 1.5 | 1.4 | Yes | 1.5 adds the optional `feature.is_group_unique` |
+| 1.4 | 1.5 | Yes | A 1.4 reader ignores `feature.is_group_unique` |
 | 1.4 | 1.3 | Yes | 1.4 adds the top-down views, their shared types and optional pg and sample columns |
 | 1.3 | 1.4 | Yes\* | A 1.3 reader ignores the top-down views and the new optional columns; sample characteristics hold names without `AC=` |
 | 1.2 | 1.3 | Partly | New optional fields may be ignored, but struct-list files require a reader that understands `qpx.struct_lists`; identity and value conventions also differ |
 | 1.2 | 1.1 | Yes | 1.2 only adds views and optional columns |
 | 1.1 | 1.2 | Partly | A 1.1 reader ignores the new views and optional columns, but 1.1 validation reports run, MZ and PSM files that leave out columns 1.1 requires. |
-| 2.0 | 1.0–1.4 | Maybe | Major version change; check migration guide |
+| 2.0 | 1.0–1.5 | Maybe | Major version change; check migration guide |
 | 1.x | 2.0 | No | Reader cannot handle a newer major version |
 
 \* The 1.x line carries backward-incompatible changes during pre-2.0 stabilisation (see the Rules above), so even within `1.x` a reader must check `qpx_version` and the changelog — it is not safe to assume minor updates are compatible.

@@ -14,6 +14,7 @@ This page lists which QPX data views each converter produces and explains the so
 | **OpenMS consensusXML** | Yes | Yes | Yes | No | If SDRF | If SDRF | Yes | If terms | Yes | No |
 | **CDAP** | Yes | Yes | Yes | No | No (direct CLI) | No (direct CLI) | Yes | Yes | Yes | No |
 | **mzIdentML** | Yes | No | If in file | Yes | No | No | Yes | Yes | Yes | No |
+| **andes** | Yes | If quantified | If grouped | No | If SDRF | If SDRF | Yes | Yes | Yes | No |
 | **QuantMS MSstats** | No | Yes | No | No | Yes | Yes | Yes | Yes | Yes | No |
 | **SDRF** | No | No | No | No | Yes | Yes | No | No | No | No |
 
@@ -22,6 +23,8 @@ This page lists which QPX data views each converter produces and explains the so
 - **If SDRF** — the view is produced only when an SDRF file is provided. Whether SDRF is optional or required depends on the converter; see its CLI contract below.
 - **If `Proteins`** — the view is produced when `evidence.txt` has a `Proteins` column.
 - **If terms** — the view is produced when the converter discovers resolvable ontology entries.
+- **If quantified** — the view is produced only when andes quantified the spectra, writing `quantms.feature.parquet` beside `psms.parquet`.
+- **If grouped** — the view is produced only when andes also inferred protein groups, writing `quantms.pg.parquet`.
 - **If in file** — the view is produced only when the input contains the source section (mzIdentML: a `ProteinDetectionList`).
 - **If MS2 info** — the view is produced only when `--mzml-info-folder` contains `*_ms2_info.parquet` files (quantms-utils mzML statistics run with `--ms2_file`) and the generated feature view can be read. It holds the MS2 spectra matched to features; if no spectrum matches, no file is written.
 - **CDAP sample/run** — `qpxc convert cdap` does not write these views; its `--sdrf-file` only defines quantification units. `qpxc pdc2qpx` builds them from PDC GraphQL metadata by default, including the TMT/iTRAQ channel → biological-sample mapping. Disable with `--no-metadata`.
@@ -67,6 +70,7 @@ does not imply that the quantity could never be derived.
 | `parent_ion_fraction` / `quant_scan` / `quant_ms_level` | Not provided. | `quant_precursor_purity`, else `precursor_purity`; `scan_id`; and 2 or 3 from whether `id_scan_id` equals `scan_id`, null without `id_scan_id`. |
 | `id_run_file_name` | The normalized report run name. | The resolved run of a direct identification of the exported peptide with a spectrum reference. Null for transferred features without their own identification, unresolved origins or conflicting peptide assignments. |
 | `pg_positions` | Not populated from the report, which has no peptide-to-protein coordinates. Filled from a FASTA with `--fasta` or `qpxc transform protein-properties`: every one-based occurrence in each group member. | Known peptide-evidence `start` / `end` coordinates, converted from zero-based inclusive to one-based inclusive. For a resolved protein group, positions on its members; for a peptide shared across inferred groups (null `pg_accessions`), positions on every evidence protein, since each entry names its own protein. Null when no usable positions remain. A FASTA is not needed for coordinates already recorded in consensusXML. |
+| `is_group_unique` | See below. | For a feature with a resolved protein group, whether none of its evidence proteins is in another protein group of the consensusXML; a run's own inference can resolve a group whose evidence proteins another run groups elsewhere. A peptide whose evidence spans several groups has no group. Null without a group. |
 | `peptide_qvalue` | Null: DIA-NN `Q.Value` is precursor-level and is written to the `precursor_qvalue` column. | Read from an identification score explicitly declared to be a q-value/FDR. Null without a suitable identification in that run; raw search scores are not substituted. |
 | `intensities` / `additional_intensities` | `Precursor.Quantity`; `PG.MaxLFQ`, `Precursor.Normalised`, `Ms1.Area`, `Ms1.Normalised` and `Ms1.Apex.Area` as `pg_maxlfq`, `normalize_intensity`, `ms1_area`, `ms1_normalize_intensity` and `ms1_apex_area`, the `Precursor.Translated` and `Ms1.Translated` of DIA-NN 1.8 as `precursor_translated` and `ms1_translated`, and the per-isotope MS1 intensities `Ms1.0` … `Ms1.3` of an `--export-quant` report as `ms1_isotope_0` … `ms1_isotope_3`. DIA-NN writes 0 for a quantity it did not measure: an unquantified precursor or channel keeps its label with a null `intensity`, and a 0 additional intensity is left out. | The consensus feature's per-map sub-feature intensities; a map element with intensity ≤ 0 has no entry. `additional_intensities` holds the ratios of an MS1-labelled multiplet; otherwise it is not populated. |
 
@@ -87,9 +91,19 @@ Further DIA-NN feature fields:
 - **Zeros.** A `Precursor.Quantity` of `0` is an `intensities` entry with a null
   `intensity`; an `IM`, `IM.Start`, `IM.Stop`, `iIM` or predicted ion mobility of
   `0` (data acquired without ion mobility) is null or left out of `cv_params`.
-- **`unique`.** True when `Protein.Group` and `Protein.Ids` both name one protein.
+- **`unique`.** True when `Protein.Group` and `Protein.Ids` both name one protein
+  and no other converted group holds it; without `Protein.Ids`, when `Protein.Group`
+  names one protein that no other converted group holds. A decoy's `unique` does not
+  depend on the target groups.
   `Proteotypic` follows DIA-NN's protein-grouping level (genes by default) and
   stays in `cv_params`.
+- **`is_group_unique`.** True when no protein of `Protein.Ids` belongs to another
+  `Protein.Group` of the converted target rows (every run, under the same
+  `--qvalue-threshold`), so the proteins outside the precursor's group belong to
+  no group; null without `Protein.Ids`, for a blank `Protein.Group` and for a decoy,
+  which maps to its parent's target proteins rather than to its `DECOY_` group. On PXD036609, 1,931 of the 193,361
+  target features are in groups of several proteins, 1,565 of them specific to
+  their group, and 22,809 are in one-protein groups and shared with another group.
 - **Pepmap.** `feature.pg_accessions` holds the peptide's protein group
   (`Protein.Group`); the pepmap view lists every protein in `Protein.Ids` for each
   converted target peptidoform, without positions. Decoy rows, which carry a
@@ -201,6 +215,7 @@ mzIdentML produces no feature view.
 | `mass_error_ppm` | From the experimental and calculated m/z; null for `Type` `MSMS` rows, where MaxQuant reports no mass error. | From the matching PSM. | Not implemented: the report's mass-accuracy columns (`F.*MassAccuracy (PPM)`) are fragment-level. | Filled. | Not provided. |
 | `additional_scores` | `Score` and `Delta score`. Null for match-between-runs rows. | Not implemented. | `PG.QValue (Run-Wise)` as `pg_qvalue_runwise` and the C-scores, when exported. `EG.Qvalue` and `PG.Qvalue` are only the `precursor_qvalue` and `pg_global_qvalue` columns. | Filled. | Not provided. |
 | `predicted_rt` | Not provided. | Not implemented. | `EG.RTPredicted`, when exported. | Not provided. | Not provided. |
+| `is_group_unique` | True when `Protein group IDs` names one group, false for a shared peptide in its razor group; without `proteinGroups.txt`, true when `Leading proteins` names one leader. On PXD001819, 28,434 features of groups of several proteins are specific to their group and 2,189 are shared. | See the text below. | True for a proteotypic peptide (`PEP.IsProteotypic`); otherwise null: the report does not list the proteins a peptide maps to. | Not provided: CDAP infers no protein groups. | False when the peptide's sequence has several `ProteinName` values in the input. Otherwise null: one group's name does not say whether the peptide maps to proteins of other groups. On PXD071205 no sequence of the quantms input has two names, while the DIA-NN report has 244,231 shared features. |
 | `quantification_unit_id` | Not implemented. | The FragPipe experiment. | Not implemented. | Not implemented. | Not implemented. |
 | `cv_params` | Not implemented. | Not implemented. | `EG.iRTPredicted`, when exported; `EG.iRTEmpirical` fills only the `irt` column. `EG.IsImputed` fills `identification_type` and `imputed_labels` instead. | Experiment type and PSM count. | Not implemented. |
 | `scan` | `MS/MS scan number`. Empty for match-between-runs rows. | From the matching PSM. | Not implemented: always empty. | Filled. | The `scan=` number in `Reference`, which only isobaric inputs carry. Empty for label-free inputs, whose `Reference` is a file name, and DIA-NN inputs, which have no `Reference`. |
@@ -236,9 +251,12 @@ conversion. Without either, each experiment is written, with a warning, as one r
 of its own name, which no run view describes. Its
 `pg_accessions` are the members of the group led by `Protein`: the lead and its
 `Indistinguishable Proteins` in `combined_protein.tsv` (only the lead without
-`--pg-file`). `unique` is true when `Protein` and `Mapped Proteins` name one
-protein, and the pepmap view lists those proteins for each converted
-peptidoform.
+`--pg-file`). `unique` is true when the group has one member, and `Protein` and
+`Mapped Proteins` name that protein and no other group of `combined_protein.tsv`
+holds it, and the pepmap view lists those proteins for each converted
+peptidoform. `is_group_unique` is true when none of those proteins belongs to
+another group of `combined_protein.tsv`; null without `Mapped Proteins` or
+`--pg-file`.
 
 A FragPipe feature's peptidoform is built from `Assigned Modifications`, plus
 the delta masses of `Modified Sequence` at sites they leave out: IonQuant can
@@ -350,7 +368,7 @@ dataset. With the search FASTA they fill null `pg.sequence_coverage`,
 | `psm` | One row per run, scan, peptidoform and charge of `PSMs.txt`. Of several hits on one spectrum with the same identity, as from two search engines, the first by rank, q-value, absolute `Delta M in ppm`, PEP and export row stays, missing values last, and `Identifying Node` says which. `pass_threshold` is `Confidence` = High, ranks stay as the `rank` score, and `--rank1-only` keeps only the first-ranked hits. `ptmRS <mod> Site Probabilities` give `modification_candidates`, and `Isolation Interference` gives the `parent_ion_fraction` score. `feature_id` stays null: which spectra a feature sums is not recorded as a link. |
 | `feature` | The spectra of a precursor in a run, leaving out the PSMs `PSM Ambiguity` calls Rejected and `Quan Info` calls excluded. The candidates of one spectrum, from two search engines or two sites, carry the same reporter values, so a spectrum counts once, for the precursor of its first candidate by rank, q-value, absolute `Delta M in ppm`, PEP and export row, missing values last. A label-free abundance is the precursor's, so there the candidates of one spectrum at different `m/z` count apart: PD gives each precursor of a chimeric spectrum its own `Precursor Abundance`. A precursor whose spectra all go to other candidates has no feature. Reporter channels are summed over the spectra. Summed again per peptide group, the PXD081613 features match 92.3 % of the abundances above zero in `PeptideGroups.txt` to 0.1 %; most of the others are rounding of PD's one-decimal values or cells in which PD sums fewer spectra than the PSMs hold, by a rule the exports do not show. A label-free feature takes the largest `Precursor Abundance` (`Intensity` in an export without it), its spectrum count as `spectral_count` and its `Apex RT`. The identification fields are those of the lowest q-value PSM. An export without abundance columns writes no feature view. |
 | `pg` | One row per quantified file group and channel of the `IsMasterProtein` rows of `Proteins.txt`. The members of `pg_accessions` are the rows sharing its `Protein Group IDs`. `Abundance: F1: 126, Sample` is the intensity, or `Abundances (Grouped): F1, 126` when PD did not write the per-file column, and that value is normalized and scaled if the consensus step was set so. `grouped_runs` holds the fractions of the file group (`F16.1`, `F16.2`) in fraction order. An identification-only export has one `LFQ` row per protein with a null intensity. |
-| `pepmap` | The `Protein Accessions` of every feature of the peptidoform, sorted; `is_unique` when they name one protein. |
+| `pepmap` | The `Protein Accessions` of every feature of the peptidoform, sorted; `is_unique` when they name one protein. A feature's `is_group_unique` is true when none of its `Protein Accessions` belongs to another group of `Proteins.txt`; null without `Proteins.txt`. |
 
 Reporter labels come from the column (`127N` is `TMT127N`), and must match the SDRF `comment[label]` values, which `--sdrf-file` converts to the sample and run views.
 
@@ -366,6 +384,7 @@ Reporter labels come from the column (`127N` is `TMT127N`), and must match the S
 | OpenMS consensusXML | `qpxc convert openms-consensus` |
 | CDAP | `qpxc convert cdap` |
 | mzIdentML | `qpxc convert mzidentml` |
+| andes | `qpxc convert andes` |
 | QuantMS MSstats | `qpxc convert quantms-msstats` |
 | SDRF only | `qpxc convert sdrf` |
 
@@ -381,6 +400,7 @@ Reporter labels come from the column (`127N` is `TMT127N`), and must match the S
 | OpenMS consensusXML | consensusXML; optional SDRF |
 | CDAP | CPTAC CDAP `.psm` files in one study directory |
 | mzIdentML | .mzid / .mzid.gz; optional MGF file (`--mgf-path`); `--include-spectra` embeds peaks in PSM rows |
+| andes | The `--output-parquet` directory: psms.parquet, search_params.parquet and, when andes quantifies, quantms.feature.parquet and its protein groups, quantms.pg.parquet; optional SDRF |
 | QuantMS MSstats | QuantMS-generated `*_msstats_in.csv`; required SDRF |
 | SDRF | Single SDRF TSV file |
 

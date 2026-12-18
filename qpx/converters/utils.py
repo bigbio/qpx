@@ -72,7 +72,7 @@ _UNIPROT_ID = re.compile(r"^(?P<marker>[A-Za-z]+_{1,2})?(?:sp|tr)\|(?P<accession
 # A UniProtKB accession, optionally an isoform, behind the decoy, contaminant or entrapment marker of its
 # database; quantms writes ``Cont_`` in any case, as is_contaminant_accession reads it.
 _UNIPROT_ACCESSION = re.compile(
-    r"^(?:DECOY_|REV__|rev_)?(?:CONTAM_|ENTRAP_|(?i:CONT_))?"
+    r"^(?:DECOY_|REV__|rev_|XXX_)?(?:CONTAM_|ENTRAP_|(?i:CONT_))?"
     r"(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-\d+)?$"
 )
 
@@ -81,7 +81,8 @@ def canonical_accession(accession: str) -> str:
     """Return the accession of a UniProt ``db|ACCESSION|NAME`` id, keeping a decoy or contaminant marker.
 
     ``sp|P55011|S12A2_HUMAN`` -> ``P55011``; ``REV__sp|Q00402|NUM1_YEAST`` ->
-    ``REV__Q00402``; ``CONTAM_sp|CONTAM_P02768|ALBU_HUMAN`` -> ``CONTAM_P02768``.
+    ``REV__Q00402``; ``XXX_sp|P04066|FUCO_HUMAN`` (MS-GF+ and andes decoys) -> ``XXX_P04066``;
+    ``CONTAM_sp|CONTAM_P02768|ALBU_HUMAN`` -> ``CONTAM_P02768``.
     Any other id, including a ``sp|``/``tr|`` header whose accession is not a
     UniProtKB accession and a decoy marked by a suffix, as ``tr|A9ET61|A9ET61_SORC5_rev``,
     is returned unchanged. The marker stays so that a decoy
@@ -94,6 +95,42 @@ def canonical_accession(accession: str) -> str:
     marker, bare = match.group("marker") or "", match.group("accession")
     canonical = bare if bare.startswith(marker) else marker + bare
     return canonical if _UNIPROT_ACCESSION.match(canonical) else accession
+
+
+def accession_key(identifier: str) -> str:
+    """The accession a protein *identifier* is looked up by besides itself.
+
+    Its canonical accession, which keeps a decoy or contaminant marker (``CONTAM_sp|P05787|K2C8_HUMAN`` ->
+    ``CONTAM_P05787``), else the second field of a ``db|ID|...`` id, else the identifier.
+    """
+    canonical = canonical_accession(identifier)
+    if canonical != identifier:
+        return canonical
+    parts = identifier.split("|")
+    return parts[1] if len(parts) >= 2 and parts[1] else identifier
+
+
+def protein_groups_of(groups) -> dict[str, set[frozenset[str]]]:
+    """Each protein of the protein *groups* with the memberships of the groups that hold it, for :func:`group_unique`."""
+    memberships: dict[str, set[frozenset[str]]] = {}
+    for group in groups:
+        membership = frozenset(group)
+        for protein in membership:
+            memberships.setdefault(protein, set()).add(membership)
+    return memberships
+
+
+def group_unique(mapped, members, groups_of) -> Optional[bool]:
+    """Whether a peptide mapping to the proteins *mapped* is specific to its group *members* (feature.is_group_unique).
+
+    It is when none of those proteins belongs to another group; *groups_of* gives the memberships of the
+    dataset's groups that hold each protein, as :func:`protein_groups_of` does, so that groups sharing a
+    protein stay apart. None when the peptide's proteins, its group or the groups are unknown.
+    """
+    if not mapped or not members or not groups_of:
+        return None
+    group = frozenset(members)
+    return not any(groups_of.get(protein, set()) - {group} for protein in mapped)
 
 
 def mq_flag_to_bool(val) -> bool:

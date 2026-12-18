@@ -408,13 +408,13 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
     def _group_from_ids(self, row: dict, pg_maps: Optional[dict]) -> Optional[tuple]:
         """Resolve the row's protein group from ``Protein group IDs``, MaxQuant's own key.
 
-        Returns ``(group, unique)``, where ``group`` is a ``by_id`` value, or
-        ``None`` when the ids do not resolve (no proteinGroups.txt, no column, or
-        ids it does not contain). A peptide in one group takes that group, and is
-        unique when the group has a single protein. A peptide shared by several
-        groups takes the group MaxQuant assigned it to, the one whose leading
-        protein is the ``Leading razor protein``, and is not unique; when no
-        single group matches, the group is unresolved (``(None, None)``).
+        Returns ``(group, unique, group_unique)``, where ``group`` is a ``by_id``
+        value, or ``None`` when the ids do not resolve (no proteinGroups.txt, no
+        column, or ids it does not contain). A peptide in one group takes that group,
+        is specific to it, and is unique when the group has a single protein. A
+        peptide shared by several groups takes the group MaxQuant assigned it to, the
+        one whose leading protein is the ``Leading razor protein``, and is neither;
+        when no single group matches, the group is unresolved (``(None, None, None)``).
         """
         by_id = pg_maps.get("by_id") if pg_maps else None
         if not by_id:
@@ -424,9 +424,9 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         if not groups:
             return None
         if len(ids) == 1:
-            return groups[0], len(groups[0]["accessions"]) == 1
+            return groups[0], len(groups[0]["accessions"]) == 1, True
         razor_group = self._razor_group(row, groups)
-        return (razor_group, False) if razor_group else (None, None)
+        return (razor_group, False, False) if razor_group else (None, None, None)
 
     def _razor_group(self, row: dict, groups: list[dict]) -> Optional[dict]:
         """The one group led by the row's ``Leading razor protein``, else the one containing it."""
@@ -441,7 +441,8 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
 
         ``Leading proteins`` holds one leader per group, so the group's size is
         unknown here; ``unique`` is whether the peptide maps to a single protein
-        (``Proteins``), else whether it has a single leader.
+        (``Proteins``), else whether it has a single leader. A single leader also
+        makes the peptide specific to its group.
         """
         r = self._resolved
         pg_acc_raw = str(row.get(r.get("pg_accessions", "Leading proteins"), ""))
@@ -452,7 +453,8 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         pg_qvalue, pg_genes = self._lookup_pg_metadata(pg_maps, pg_acc_list, anchor_protein)
         group = {"accessions": pg_acc_list, "anchor": anchor_protein, "qvalue": pg_qvalue, "genes": pg_genes}
         proteins = row.get("Proteins")
-        return group, len(proteins.split(";")) == 1 if isinstance(proteins, str) else len(pg_acc_list) <= 1
+        unique = len(proteins.split(";")) == 1 if isinstance(proteins, str) else len(pg_acc_list) <= 1
+        return group, unique, len(pg_acc_list) == 1 if pg_acc_list else None
 
     def _detect_ri_offset(self, columns) -> int:
         """Detect whether reporter intensity columns are 0-indexed or 1-indexed.
@@ -564,7 +566,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             r.get("gg_names", "Gene names"),
         ]
         columns.distinct(
-            ("pg_accessions", "anchor_protein", "unique", "pg_global_qvalue", "gg_names"),
+            ("pg_accessions", "anchor_protein", "unique", "is_group_unique", "pg_global_qvalue", "gg_names"),
             protein_columns,
             lambda row: self._evidence_protein_fields(row, pg_maps),
         )
@@ -691,7 +693,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
     def _evidence_protein_fields(self, row: dict, pg_maps: dict | None) -> tuple:
         """Resolve protein membership, group confidence, and genes."""
         resolved = self._group_from_ids(row, pg_maps)
-        group, unique = resolved if resolved is not None else self._group_from_leading_proteins(row, pg_maps)
+        group, unique, group_unique = resolved if resolved is not None else self._group_from_leading_proteins(row, pg_maps)
         group = group or {"accessions": [], "anchor": None, "qvalue": None, "genes": None}
         # Protein accessions (list of pg_protein structs)
         pg_accessions = [
@@ -703,4 +705,4 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         gg_names = str(gg_raw).split(";") if pd.notna(gg_raw) and gg_raw else None
         if not gg_names:
             gg_names = group["genes"]
-        return pg_accessions, group["anchor"], unique, group["qvalue"], gg_names
+        return pg_accessions, group["anchor"], unique, group_unique, group["qvalue"], gg_names

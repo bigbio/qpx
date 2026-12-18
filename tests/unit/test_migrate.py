@@ -225,6 +225,19 @@ def test_a_psm_follows_the_new_feature_id(old_dataset, tmp_path):
     assert row["psm_id"] != 1
 
 
+def test_a_view_without_rows_writes_no_file(old_dataset, tmp_path):
+    """A feature file without rows, as andes writes for a quantification that kept none, is left out."""
+    feature = pq.read_table(old_dataset / "old.feature.parquet")
+    pq.write_table(feature.slice(0, 0), old_dataset / "old.feature.parquet")
+    psm = {key: feature.to_pylist()[0][key] for key in ("sequence", "peptidoform", "charge", "is_decoy", "run_file_name", "scan")}
+    _write(old_dataset / "old.psm.parquet", [{**psm, "psm_id": 1, "feature_id": 7}])
+    out = tmp_path / "new"
+    written = migrate_dataset(old_dataset, out)
+
+    assert (written["feature"], written["psm"]) == (0, 1)
+    assert not (out / "old.feature.parquet").exists()
+
+
 def test_a_trace_follows_the_new_feature_id(old_dataset, tmp_path):
     """xic.feature_ids and feature_scores[].feature_id take the new feature_id."""
     feature = pq.read_table(old_dataset / "old.feature.parquet").to_pylist()[0]

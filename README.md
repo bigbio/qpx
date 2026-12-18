@@ -12,7 +12,7 @@ A Python package for converting, querying and validating quantitative proteomics
 
 ## Features
 
-- **Convert** data from OpenMS/quantms (consensusXML and MSstats input), DIA-NN, MaxQuant, Spectronaut, FragPipe, Proteome Discoverer, CPTAC CDAP (`.psm`), TopPIC, mzIdentML (bottom-up and top-down), mzML and SDRF to QPX
+- **Convert** data from OpenMS/quantms (consensusXML and MSstats input), DIA-NN, MaxQuant, Spectronaut, FragPipe, Proteome Discoverer, CPTAC CDAP (`.psm`), andes, TopPIC, mzIdentML (bottom-up and top-down), mzML and SDRF to QPX
 - **Transform** QPX data: gene mapping, protein quantification (DirectLFQ, MaxLFQ, iBAQ, TopN, Top3 and sum), accession normalization, protein properties, site quantification and metadata updates
 - **Query** datasets with SQL or the Python API, filter rows, or preview with `head`; export results to pandas, Arrow or Polars
 - **Inspect** dataset summaries, Arrow schemas, and Parquet metadata
@@ -233,7 +233,7 @@ qpxc pdc2qpx -a cptac_lfq.csv --download-dir ./downloads --output-folder ./qpx
 ```bash
 qpxc convert COMMAND [OPTIONS]
 # openms-consensus, quantms-msstats, diann, diann-xic, maxquant, spectronaut,
-# fragpipe, proteome-discoverer, mzidentml, toppic, cdap, mz, sdrf
+# fragpipe, proteome-discoverer, mzidentml, toppic, andes, cdap, mz, sdrf
 ```
 
 Use `qpxc convert <command> --help` for the required input files and available output views.

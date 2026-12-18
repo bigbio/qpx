@@ -4,6 +4,7 @@ import click
 
 from qpx.cli.renamed import RenamedGroup
 
+from .andes import convert_andes_cmd
 from .cdap import convert_cdap_cmd
 from .diann import convert_diann_cmd, convert_diann_xic_cmd
 from .fragpipe import convert_fragpipe_cmd
@@ -19,6 +20,7 @@ from .toppic import convert_toppic_cmd
 
 __all__ = [
     "convert",
+    "convert_andes_cmd",
     "convert_cdap_cmd",
     "convert_diann_cmd",
     "convert_diann_xic_cmd",
@@ -55,5 +57,6 @@ for _command in (
     convert_cdap_cmd,
     convert_mz_cmd,
     convert_toppic_cmd,
+    convert_andes_cmd,
 ):
     convert.add_command(_command)

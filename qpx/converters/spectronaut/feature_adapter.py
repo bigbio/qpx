@@ -308,6 +308,12 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
             )
         else:
             parts.append(f'NOT contains(FIRST(r."{pg_col}"), \';\') AS "unique"')
+        # is_group_unique: the report does not list the proteins a peptide maps to, so only
+        # a proteotypic peptide, which maps to one protein, is known to be specific to its group.
+        if proteotypic_col and _has(proteotypic_col):
+            parts.append(f'CASE WHEN CAST(FIRST(r."{proteotypic_col}") AS BOOLEAN) THEN true END AS is_group_unique')
+        else:
+            parts.append("NULL::BOOLEAN AS is_group_unique")
 
         # pg_global_qvalue
         pgqv_col = r.get("pg_global_qvalue")

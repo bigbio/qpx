@@ -583,12 +583,64 @@ def test_features_carry_their_group_and_mapped_proteins(tmp_path):
         "ONLYK": ["P3"],
     }
     assert {seq: row["unique"] for seq, row in features.items()} == {"SHAREDK": False, "OTHERK": False, "ONLYK": True}
+    # SHAREDK maps to its group's two proteins; OTHERK also to P3, which is another group's.
+    assert {seq: row["is_group_unique"] for seq, row in features.items()} == {
+        "SHAREDK": True,
+        "OTHERK": False,
+        "ONLYK": True,
+    }
     pepmap = pq.read_table(out / "fp.pepmap.parquet").to_pylist()
     assert {row["sequence"]: [p["accession"] for p in row["pg_accessions"]] for row in pepmap} == {
         "SHAREDK": ["P1", "P2"],
         "OTHERK": ["P1", "P3"],
         "ONLYK": ["P3"],
     }
+
+
+def test_a_one_protein_group_another_group_shares_is_not_unique(tmp_path):
+    """[P4] and [P5, P4] share P4: a peptide of P4 alone is not specific to [P4], and so not unique."""
+    from qpx.converters.fragpipe.converter import FragPipeConverter
+
+    ion = tmp_path / "combined_ion.tsv"
+    ion.write_text(
+        "Peptide Sequence\tProtein\tMapped Proteins\tM/Z\tCharge\tAssigned Modifications\texpA Intensity\n"
+        "LONEK\tsp|P4|D_HUMAN\t\t300.0\t2\t\t800\n"
+    )
+    protein = tmp_path / "combined_protein.tsv"
+    protein.write_text(
+        "Protein\tProtein ID\tIndistinguishable Proteins\texpA Total Intensity\n"
+        "sp|P4|D_HUMAN\tP4\t\t800\n"
+        "sp|P5|E_HUMAN\tP5\tsp|P4|D_HUMAN\t700\n"
+    )
+    out = tmp_path / "out"
+    FragPipeConverter(output_directory=out).convert(
+        ion_file=ion, pg_file=protein, experiment_to_runs={"expA": ["run_A"]}, output_prefix="fp"
+    )
+
+    (row,) = pq.read_table(out / "fp.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (["P4"], False, False)
+
+
+def test_a_peptide_of_one_member_of_a_two_protein_group_is_not_unique(tmp_path):
+    """LONEK maps to P4 alone, but its group is [P4, P5]: specific to the group, not unique."""
+    from qpx.converters.fragpipe.converter import FragPipeConverter
+
+    ion = tmp_path / "combined_ion.tsv"
+    ion.write_text(
+        "Peptide Sequence\tProtein\tMapped Proteins\tM/Z\tCharge\tAssigned Modifications\texpA Intensity\n"
+        "LONEK\tsp|P4|D_HUMAN\t\t300.0\t2\t\t800\n"
+    )
+    protein = tmp_path / "combined_protein.tsv"
+    protein.write_text(
+        "Protein\tProtein ID\tIndistinguishable Proteins\texpA Total Intensity\nsp|P4|D_HUMAN\tP4\tsp|P5|E_HUMAN\t800\n"
+    )
+    out = tmp_path / "out"
+    FragPipeConverter(output_directory=out).convert(
+        ion_file=ion, pg_file=protein, experiment_to_runs={"expA": ["run_A"]}, output_prefix="fp"
+    )
+
+    (row,) = pq.read_table(out / "fp.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (["P4", "P5"], False, True)
 
 
 def test_isobaric_sdrf_is_refused(tmp_path):

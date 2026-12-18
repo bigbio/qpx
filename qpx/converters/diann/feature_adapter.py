@@ -28,8 +28,15 @@ from qpx.converters.base import resolve_columns
 from qpx.converters.channel_labels import experiment_runs_from_sdrf
 from qpx.converters.diann.base_adapter import BATCH_ROWS, DiaNNBaseAdapter, run_name_sql
 from qpx.converters.diann.constants import occupancy_sites, to_proforma
-from qpx.converters.diann.feature_sql import _SCORE_MAPPINGS, _build_batch_sql, build_pepmap_sql
+from qpx.converters.diann.feature_sql import (
+    _SCORE_MAPPINGS,
+    _build_batch_sql,
+    _qvalue_filter_sql,
+    build_pepmap_sql,
+    decoy_flag_sql,
+)
 from qpx.converters.diann.fragment_sql import build_fragment_sql
+from qpx.converters.diann.group_specificity import build_group_specificity_sql
 from qpx.converters.fragments import write_fragment_view
 from qpx.converters.localization import LOCALIZATION_SCORE, localize_modifications
 from qpx.converters.mappings import get_field_mappings
@@ -204,7 +211,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
             if diann_col in report_cols:
                 self._discovered_scores.add(score_name)
 
-        # 7. Build SQL template (once, reused for all batches)
+        # 7. Build SQL template (once, reused for all batches), and the group specificity it joins
         sql_template = _build_batch_sql(
             self._resolved,
             report_cols,
@@ -213,6 +220,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
             channel_col,
             target_schema,
         )
+        self._register_group_specificity(report_cols, qvalue_threshold)
 
         # 8. Discover runs
         run_names = self._discover_runs(mzml_info_folder, sdrf_path)
@@ -232,6 +240,15 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
                 writer.write_table(table)
 
         self.logger.info(f"DIA-NN feature conversion complete -> {output_path}")
+
+    def _register_group_specificity(self, report_cols: set[str], qvalue_threshold: Optional[float]) -> None:
+        """Register the ``group_specificity`` table the feature query joins.
+
+        Its groups are those of the target rows the features keep: a group only decoys carry is a ``DECOY_`` group.
+        """
+        decoy = decoy_flag_sql(self._resolved, self._resolved.get("decoy") is not None)
+        row_filter = f"{_qvalue_filter_sql(qvalue_threshold, self._resolved.get('precursor_qvalue'))} AND NOT {decoy}"
+        self._conn.execute(build_group_specificity_sql(self._resolved, report_cols, row_filter))
 
     def write_fragments(self, output_path: str, qvalue_threshold: Optional[float] = None) -> bool:
         """Write the report's fragment quantities as the fragment view; False when it has none.

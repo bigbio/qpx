@@ -10,7 +10,7 @@ import pytest
 
 from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
-from qpx.converters.utils import canonical_accession, parse_uniprot_id
+from qpx.converters.utils import canonical_accession, group_unique, parse_uniprot_id, protein_groups_of
 from qpx.core.files import run_file_stem
 
 
@@ -22,6 +22,7 @@ from qpx.core.files import run_file_stem
         ("file:///data/run.part.1.mzXML", "run.part.1"),
         (r"C:\data\run.part.1.wiff", "run.part.1"),
         ("run.part.1.dia", "run.part.1"),
+        ("/data/run.part.1.mgf.gz", "run.part.1"),
         ("run.part.1", "run.part.1"),
         ("A549_R1_S2-A1_1_10090.d", "A549_R1_S2-A1_1_10090"),
         ("A549_R1_S2-A1_1_10090.d.zip", "A549_R1_S2-A1_1_10090"),
@@ -247,6 +248,7 @@ class TestStripUniprotPrefix:
             ("P55011", "P55011"),  # bare accession untouched
             ("CON__P1", "CON__P1"),  # contaminant prefix, no sp|/tr| -> verbatim
             ("REV__sp|P55011|N", "REV__P55011"),  # the decoy marker stays on the bare accession
+            ("XXX_sp|P04066|FUCO_HUMAN", "XXX_P04066"),  # the MS-GF+ and andes decoy marker
             ("CONTAM_sp|CONTAM_P02768|N", "CONTAM_P02768"),  # the marker is not doubled
             ("sp|Cont_Q7SIH1|A2MG_BOVIN", "Cont_Q7SIH1"),  # the quantms contaminant marker
             ("sp|MYPROT1|X_HUMAN", "sp|MYPROT1|X_HUMAN"),  # not a UniProtKB accession -> verbatim
@@ -302,3 +304,20 @@ def test_is_contaminant_accession(accession, expected):
     from qpx.converters.utils import is_contaminant_accession
 
     assert is_contaminant_accession(accession) is expected
+
+
+@pytest.mark.parametrize(
+    ("mapped", "members", "expected"),
+    [
+        (["P1", "P2"], ["P1", "P2"], False),  # its proteins are exactly its group, but P2 is also in [P2, P3]
+        (["P1"], ["P1", "P2"], True),
+        (["P1", "P9"], ["P1", "P2"], True),  # P9 is in no group
+        (["P4"], ["P4"], False),  # a one-protein group that shares P4 with [P4, P5]
+        (None, ["P1", "P2"], None),
+        (["P1"], [], None),
+    ],
+)
+def test_group_unique_keeps_groups_that_share_a_protein_apart(mapped, members, expected):
+    """A protein in the peptide's group and in another group makes the peptide not specific to its group."""
+    groups_of = protein_groups_of([["P1", "P2"], ["P2", "P3"], ["P4"], ["P4", "P5"]])
+    assert group_unique(mapped, members, groups_of) is expected

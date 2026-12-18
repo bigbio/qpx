@@ -462,7 +462,8 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
             ), proteins AS (
                 SELECT run_file_name, peptidoform, charge, rt, scan_number,
                        list(DISTINCT protein_raw ORDER BY protein_raw) AS protein_names,
-                       bool_and(is_unique) AS is_unique
+                       bool_and(is_unique) AS is_unique,
+                       bool_and(is_group_unique) AS is_group_unique
                 FROM _normalized
                 GROUP BY ALL
             )
@@ -470,7 +471,7 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
                    c.rt, c.scan_number,
                    list(c.intensity_label ORDER BY c.channel_order, c.intensity_label) AS labels,
                    list(c.intensity ORDER BY c.channel_order, c.intensity_label) AS intensity_values,
-                   p.protein_names, p.is_unique
+                   p.protein_names, p.is_unique, p.is_group_unique
             FROM per_channel c
             JOIN proteins p
               ON p.run_file_name = c.run_file_name
@@ -479,7 +480,7 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
              AND p.rt IS NOT DISTINCT FROM c.rt
              AND p.scan_number IS NOT DISTINCT FROM c.scan_number
             GROUP BY c.run_file_name, c.peptide_raw, c.sequence, c.peptidoform,
-                     c.charge, c.rt, c.scan_number, p.protein_names, p.is_unique
+                     c.charge, c.rt, c.scan_number, p.protein_names, p.is_unique, p.is_group_unique
             ORDER BY c.run_file_name, c.peptidoform, c.charge, c.rt, c.scan_number
         """
         written = 0
@@ -521,6 +522,7 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
             "pg_accessions": pg_accessions,
             "anchor_protein": accessions[0] if accessions else None,
             "unique": row["is_unique"],
+            "is_group_unique": row["is_group_unique"],
             "id_run_file_name": row["run_file_name"],
         }
 

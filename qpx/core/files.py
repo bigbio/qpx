@@ -21,7 +21,7 @@ except ImportError:
 # Bruker ``.d`` directories are usually shipped archived (``run.d.zip``,
 # ``run.d.tar``, ``run.d.tar.gz``); DIA-NN reports the bare stem, so the archive
 # suffix must be stripped together with ``.d``.
-RUN_FILE_SUFFIX_PATTERN = r"(?i)\.(?:mzml(?:\.gz)?|mzxml|raw|d(?:\.(?:zip|tar(?:\.gz)?|tgz))?|wiff2?|htrms|mgf|dia)$"
+RUN_FILE_SUFFIX_PATTERN = r"(?i)\.(?:mzml(?:\.gz)?|mzxml|raw|d(?:\.(?:zip|tar(?:\.gz)?|tgz))?|wiff2?|htrms|mgf(?:\.gz)?|dia)$"
 _RUN_FILE_SUFFIX = re.compile(RUN_FILE_SUFFIX_PATTERN)
 
 # Common mzML file extensions to try

@@ -30,7 +30,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from qpx.converters.utils import DECOY_AFFIXES, DECOY_SUFFIX
+from qpx.converters.utils import DECOY_AFFIXES, DECOY_SUFFIX, accession_key
 from qpx.core.files import sha256_file
 from qpx.core.protein_annotation import write_protein_view
 from qpx.core.protein_sequence import (
@@ -137,11 +137,9 @@ class FastaSequences:
         sequence = "".join(chunks).upper().rstrip("*")
         if not sequence:
             return
-        keys = {identifier}
-        parts = identifier.split("|")
-        if len(parts) >= 2 and parts[1]:
-            keys.add(parts[1])
-        for key in keys:
+        # Converters write a marked entry with its marker (CONTAM_sp|P05787|.. -> CONTAM_P05787); its accession
+        # field is the target's, so it is not a key, as a different sequence would erase the target
+        for key in (identifier, accession_key(identifier)):
             if key in self._conflicting:
                 continue
             known = self._sequences.get(key)
@@ -171,27 +169,22 @@ class FastaSequences:
         sequence = self.get(accession)
         if sequence is None:
             return None
-        return self._headers[accession if accession in self._sequences else accession.split("|")[1]], sequence
+        return self._headers[accession if accession in self._sequences else accession_key(accession)], sequence
 
     def get(self, accession: str | None) -> str | None:
         """The sequence for ``accession``, or None when absent or ambiguous."""
         if not accession or accession in self._conflicting or self.is_decoy(accession):
             return None
         sequence = self._sequences.get(accession)
-        if sequence is None and "|" in accession:
-            parts = accession.split("|")
-            if len(parts) >= 2 and parts[1] not in self._conflicting:
-                sequence = self._sequences.get(parts[1])
-        return sequence
+        # A conflicting key has no sequence: _add removes it and never adds it again
+        return sequence if sequence is not None else self._sequences.get(accession_key(accession))
 
     def canonical_accession(self, accession: str) -> str:
         """Share an evidence key only for an unambiguous target FASTA accession."""
         if self.is_decoy(accession):
             return accession
-        parts = accession.split("|")
-        if len(parts) >= 2 and parts[1] in self._sequences:
-            return parts[1]
-        return accession
+        key = accession_key(accession)
+        return key if key in self._sequences else accession
 
 
 @dataclass

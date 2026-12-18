@@ -5,6 +5,8 @@ extraction runs in CI without a large fixture file and without depending on the
 pyopenms setter APIs, which differ across versions.
 """
 
+from types import SimpleNamespace
+
 import duckdb
 import pytest
 
@@ -14,6 +16,7 @@ import pyopenms as oms  # noqa: E402
 import qpx  # noqa: E402
 from qpx.converters.openms_consensus.converter import OpenMSConsensusConverter  # noqa: E402
 from qpx.converters.openms_consensus.feature_adapter import to_proforma  # noqa: E402
+from qpx.converters.openms_consensus.modifications import localization_scores  # noqa: E402
 
 
 @pytest.mark.parametrize(
@@ -27,6 +30,24 @@ from qpx.converters.openms_consensus.feature_adapter import to_proforma  # noqa:
 )
 def test_to_proforma(openms_seq, expected):
     assert to_proforma(oms.AASequence.fromString(openms_seq)) == expected
+
+
+def test_luciphor_error_rates_are_kept():
+    """The local FLR, which a site filter uses, is kept next to the global one; both are lower-is-better."""
+    meta = {
+        "Luciphor_pep_score": "12.5",
+        "Luciphor_global_flr": "0.004",
+        "Luciphor_local_flr": "0.02",
+        "Luciphor_site_scores": "{4: 12.5, 6: -12.5}",
+    }
+    hit = SimpleNamespace(metaValueExists=meta.__contains__, getMetaValue=meta.__getitem__)
+    additional, site_scores = localization_scores(hit)
+    assert [(s["score_name"], s["score_value"], s["higher_better"]) for s in additional] == [
+        ("luciphor_pep_score", 12.5, None),
+        ("luciphor_global_flr", 0.004, False),
+        ("luciphor_local_flr", 0.02, False),
+    ]
+    assert sorted(site_scores) == [4, 6]
 
 
 # A 2-channel isobaric consensusXML written as a literal fixture: one peptide,
@@ -700,7 +721,7 @@ def test_feature_pg_accessions_populated_full_membership(tmp_path):
     written = OpenMSConsensusConverter().convert(str(cx), str(out), output_prefix="t", structures=("feature", "pg"))
     con = duckdb.connect()
     feat = con.execute(
-        "SELECT anchor_protein, pg_accessions FROM read_parquet($1)",
+        "SELECT anchor_protein, pg_accessions, is_group_unique FROM read_parquet($1)",
         [str(written["feature"])],
     ).fetchall()
     pg = con.execute(
@@ -710,7 +731,8 @@ def test_feature_pg_accessions_populated_full_membership(tmp_path):
     con.close()
 
     assert len(feat) == 1
-    anchor, pg_accessions = feat[0]
+    anchor, pg_accessions, group_unique = feat[0]
+    assert group_unique is True  # a resolved group holds every evidence protein of a group
     assert pg_accessions is not None  # populated, not omitted
     accs = [p["accession"] for p in pg_accessions]
     assert accs == ["P12345"] and anchor == "P12345"  # the full membership, incl. the leader
@@ -812,6 +834,33 @@ def test_feature_pg_accessions_disambiguate_shared_leader(tmp_path, streaming):
     assert sorted(pg_memberships) == [["A", "B"], ["A", "C"]]
     assert feat_membership["PEPTIDEK"] in pg_memberships
     assert feat_membership["ELVISLIVK"] in pg_memberships
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    ("groups", "refs", "expected"),
+    [
+        # [A,B] and [A,C]: each peptide's proteins are exactly its group, but A is in the other group too.
+        ("0,PH_0,PH_2", "PH_2 PH_0", {"PEPTIDEK": (["A", "B"], False, False), "ELVISLIVK": (["A", "C"], False, False)}),
+        # [A,B] and [A]: the one-protein group shares A, so its peptide is neither unique nor specific to it.
+        ("0,PH_0", "PH_0", {"PEPTIDEK": (["A", "B"], False, False), "ELVISLIVK": (["A"], False, False)}),
+    ],
+)
+def test_groups_sharing_a_protein_are_not_group_unique(tmp_path, streaming, groups, refs, expected):
+    """A peptide mapping to a protein of another group is not specific to its own, and so not unique."""
+    import pyarrow.parquet as pq
+
+    cx = tmp_path / "overlap.consensusXML"
+    xml = _SHARED_LEADER_CONSENSUSXML.replace('value="0,PH_0,PH_2"', f'value="{groups}"')
+    cx.write_text(xml.replace('protein_refs="PH_2 PH_0"', f'protein_refs="{refs}"'))
+    written = OpenMSConsensusConverter().convert(
+        str(cx), str(tmp_path / "out"), output_prefix="t", structures=("feature", "pg"), streaming=streaming
+    )
+    columns = ["sequence", "pg_accessions", "unique", "is_group_unique"]
+    rows = pq.read_table(written["feature"], columns=columns).to_pylist()
+    assert {
+        row["sequence"]: ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) for row in rows
+    } == expected
 
 
 # A single protein group P shared across TWO label-free runs (run_01, run_02) so the

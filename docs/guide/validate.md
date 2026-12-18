@@ -151,7 +151,7 @@ When a dataset holds several views, it also checks the references between them:
 | **Run references** | error | When the run view is present, the run names in feature, psm, prsm, mz, fragment, xic, pg, [proteoform composition](../spec/proteoform-composition.md), site and proteoform resolve to `run.parquet` |
 | **Label → sample** | error | Each `(run, label)` of `feature.intensities` and each `(grouped_runs, label)` of pg resolves to exactly one `run.samples` entry, including for single-sample runs. A feature row lists each label once |
 | **PSM label** | strict | `psm.label` is one of the `identified_labels` of the feature it links to |
-| **Fraction order** | warning | A multi-run `pg.grouped_runs` list is stored in ascending `run.fraction` order (when every member has a numeric fraction) |
+| **Fraction order** | warning | The multi-run `pg.grouped_runs` list of a row with a label is stored in ascending `run.fraction` order (when every member has a numeric fraction). An identification-only row, without a label, names the runs its group was found in and is not checked |
 | **ID references** | strict | `psm.feature_id`, `feature.psm_ids`, `feature.pg_ids` and the site/proteoform `pg_id`/`best_psm_id` links name existing rows |
 | **PrSM composition link** | strict | When both top-down views are present, a populated `prsm.proteoform_composition_id` resolves to a composition whose `grouped_runs` contains the PrSM's run and whose `label` matches |
 
