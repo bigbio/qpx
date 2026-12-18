@@ -112,29 +112,6 @@ def _search_parameters(params: dict) -> list[dict]:
     return parameters
 
 
-def _provenance(params: dict, views: list[str]) -> list[dict]:
-    return [
-        build_provenance_step(
-            step_category="identification",
-            step_name="andes database search and quantification",
-            tool_name=TOOL_NAME,
-            tool_version=params.get("search_engine_version"),
-            tool_uri=TOOL_URI,
-            parameters=_search_parameters(params),
-            output_views=[view for view in views if view in _ANALYSIS_VIEWS],
-            step_order=1,
-        ),
-        build_provenance_step(
-            step_category="format_conversion",
-            step_name="andes_to_qpx",
-            tool_name="qpx",
-            tool_version=__version__,
-            output_views=views,
-            step_order=2,
-        ),
-    ]
-
-
 def _psm_rows(batch: pa.RecordBatch, first: int, row_features: dict[int, int], enzyme: str | None) -> list[dict]:
     """The psm rows of a batch of ``psms.parquet`` whose first row is row *first* of the file."""
     spectra = {name: batch.column(name).to_numpy(zero_copy_only=False) for name in _ARRAY_COLUMNS}
@@ -187,7 +164,7 @@ class AndesConverter(BaseOrchestrator):
         for view in {FEATURE, PG, PSM, SAMPLE, RUN}.difference(views):
             (output_folder / f"{output_prefix}.{view}.parquet").unlink(missing_ok=True)
         self._write_ontology(output_folder, output_prefix, ontology_entries)
-        provenance = _provenance(params, views)
+        provenance = self.provenance_records(params, views)
         self._write_provenance(output_folder, output_prefix, provenance)
         version = params.get("search_engine_version")
         self._write_dataset(
@@ -199,6 +176,30 @@ class AndesConverter(BaseOrchestrator):
             provenance_records=provenance,
         )
         return output_folder
+
+    @staticmethod
+    def provenance_records(params: dict, views: list[str]) -> list[dict]:
+        """The andes search and the QPX conversion, from andes' search parameters *params* and the *views* written."""
+        return [
+            build_provenance_step(
+                step_category="identification",
+                step_name="andes database search and quantification",
+                tool_name=TOOL_NAME,
+                tool_version=params.get("search_engine_version"),
+                tool_uri=TOOL_URI,
+                parameters=_search_parameters(params),
+                output_views=[view for view in views if view in _ANALYSIS_VIEWS],
+                step_order=1,
+            ),
+            build_provenance_step(
+                step_category="format_conversion",
+                step_name="andes_to_qpx",
+                tool_name="qpx",
+                tool_version=__version__,
+                output_views=views,
+                step_order=2,
+            ),
+        ]
 
     @staticmethod
     def _migrate_quantification(
