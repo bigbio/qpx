@@ -270,6 +270,31 @@ def test_cli_converts(tmp_path):
     assert {"andes.psm.parquet", "andes.feature.parquet", "andes.pg.parquet", "andes.dataset.parquet"} <= names
 
 
+def test_unique_asks_for_a_group_of_one_protein_and_is_group_unique_takes_andes_unique(tmp_path):
+    """andes writes unique for a peptide no other group shares; without a group, for one protein."""
+    table = pq.read_table(ANDES / "quantms.feature.parquet")
+    groups = table.column("pg_accessions").to_pylist()
+    groups[1] = groups[1] + groups[0]
+    table = table.set_column(
+        table.schema.get_field_index("pg_accessions"), "pg_accessions", pa.array(groups, table.schema.field("pg_accessions").type)
+    )
+    qvalues = table.column("pg_global_qvalue").to_pylist()
+    qvalues[2] = None
+    table = table.set_column(
+        table.schema.get_field_index("pg_global_qvalue"), "pg_global_qvalue", pa.array(qvalues, pa.float64())
+    )
+    out = AndesConverter().convert(_bundle(tmp_path, {"quantms.feature.parquet": table}), tmp_path / "out")
+    features = pq.read_table(out / "andes.feature.parquet", columns=["unique", "is_group_unique"]).to_pylist()
+    assert [(row["unique"], row["is_group_unique"]) for row in features] == [
+        (False, False),  # shared with another group, assigned to a group of one protein
+        (False, True),  # specific to a group of two proteins
+        (True, None),  # no group: andes says it maps to one protein
+        (True, True),
+        (True, True),
+        (False, False),
+    ]
+
+
 def test_migrate_warns_that_the_feature_psm_ids_are_dropped(tmp_path, caplog):
     """Without a psm view, migrate cannot keep the PSMs that andes features name by row number."""
     with caplog.at_level(logging.WARNING, logger="qpx.transforms.migrate"):

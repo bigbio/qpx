@@ -217,11 +217,26 @@ def _andes_mbr_entries(row: dict) -> tuple[list[dict], list[dict]]:
     return scores, params
 
 
+def _andes_specificity(row: dict) -> dict:
+    """``unique`` and ``is_group_unique`` of an andes feature.
+
+    Where andes inferred the feature's protein group (``pg_global_qvalue`` holds the group's
+    q-value), its ``unique`` says that no other group shares the peptide, which is
+    ``is_group_unique``; ``unique`` also asks for a group of one protein. Without a group, andes
+    writes whether the peptide maps to one protein, and its group specificity is unknown.
+    """
+    if row.get("pg_global_qvalue") is None:
+        return {"unique": row.get("unique"), "is_group_unique": None}
+    specific = row.get("unique")
+    return {"unique": specific and len(row.get("pg_accessions") or []) == 1, "is_group_unique": specific}
+
+
 def _andes_feature_row(row: dict) -> dict:
     """An andes feature row in the fields of the current specification.
 
-    andes writes one modification entry per site and, with --mbr, how it identified the
-    feature, the q-value of a transfer and the other columns of _andes_mbr_entries of its own.
+    andes writes one modification entry per site, its own group specificity as ``unique`` and,
+    with --mbr, how it identified the feature, the q-value of a transfer and the other columns of
+    _andes_mbr_entries of its own.
     """
     fixed = dict(row)
     scores, params = _andes_mbr_entries(fixed)
@@ -234,6 +249,7 @@ def _andes_feature_row(row: dict) -> dict:
         identification_type=_ANDES_IDENTIFICATION_TYPES.get(fixed.pop("evidence_type", None)),
         match_qvalue=fixed.pop("transfer_q", None),
         **_andes_quant_fields(fixed),
+        **_andes_specificity(row),
     )
     return fixed
 
