@@ -97,15 +97,27 @@ def canonical_accession(accession: str) -> str:
     return canonical if _UNIPROT_ACCESSION.match(canonical) else accession
 
 
-def group_unique(mapped, members, grouped) -> Optional[bool]:
+def protein_groups_of(groups) -> dict[str, set[frozenset[str]]]:
+    """Each protein of the protein *groups* with the memberships of the groups that hold it, for :func:`group_unique`."""
+    memberships: dict[str, set[frozenset[str]]] = {}
+    for group in groups:
+        membership = frozenset(group)
+        for protein in membership:
+            memberships.setdefault(protein, set()).add(membership)
+    return memberships
+
+
+def group_unique(mapped, members, groups_of) -> Optional[bool]:
     """Whether a peptide mapping to the proteins *mapped* is specific to its group *members* (feature.is_group_unique).
 
-    It is when none of those proteins belongs to another group; *grouped* holds every protein of the
-    dataset's groups. None when the peptide's proteins, its group or the groups are unknown.
+    It is when none of those proteins belongs to another group; *groups_of* gives the memberships of the
+    dataset's groups that hold each protein, as :func:`protein_groups_of` does, so that groups sharing a
+    protein stay apart. None when the peptide's proteins, its group or the groups are unknown.
     """
-    if not mapped or not members or not grouped:
+    if not mapped or not members or not groups_of:
         return None
-    return set(mapped) & grouped <= set(members)
+    group = frozenset(members)
+    return not any(groups_of.get(protein, set()) - {group} for protein in mapped)
 
 
 def mq_flag_to_bool(val) -> bool:

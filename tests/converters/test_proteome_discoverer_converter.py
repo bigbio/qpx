@@ -263,6 +263,30 @@ def test_feature_group_unique_against_the_proteins_groups(tmp_path):
     }
 
 
+def test_a_protein_in_two_groups_makes_its_precursors_shared(tmp_path):
+    """P99999 is in P12345's group and in P55555's: a precursor mapping to it is neither group unique nor unique."""
+    rows = [
+        _psm_row(**{"Protein Accessions": "P12345;P99999"}),
+        _psm_row(**{"Annotated Sequence": "[K].mONLYk.[A]", "First Scan": "101", "Protein Accessions": "P99999"}),
+    ]
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    proteins.loc[proteins["Accession"] == "P99999", "Protein Group IDs"] = "1;2"
+    other = pd.DataFrame([{"Master": "IsMasterProtein", "Protein Group IDs": "2", "Accession": "P55555"}])
+    pd.concat([proteins, other]).to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame(rows).to_csv(psms, sep="\t", index=False)
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+
+    features = pq.read_table(out / "pd.feature.parquet", columns=["sequence", "unique", "is_group_unique"]).to_pylist()
+    assert {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in features} == {
+        "MPEPTIDEK": (False, False),
+        "MONLYK": (False, False),
+    }
+
+
 def test_feature_sums_the_reporters_of_the_used_psms(tmp_path):
     rows = [
         _psm_row(),

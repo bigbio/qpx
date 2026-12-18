@@ -836,6 +836,33 @@ def test_feature_pg_accessions_disambiguate_shared_leader(tmp_path, streaming):
     assert feat_membership["ELVISLIVK"] in pg_memberships
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    ("groups", "refs", "expected"),
+    [
+        # [A,B] and [A,C]: each peptide's proteins are exactly its group, but A is in the other group too.
+        ("0,PH_0,PH_2", "PH_2 PH_0", {"PEPTIDEK": (["A", "B"], False, False), "ELVISLIVK": (["A", "C"], False, False)}),
+        # [A,B] and [A]: the one-protein group shares A, so its peptide is neither unique nor specific to it.
+        ("0,PH_0", "PH_0", {"PEPTIDEK": (["A", "B"], False, False), "ELVISLIVK": (["A"], False, False)}),
+    ],
+)
+def test_groups_sharing_a_protein_are_not_group_unique(tmp_path, streaming, groups, refs, expected):
+    """A peptide mapping to a protein of another group is not specific to its own, and so not unique."""
+    import pyarrow.parquet as pq
+
+    cx = tmp_path / "overlap.consensusXML"
+    xml = _SHARED_LEADER_CONSENSUSXML.replace('value="0,PH_0,PH_2"', f'value="{groups}"')
+    cx.write_text(xml.replace('protein_refs="PH_2 PH_0"', f'protein_refs="{refs}"'))
+    written = OpenMSConsensusConverter().convert(
+        str(cx), str(tmp_path / "out"), output_prefix="t", structures=("feature", "pg"), streaming=streaming
+    )
+    columns = ["sequence", "pg_accessions", "unique", "is_group_unique"]
+    rows = pq.read_table(written["feature"], columns=columns).to_pylist()
+    assert {
+        row["sequence"]: ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) for row in rows
+    } == expected
+
+
 # A single protein group P shared across TWO label-free runs (run_01, run_02) so the
 # pg row's grouped_runs is multi-run ([run_01, run_02]); plus a peptide with NO protein
 # evidence (protein_refs="") whose feature has no protein group and therefore no pg row.

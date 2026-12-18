@@ -434,7 +434,7 @@ def _group_unique(accessions, group, group_map) -> bool | None:
     The groups are those of the whole consensusXML; a run's own inference resolves the group but may place
     an evidence protein in no group of its own.
     """
-    return group_unique(accessions, group, group_map.by_accession.keys()) if group else None
+    return group_unique(accessions, group, group_map.by_accession) if group else None
 
 
 def _protein_group_fields(pid, group_map, group_meta) -> dict:
@@ -443,6 +443,7 @@ def _protein_group_fields(pid, group_map, group_meta) -> dict:
     accessions = {acc.decode() if isinstance(acc, bytes) else acc for acc in accessions if acc}
     group = group_map.resolve(accessions, identification_identifier(pid)) if group_map is not None else None
     qvalue, genes = (group_meta or {}).get(group, (None, None)) if group else (None, None)
+    specific = _group_unique(accessions, group, group_map)
     return {
         "anchor_protein": canonical_accession(group[0] if group else (next(iter(accessions)) if len(accessions) == 1 else None)),
         "pg_accessions": [
@@ -450,8 +451,8 @@ def _protein_group_fields(pid, group_map, group_meta) -> dict:
         ]
         if group
         else None,
-        "unique": len(group) == 1 if group else None,
-        "is_group_unique": _group_unique(accessions, group, group_map),
+        "unique": len(group) == 1 and specific is not False if group else None,
+        "is_group_unique": specific,
         "pg_global_qvalue": qvalue,
         "gg_accessions": genes,
         "gg_names": genes,

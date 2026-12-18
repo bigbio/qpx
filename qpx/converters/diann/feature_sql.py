@@ -7,7 +7,7 @@ from typing import Optional
 import pyarrow as pa
 
 from qpx.converters.diann.base_adapter import decoy_protein_group_sql, run_name_sql
-from qpx.converters.diann.group_specificity import group_join_sql, group_unique_select
+from qpx.converters.diann.group_specificity import group_join_sql, specificity_selects
 from qpx.core.sql import sql_build, validate_identifier
 
 # Score mappings: (DIA-NN column, output score name, higher_better)
@@ -372,18 +372,9 @@ def _build_metadata_select_parts(
     parts: list[str] = []
     pg_col = resolved["pg_accessions"]
 
-    # unique: a one-protein group of a peptide that maps to no other protein.
-    # Protein.Ids lists every protein the peptide maps to; DIA-NN's Proteotypic
-    # flag depends on the protein-grouping level (genes by default), so it stays
-    # a cv_param.
     members = f"list_filter(string_split(r.\"{pg_col}\", ';'), lambda x: trim(x) <> '')"
-    single = f"len({members}) = 1"
-    ids_col = resolved.get("mp_accessions")
-    if ids_col and has_column(ids_col):
-        single += f" AND len(list_filter(string_split(r.\"{ids_col}\", ';'), lambda x: trim(x) <> '')) = 1"
-    parts.append(f'CASE WHEN len({members}) > 0 THEN {single} END AS "unique"')
     decoy = decoy_flag_sql(resolved, resolved.get("decoy") is not None)
-    parts.append(group_unique_select(resolved, report_cols, members, decoy))
+    parts += specificity_selects(resolved, report_cols, members, decoy)
 
     pg_qvalue_col = resolved.get("pg_global_qvalue")
     parts.append(

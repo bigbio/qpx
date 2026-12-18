@@ -6,7 +6,9 @@ from qpx.core.sql import sql_build, validate_identifier
 
 # Whether each Protein.Group and Protein.Ids of the report makes a peptide specific to its group:
 # no protein it maps to (Protein.Ids) belongs to another group the converted rows report.
-# The groups are those of the target rows of every run, as the pg view's target groups.
+# The groups are those of the target rows of every run, as the pg view's target groups. A protein
+# is in another group when it is in more groups than its own membership of this one accounts for,
+# so groups that share a protein stay apart.
 _GROUP_SPECIFICITY_SQL = """
     CREATE OR REPLACE TABLE group_specificity AS
     WITH pairs AS (
@@ -18,15 +20,15 @@ _GROUP_SPECIFICITY_SQL = """
     members AS (
         SELECT DISTINCT pg, trim(unnest(string_split(pg, ';'))) AS acc FROM pairs
     ),
-    grouped AS (
-        SELECT DISTINCT acc FROM members WHERE acc <> ''
+    groups_of AS (
+        SELECT acc, count(*) AS n FROM members WHERE acc <> '' GROUP BY acc
     ),
     mapped AS (
         SELECT pg, ids, trim(unnest(string_split(ids, ';'))) AS acc FROM pairs WHERE ids IS NOT NULL
     )
-    SELECT p.pg, p.ids, NOT bool_or(g.acc IS NOT NULL AND m.acc IS NULL) AS is_group_unique
+    SELECT p.pg, p.ids, NOT bool_or(coalesce(g.n, 0) > (m.acc IS NOT NULL)::INTEGER) AS is_group_unique
     FROM mapped p
-    LEFT JOIN grouped g ON g.acc = p.acc
+    LEFT JOIN groups_of g ON g.acc = p.acc
     LEFT JOIN members m ON m.pg = p.pg AND m.acc = p.acc
     WHERE p.acc <> ''
     GROUP BY p.pg, p.ids
@@ -52,15 +54,25 @@ def build_group_specificity_sql(resolved: dict, report_cols: set[str], row_filte
     )
 
 
-def group_unique_select(resolved: dict, report_cols: set[str], members: str, decoy: str) -> str:
-    """The ``is_group_unique`` select of a report row ``r`` whose group members are *members*.
+def specificity_selects(resolved: dict, report_cols: set[str], members: str, decoy: str) -> list[str]:
+    """The ``unique`` and ``is_group_unique`` selects of a report row ``r`` whose group members are *members*.
 
-    Null without ``Protein.Ids``, for a blank group and for a decoy, which maps to its parent's
-    target proteins rather than to its ``DECOY_`` group.
+    ``unique`` is a one-protein group of a peptide that maps to no other protein and to no protein of another
+    group. ``Protein.Ids`` lists every protein the peptide maps to; DIA-NN's Proteotypic flag depends on the
+    protein-grouping level (genes by default), so it stays a cv_param. ``is_group_unique`` is null without
+    ``Protein.Ids``, for a blank group and for a decoy, which maps to its parent's target proteins rather than
+    to its ``DECOY_`` group.
     """
-    if _ids_column(resolved, report_cols) is None:
-        return "NULL::BOOLEAN AS is_group_unique"
-    return f"CASE WHEN NOT {decoy} AND len({members}) > 0 THEN gs.is_group_unique END AS is_group_unique"
+    single = f"len({members}) = 1"
+    ids_col = _ids_column(resolved, report_cols)
+    if ids_col is None:
+        return [f'CASE WHEN len({members}) > 0 THEN {single} END AS "unique"', "NULL::BOOLEAN AS is_group_unique"]
+    ids = f"list_filter(string_split(r.\"{ids_col}\", ';'), lambda x: trim(x) <> '')"
+    single += f" AND len({ids}) = 1 AND coalesce(gs.is_group_unique, true)"
+    return [
+        f'CASE WHEN len({members}) > 0 THEN {single} END AS "unique"',
+        f"CASE WHEN NOT {decoy} AND len({members}) > 0 THEN gs.is_group_unique END AS is_group_unique",
+    ]
 
 
 def group_join_sql(resolved: dict, report_cols: set[str]) -> str:

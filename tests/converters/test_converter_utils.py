@@ -10,7 +10,7 @@ import pytest
 
 from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
-from qpx.converters.utils import canonical_accession, parse_uniprot_id
+from qpx.converters.utils import canonical_accession, group_unique, parse_uniprot_id, protein_groups_of
 from qpx.core.files import run_file_stem
 
 
@@ -304,3 +304,20 @@ def test_is_contaminant_accession(accession, expected):
     from qpx.converters.utils import is_contaminant_accession
 
     assert is_contaminant_accession(accession) is expected
+
+
+@pytest.mark.parametrize(
+    ("mapped", "members", "expected"),
+    [
+        (["P1", "P2"], ["P1", "P2"], False),  # its proteins are exactly its group, but P2 is also in [P2, P3]
+        (["P1"], ["P1", "P2"], True),
+        (["P1", "P9"], ["P1", "P2"], True),  # P9 is in no group
+        (["P4"], ["P4"], False),  # a one-protein group that shares P4 with [P4, P5]
+        (None, ["P1", "P2"], None),
+        (["P1"], [], None),
+    ],
+)
+def test_group_unique_keeps_groups_that_share_a_protein_apart(mapped, members, expected):
+    """A protein in the peptide's group and in another group makes the peptide not specific to its group."""
+    groups_of = protein_groups_of([["P1", "P2"], ["P2", "P3"], ["P4"], ["P4", "P5"]])
+    assert group_unique(mapped, members, groups_of) is expected

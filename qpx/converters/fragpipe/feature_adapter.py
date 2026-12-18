@@ -22,7 +22,7 @@ from qpx.converters.fragpipe.isobaric import channel_intensities, ms1_additional
 from qpx.converters.fragpipe.pg_adapter import normalize_run_name, require_label_free, resolve_experiment_runs
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.ptm import compute_precursor_mz
-from qpx.converters.utils import group_unique, safe_float
+from qpx.converters.utils import group_unique, protein_groups_of, safe_float
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build
 from qpx.writers.feature import FeatureWriter
@@ -93,7 +93,7 @@ class FragPipeFeatureAdapter(BaseConverter):
 
     # Members of each protein group by lead accession, from combined_protein.tsv.
     _protein_groups: dict[str, list[str]] = {}
-    _grouped: frozenset[str] = frozenset()
+    _groups_of: dict[str, set[frozenset[str]]] = {}
     # Sequence and every mapped protein of each converted peptidoform.
     _pepmap: dict[str, tuple[str, list[str]]] = {}
     # Channel column -> label of a one-plex ion.tsv; empty for label-free input.
@@ -115,7 +115,7 @@ class FragPipeFeatureAdapter(BaseConverter):
         proteins = pd.read_csv(protein_path, sep="\t", dtype=str, usecols=lambda col: col in columns)
         groups = (protein_accessions(lead, others) for lead, others in proteins.reindex(columns=columns).itertuples(index=False))
         self._protein_groups = {members[0]: members for members in groups if members}
-        self._grouped = frozenset(protein for members in self._protein_groups.values() for protein in members)
+        self._groups_of = protein_groups_of(self._protein_groups.values())
 
     def convert(
         self,
@@ -516,6 +516,7 @@ class FragPipeFeatureAdapter(BaseConverter):
         anchor_protein = leads[0] if leads else ""
         members = self._protein_groups.get(anchor_protein) or leads
         mapped = protein_accessions(protein_raw, row.get("Mapped Proteins")) if "Mapped Proteins" in row else None
+        specific = group_unique(mapped, members, self._groups_of)
 
         # Gene
         gene_raw = row.get(r.get("gg_names", "Gene"), "")
@@ -540,8 +541,8 @@ class FragPipeFeatureAdapter(BaseConverter):
                 "compensation_voltage": compensation_voltage,
                 "pg_accessions": _pg_proteins(members),
                 "anchor_protein": anchor_protein,
-                "unique": len(mapped) == 1 if mapped is not None else None,
-                "is_group_unique": group_unique(mapped, members, self._grouped),
+                "unique": len(mapped) == 1 and specific is not False if mapped is not None else None,
+                "is_group_unique": specific,
                 "gg_names": gg_names,
             },
             mz,
