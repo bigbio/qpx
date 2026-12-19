@@ -39,7 +39,11 @@ class TestFastaSequences:
 
     @pytest.mark.parametrize(
         ("header", "bare"),
-        [("CONTAM_sp|P05787|K2C8_HUMAN", "CONTAM_P05787"), ("CONTAM_sp|CONTAM_P02768|ALBU_HUMAN", "CONTAM_P02768")],
+        [
+            ("CONTAM_sp|P05787|K2C8_HUMAN", "CONTAM_P05787"),
+            ("CONTAM_sp|CONTAM_P02768|ALBU_HUMAN", "CONTAM_P02768"),
+            ("contam_sp|P60712|ACTB_BOVIN", "contam_P60712"),  # FragPipe's marker
+        ],
     )
     def test_contaminant_reachable_by_the_bare_accession_converters_write(self, tmp_path, header, bare):
         """Converters keep the contaminant marker on the bare accession; the FASTA must resolve it."""

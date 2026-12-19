@@ -16,6 +16,7 @@ _EVIDENCE_COLUMNS = frozenset(
         "id",
         "Experiment",
         "Proteins",
+        "Peptide ID",
         "Protein group IDs",
         "Labeling State",
         "PIF",

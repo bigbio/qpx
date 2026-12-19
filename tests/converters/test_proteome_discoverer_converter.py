@@ -288,6 +288,55 @@ def test_a_protein_in_two_groups_makes_its_precursors_shared(tmp_path):
     }
 
 
+def test_without_protein_accessions_a_group_of_several_proteins_is_not_unique(tmp_path):
+    """The proteins the precursor maps to are unknown, but P12345's group also holds P99999."""
+    out = _convert(tmp_path, [_psm_row(**{"Protein Accessions": ""})])
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (
+        ["P12345", "P99999"],
+        False,
+        None,
+    )
+
+
+def test_without_protein_accessions_masters_of_two_groups_make_a_precursor_shared(tmp_path):
+    """The master proteins of the precursor's groups are proteins it maps to: one of another group makes it shared."""
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    proteins = proteins[proteins["Accession"] == "P12345"]
+    other = pd.DataFrame([{"Master": "IsMasterProtein", "Protein Group IDs": "2", "Accession": "P55555"}])
+    pd.concat([proteins, other]).to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame([_psm_row(**{"Master Protein Accessions": "P12345; P55555", "Protein Accessions": ""})]).to_csv(
+        psms, sep="\t", index=False
+    )
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (["P12345"], False, False)
+
+
+def test_the_proteins_of_every_psm_of_a_precursor_decide_its_specificity(tmp_path):
+    """A precursor summed over two spectra maps to the proteins of both PSMs, not those of the representative alone."""
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    proteins[proteins["Accession"] == "P12345"].to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    rows = [
+        _psm_row(),  # the representative, by its q-value
+        _psm_row(**{"First Scan": "101", "q-Value": "0.01", "Protein Accessions": "Cont_P55555; P12345"}),
+    ]
+    pd.DataFrame(rows).to_csv(psms, sep="\t", index=False)
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (["P12345"], False, True)
+    (mapping,) = pq.read_table(out / "pd.pepmap.parquet").to_pylist()
+    assert sorted(p["accession"] for p in mapping["pg_accessions"]) == ["Cont_P55555", "P12345"]
+
+
 def test_a_precursor_without_a_master_protein_has_no_specificity(tmp_path):
     """Without a master protein its group is unresolved, so neither flag is known."""
     out = _convert(tmp_path, [_psm_row(**{"Master Protein Accessions": ""})])

@@ -87,6 +87,7 @@ class MaxQuantConverter(BaseOrchestrator):
         spectral_data=False,
         project_accession=None,
         sites_files=(),
+        peptides_file=None,
     ):
         output_folder = Path(output_folder)
         output_folder.mkdir(parents=True, exist_ok=True)
@@ -137,6 +138,7 @@ class MaxQuantConverter(BaseOrchestrator):
                     protein_groups_file,
                     sdrf_file,
                     output_folder / f"{prefix}.feature.parquet",
+                    peptides_path=peptides_file,
                     link_evidence=psms,
                     loaded=loaded if pg or sites_files or sdrf_written is not None else None,
                     converted=converted if beside_psms else None,
@@ -274,7 +276,7 @@ class MaxQuantConverter(BaseOrchestrator):
 
         Returns the features' ontology entries and the evidence id -> feature_id map.
         *converted*, when given, is called with the map before the feature file closes.
-        *options*, ``link_evidence``, ``loaded`` and ``pool``, go to :meth:`MaxQuantFeatureAdapter.convert`.
+        *options*, ``peptides_path``, ``link_evidence``, ``loaded`` and ``pool``, go to :meth:`MaxQuantFeatureAdapter.convert`.
         """
         pepmap_path = str(output_path).replace(".feature.parquet", ".pepmap.parquet")
 

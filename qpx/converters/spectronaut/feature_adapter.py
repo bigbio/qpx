@@ -300,14 +300,15 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
 
         parts.append(f"SPLIT_PART(FIRST(r.\"{pg_col}\"), ';', 1) AS anchor_protein")
 
-        # unique (proteotypic)
+        # unique: a proteotypic peptide of a one-protein group; without the flag, only a group of
+        # several proteins decides it, as the report does not list the proteins a peptide maps to.
         proteotypic_col = r.get("is_proteotypic")
         if proteotypic_col and _has(proteotypic_col):
             parts.append(
-                f'NOT contains(FIRST(r."{pg_col}"), \';\') AND COALESCE(CAST(FIRST(r."{proteotypic_col}") AS BOOLEAN), true) AS "unique"'
+                f'NOT contains(FIRST(r."{pg_col}"), \';\') AND CAST(FIRST(r."{proteotypic_col}") AS BOOLEAN) AS "unique"'
             )
         else:
-            parts.append(f'NOT contains(FIRST(r."{pg_col}"), \';\') AS "unique"')
+            parts.append(f'CASE WHEN contains(FIRST(r."{pg_col}"), \';\') THEN false END AS "unique"')
         # is_group_unique: the report does not list the proteins a peptide maps to, so only
         # a proteotypic peptide, which maps to one protein, is known to be specific to its group.
         if proteotypic_col and _has(proteotypic_col):

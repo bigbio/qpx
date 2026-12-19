@@ -29,6 +29,8 @@ from qpx.dataset import Dataset
 from qpx.transforms.accession_normalizer import _LIST_ACCESSION_COLUMNS, _SCALAR_ACCESSION_COLUMNS, ACCESSION_VIEWS, _entry_names
 from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
 from qpx.transforms.producer_rows import (
+    RowFix,
+    Specificity,
     _compensation_voltage_row,
     _diann_feature_row,
     _irt_row,
@@ -362,7 +364,7 @@ def _holds_each_label_once(row: dict) -> bool:
     return len(labels) == len(set(labels))
 
 
-def _migrated_pairs(view: str, footer: dict[bytes, bytes], records: list[dict]) -> list[tuple[dict, dict]]:
+def _migrated_pairs(view: str, footer: dict[bytes, bytes], records: list[dict], fix: RowFix | None) -> list[tuple[dict, dict]]:
     """Keep each source row beside its migrated rows, including producer-specific identities.
 
     A feature holding a label twice is two features merged into one row, which cannot be told apart: it is left out.
@@ -373,9 +375,8 @@ def _migrated_pairs(view: str, footer: dict[bytes, bytes], records: list[dict]) 
     else:
         migrate_row = _ROW_MIGRATIONS.get(view, lambda record: [record])
         pairs = [(record, row) for record in records for row in migrate_row(record)]
-    row_fix = _row_fix(view, footer)
-    if row_fix is not None:
-        pairs = [(record, row_fix(row)) for record, row in pairs]
+    if fix is not None:
+        pairs = [(record, fix(row)) for record, row in pairs]
     if view in ACCESSION_VIEWS:
         pairs = [(record, _canonical_accessions(row)) for record, row in pairs]
     if view == "feature":
@@ -526,29 +527,32 @@ def _respell_runs(pairs: list[tuple[dict, dict]], spellings: dict[str, str]) -> 
         row["run_file_name"] = spellings.get(row["run_file_name"], row["run_file_name"])
 
 
-def _migrate_view(view: str, source: Path, target: Path, ids: dict[str, dict[int, int]], *, track: bool) -> int:
+def _migrate_view(
+    view: str, source: Path, target: Path, ids: dict[str, dict[int, int]], *, track: bool, specificity: Specificity | None = None
+) -> int:
     """Migrate the rows of *source* to *target*, following the views already in *ids*.
 
     With *track*, the view's old ids are added to *ids* with their new ones, matched
     by row position: the writer keeps the order of its rows.
+    Only an andes bundle conversion supplies *specificity*, since it reads the source PSMs.
     """
     if view == "ontology":
         return _migrate_ontology(source, target)
     writer_class, _ = Dataset.writer_for(view)
     footer = _footer(source)
+    fix = _row_fix(view, footer, specificity)
     keep_ids = view == "psm" and footer.get(b"creator", b"").decode() in _PRODUCER_PSM_IDS
     references = {column: ids.get(referenced, {}) for column, referenced in _ID_REFERENCES.get(view, {}).items()}
     spellings = _run_spellings(view, source)
     old_ids = []
     rows = source_rows = 0
-    options = {**_writer_options(view, footer), **_extra_column_options(writer_class, source)}
     dropped: set[str] = set()
-    with writer_class(target, **options) as writer:
+    with writer_class(target, **_writer_options(view, footer), **_extra_column_options(writer_class, source)) as writer:
         # Added before the rows, the keys are in the Arrow schema too.
         if kept := _kept_footer(footer):
             writer.add_footer_metadata(kept)
         for records in _batches(source):
-            pairs = _migrated_pairs(view, footer, records)
+            pairs = _migrated_pairs(view, footer, records, fix)
             _respell_runs(pairs, spellings)
             _follow_ids(pairs, references, keep_ids)
             if track:

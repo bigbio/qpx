@@ -708,8 +708,8 @@ class TestFragPipePgAdapter:
 
         tsv = tmp_path / "combined_protein.tsv"
         lines = [
-            "Protein\tProtein ID\tGene\tDescription\tCombined Total Peptides\tCombined Unique Peptides\tCombined Spectral Count\texperiment_1 Total Intensity\texperiment_1 Spectral Count",
-            "sp|P12345|PROT_HUMAN\tP12345\tBRCA1\tProtein desc\t10\t5\t20\t50000.0\t20",
+            "Protein\tProtein ID\tIndistinguishable Proteins\tGene\tDescription\tCombined Total Peptides\tCombined Unique Peptides\tCombined Spectral Count\texperiment_1 Total Intensity\texperiment_1 Spectral Count",
+            "sp|P12345|PROT_HUMAN\tP12345\t\tBRCA1\tProtein desc\t10\t5\t20\t50000.0\t20",
         ]
         tsv.write_text("\n".join(lines) + "\n")
 

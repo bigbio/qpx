@@ -21,11 +21,11 @@ from qpx.converters.ptm import PROTON_MASS, compute_precursor_mz
 from tests.conftest import read_view_table
 
 _COMBINED_PROTEIN_TSV = (
-    "Protein\tGene\tDescription\t"
+    "Protein\tIndistinguishable Proteins\tGene\tDescription\t"
     "exp1 Total Intensity\texp1 MaxLFQ Intensity\texp1 Spectral Count\texp1 Unique Spectral Count\t"
     "exp2 Total Intensity\texp2 MaxLFQ Intensity\texp2 Spectral Count\texp2 Unique Spectral Count\t"
     "Combined Total Peptides\tCombined Unique Peptides\n"
-    "P12345\tGENE1\tsome protein\t"
+    "P12345\t\tGENE1\tsome protein\t"
     "1000\t900\t10\t8\t"
     "2000\t1800\t20\t16\t"
     "5\t3\n"
@@ -233,9 +233,9 @@ def test_pg_qvalue_prefers_real_fdr_over_probability(tmp_path):
     """#246: with a real FDR column present, pg_qvalue must come from it, not from
     the always-present 'Protein Probability' confidence score."""
     tsv = (
-        "Protein\tGene\tDescription\tProtein Probability\tProtein FDR\t"
+        "Protein\tIndistinguishable Proteins\tGene\tDescription\tProtein Probability\tProtein FDR\t"
         "expA Total Intensity\tCombined Total Peptides\tCombined Unique Peptides\n"
-        "sp|P1|A_HUMAN\tG1\tprot1\t0.9999\t0.001\t1000\t5\t3\n"
+        "sp|P1|A_HUMAN\t\tG1\tprot1\t0.9999\t0.001\t1000\t5\t3\n"
     )
     df = _read_pg(tmp_path, tsv)
     # The bug stored 0.9999 (the raw probability) as a q-value.
@@ -245,9 +245,9 @@ def test_pg_qvalue_prefers_real_fdr_over_probability(tmp_path):
 def test_pg_qvalue_is_null_with_only_protein_probability(tmp_path):
     """A ProteinProphet probability is a score, not a q-value (pg.md); it is not turned into pg_qvalue."""
     tsv = (
-        "Protein\tGene\tDescription\tProtein Probability\t"
+        "Protein\tIndistinguishable Proteins\tGene\tDescription\tProtein Probability\t"
         "expA Total Intensity\tCombined Total Peptides\tCombined Unique Peptides\n"
-        "sp|P1|A_HUMAN\tG1\tprot1\t0.9999\t1000\t5\t3\n"
+        "sp|P1|A_HUMAN\t\tG1\tprot1\t0.9999\t1000\t5\t3\n"
     )
     df = _read_pg(tmp_path, tsv)
     assert df["pg_qvalue"].isna().iloc[0]
@@ -260,9 +260,9 @@ def test_maxlfq_only_experiment_emits_pg(tmp_path):
     """#247 (M): an experiment detected only from a '<exp> MaxLFQ Intensity' column
     (no Total Intensity) must still produce a pg record, using MaxLFQ as intensity."""
     tsv = (
-        "Protein\tGene\tDescription\tProtein FDR\t"
+        "Protein\tIndistinguishable Proteins\tGene\tDescription\tProtein FDR\t"
         "expA MaxLFQ Intensity\tCombined Total Peptides\tCombined Unique Peptides\n"
-        "sp|P1|A_HUMAN\tG1\tprot1\t0.001\t1234\t5\t3\n"
+        "sp|P1|A_HUMAN\t\tG1\tprot1\t0.001\t1234\t5\t3\n"
     )
     df = _read_pg(tmp_path, tsv)
     assert len(df) == 1
@@ -272,9 +272,9 @@ def test_maxlfq_only_experiment_emits_pg(tmp_path):
 def test_maxlfq_falls_back_when_total_intensity_is_zero(tmp_path):
     """A zero Total Intensity with a positive MaxLFQ still yields a record."""
     tsv = (
-        "Protein\tGene\tDescription\tProtein FDR\t"
+        "Protein\tIndistinguishable Proteins\tGene\tDescription\tProtein FDR\t"
         "expA Total Intensity\texpA MaxLFQ Intensity\tCombined Total Peptides\tCombined Unique Peptides\n"
-        "sp|P1|A_HUMAN\tG1\tprot1\t0.001\t0\t1234\t5\t3\n"
+        "sp|P1|A_HUMAN\t\tG1\tprot1\t0.001\t0\t1234\t5\t3\n"
     )
     df = _read_pg(tmp_path, tsv)
     assert len(df) == 1
@@ -285,10 +285,10 @@ def test_pg_decoy_detected_from_raw_prefix(tmp_path):
     """#247 (H): decoy prefixes (incl. REV_) are detected on the raw accession, not
     after parse_uniprot_id strips them."""
     tsv = (
-        "Protein\tGene\tDescription\tProtein FDR\t"
+        "Protein\tIndistinguishable Proteins\tGene\tDescription\tProtein FDR\t"
         "expA Total Intensity\tCombined Total Peptides\tCombined Unique Peptides\n"
-        "sp|P1|A_HUMAN\tG1\ttarget\t0.001\t1000\t5\t3\n"
-        "REV_sp|P2|B_HUMAN\tG2\tdecoy\t0.02\t50\t2\t1\n"
+        "sp|P1|A_HUMAN\t\tG1\ttarget\t0.001\t1000\t5\t3\n"
+        "REV_sp|P2|B_HUMAN\t\tG2\tdecoy\t0.02\t50\t2\t1\n"
     )
     df = _read_pg(tmp_path, tsv)
     decoy_flag = {row["pg_accessions"][0]: bool(row["is_decoy"]) for _, row in df.iterrows()}
@@ -330,9 +330,9 @@ def test_spectral_count_only_report_writes_pg(tmp_path):
     """A combined_protein.tsv without intensities still names its experiments by
     their spectral counts, and each group is written with a null intensity."""
     tsv = (
-        "Protein\tCombined Total Peptides\texpA Spectral Count\texpA Unique Spectral Count\t"
+        "Protein\tIndistinguishable Proteins\tCombined Total Peptides\texpA Spectral Count\texpA Unique Spectral Count\t"
         "expA Total Spectral Count\texpA Unique Peptides\texpA Total Peptides\n"
-        "sp|P1|A_HUMAN\t12\t5\t3\t7\t2\t4\n"
+        "sp|P1|A_HUMAN\t\t12\t5\t3\t7\t2\t4\n"
     )
     df = _read_pg(tmp_path, tsv)
     assert len(df) == 1
@@ -540,7 +540,9 @@ def test_experiments_without_a_mapping_are_their_own_runs(tmp_path, caplog):
 
     ion, _ = _write_feature_inputs(tmp_path, experiment="sampleA", spectrum_source="run_01")
     protein = tmp_path / "combined_protein.tsv"
-    protein.write_text("Protein\tProtein ID\tsampleA Total Intensity\nsp|P12345|PROT_HUMAN\tP12345\t5000\n")
+    protein.write_text(
+        "Protein\tProtein ID\tIndistinguishable Proteins\tsampleA Total Intensity\nsp|P12345|PROT_HUMAN\tP12345\t\t5000\n"
+    )
     out = tmp_path / "out"
     FragPipeConverter(output_directory=out).convert(ion_file=ion, pg_file=protein, output_prefix="fp")
 
@@ -551,9 +553,11 @@ def test_experiments_without_a_mapping_are_their_own_runs(tmp_path, caplog):
     assert "each is written as a run of its own name (sampleA)" in caplog.text
 
 
-def test_features_carry_their_group_and_mapped_proteins(tmp_path):
+@pytest.mark.parametrize("swapped", [False, True])
+def test_features_carry_their_group_and_mapped_proteins(tmp_path, swapped):
     """A feature lists its group's members as pg writes them, is unique only when the
-    peptide maps to one protein, and the pepmap lists every protein it maps to."""
+    peptide maps to one protein, and the pepmap lists every protein it maps to; the
+    columns of combined_protein.tsv may come in any order."""
     from qpx.converters.fragpipe.converter import FragPipeConverter
 
     ion = tmp_path / "combined_ion.tsv"
@@ -564,11 +568,12 @@ def test_features_carry_their_group_and_mapped_proteins(tmp_path):
         "ONLYK\tsp|P3|C_HUMAN\t\t300.0\t2\t\t800\n"
     )
     protein = tmp_path / "combined_protein.tsv"
-    protein.write_text(
-        "Protein\tProtein ID\tIndistinguishable Proteins\texpA Total Intensity\n"
-        "sp|P1|A_HUMAN\tP1\tsp|P2|B_HUMAN\t5000\n"
-        "sp|P3|C_HUMAN\tP3\t\t800\n"
-    )
+    rows = [
+        ["Protein", "Protein ID", "Indistinguishable Proteins", "expA Total Intensity"],
+        ["sp|P1|A_HUMAN", "P1", "sp|P2|B_HUMAN", "5000"],
+        ["sp|P3|C_HUMAN", "P3", "", "800"],
+    ]
+    protein.write_text("".join("\t".join(row[::-1] if swapped else row) + "\n" for row in rows))
     out = tmp_path / "out"
     FragPipeConverter(output_directory=out).convert(
         ion_file=ion, pg_file=protein, experiment_to_runs={"expA": ["run_A"]}, output_prefix="fp"
@@ -641,6 +646,104 @@ def test_a_peptide_of_one_member_of_a_two_protein_group_is_not_unique(tmp_path):
 
     (row,) = pq.read_table(out / "fp.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
     assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (["P4", "P5"], False, True)
+
+
+def test_a_decoy_protein_holding_a_target_peptide_leaves_it_unique(tmp_path):
+    """LONEK of the one-protein group [P4] also matches a reversed protein, which is no protein it comes from."""
+    from qpx.converters.fragpipe.converter import FragPipeConverter
+
+    ion = tmp_path / "combined_ion.tsv"
+    ion.write_text(
+        "Peptide Sequence\tProtein\tMapped Proteins\tM/Z\tCharge\tAssigned Modifications\texpA Intensity\n"
+        "LONEK\tsp|P4|D_HUMAN\trev_sp|Q9|X_HUMAN\t300.0\t2\t\t800\n"
+    )
+    protein = tmp_path / "combined_protein.tsv"
+    protein.write_text("Protein\tProtein ID\tIndistinguishable Proteins\texpA Total Intensity\nsp|P4|D_HUMAN\tP4\t\t800\n")
+    out = tmp_path / "out"
+    FragPipeConverter(output_directory=out).convert(
+        ion_file=ion, pg_file=protein, experiment_to_runs={"expA": ["run_A"]}, output_prefix="fp"
+    )
+
+    (row,) = pq.read_table(out / "fp.feature.parquet", columns=["unique", "is_group_unique"]).to_pylist()
+    assert (row["unique"], row["is_group_unique"]) == (True, True)
+
+
+def test_contaminant_accessions_stay_distinct_across_views(tmp_path):
+    from qpx.converters.fragpipe.converter import FragPipeConverter
+
+    target, contaminant = "sp|P60712|ACTB_BOVIN", "contam_sp|P60712|ACTB_BOVIN"
+    ion = tmp_path / "combined_ion.tsv"
+    ion.write_text(
+        "Peptide Sequence\tProtein\tMapped Proteins\tM/Z\tCharge\tAssigned Modifications\texpA Intensity\n"
+        f"PEPTIDEK\t{contaminant}\t{target}\t500.0\t2\t\t1000\n"
+    )
+    protein = tmp_path / "combined_protein.tsv"
+    protein.write_text(f"Protein\tIndistinguishable Proteins\texpA Total Intensity\n{target}\t\t700\n{contaminant}\t\t1000\n")
+    psm = tmp_path / "psm.tsv"
+    psm.write_text(
+        "Spectrum\tPeptide\tCharge\tAssigned Modifications\tCalculated M/Z\tProtein\tMapped Proteins\n"
+        f"run_A.00500.00500.2\tPEPTIDEK\t2\t\t500.0\t{contaminant}\t{target}\n"
+    )
+    out = tmp_path / "out"
+    FragPipeConverter(output_directory=out).convert(
+        ion_file=ion, psm_file=psm, pg_file=protein, experiment_to_runs={"expA": ["run_A"]}, output_prefix="fp"
+    )
+
+    (feature,) = pq.read_table(out / "fp.feature.parquet").to_pylist()
+    (hit,) = pq.read_table(out / "fp.psm.parquet").to_pylist()
+    (mapping,) = pq.read_table(out / "fp.pepmap.parquet").to_pylist()
+    pg = pq.read_table(out / "fp.pg.parquet").to_pylist()
+    assert sorted((row["anchor_protein"], row["pg_accessions"]) for row in pg) == [
+        ("P60712", ["P60712"]),
+        ("contam_P60712", ["contam_P60712"]),
+    ]
+    assert feature["anchor_protein"] == "contam_P60712"
+    assert [protein["accession"] for protein in feature["pg_accessions"]] == ["contam_P60712"]
+    assert (feature["unique"], feature["is_group_unique"]) == (False, False)
+    assert hit["protein_accessions"] == ["contam_P60712", "P60712"]
+    assert [protein["accession"] for protein in mapping["pg_accessions"]] == ["contam_P60712", "P60712"]
+
+
+@pytest.mark.parametrize(
+    ("field", "expected"),
+    [
+        ("contam_sp|P60712|ACTB_BOVIN", "contam_P60712"),
+        ("CONTAM_sp|CONTAM_P02768|ALBU_HUMAN", "CONTAM_P02768"),
+        ("contam_sp|contam_P02768|ALBU_HUMAN", "contam_P02768"),
+        ("rev_sp|P60712|ACTB_BOVIN", "rev_P60712"),
+    ],
+)
+def test_a_marker_on_the_accession_field_too_is_not_doubled(field, expected):
+    """The accession keeps one marker, the form canonical_accession and the FASTA lookups give it."""
+    from qpx.converters.fragpipe.constants import protein_accessions
+    from qpx.converters.utils import canonical_accession
+
+    assert protein_accessions(field) == [expected] == [canonical_accession(field)]
+
+
+def test_missing_mapped_proteins_does_not_hide_known_nonunique_groups(tmp_path):
+    from qpx.converters.fragpipe.converter import FragPipeConverter
+
+    ion = tmp_path / "combined_ion.tsv"
+    ion.write_text(
+        "Peptide Sequence\tProtein\tM/Z\tCharge\tAssigned Modifications\texpA Intensity\n"
+        "LONEK\tP1\t400.0\t2\t\t800\n"
+        "MULTIK\tP2\t450.0\t2\t\t700\n"
+        "OTHERK\tP3\t500.0\t2\t\t600\n"
+    )
+    protein = tmp_path / "combined_protein.tsv"
+    protein.write_text("Protein\tIndistinguishable Proteins\texpA Total Intensity\nP1\t\t800\nP2\tP1\t700\nP3\t\t600\n")
+    out = tmp_path / "out"
+    FragPipeConverter(output_directory=out).convert(
+        ion_file=ion, pg_file=protein, experiment_to_runs={"expA": ["run_A"]}, output_prefix="fp"
+    )
+
+    rows = pq.read_table(out / "fp.feature.parquet").to_pylist()
+    assert {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in rows} == {
+        "LONEK": (False, None),
+        "MULTIK": (False, None),
+        "OTHERK": (None, None),
+    }
 
 
 def test_isobaric_sdrf_is_refused(tmp_path):
@@ -893,3 +996,20 @@ def test_ptmprophet_site_probabilities_in_scores_and_candidates():
     assert [c["position"] for c in candidates if c["assigned"]] == [4]
     assert {c["alternative_group"] for c in candidates} == {1}
     assert localized[0]["positions"][0]["scores"][0]["score_value"] == 0.85
+
+
+@pytest.mark.parametrize("view", ["feature", "pg"])
+def test_a_protein_file_without_indistinguishable_proteins_stops(tmp_path, view):
+    """Without ``Indistinguishable Proteins`` each lead would pass for a group of its own, hiding the proteins it shares,
+    in the feature view and in the pg view converted alone."""
+    protein = tmp_path / "combined_protein.tsv"
+    protein.write_text("Protein\tProtein ID\texpA Total Intensity\nsp|P4|D_HUMAN\tP4\t800\n")
+    output = tmp_path / "fp.pg.parquet"
+    with pytest.raises(ValueError, match="Indistinguishable Proteins"):
+        if view == "feature":
+            with FragPipeFeatureAdapter() as adapter:
+                adapter.load_protein_groups(str(protein))
+        else:
+            with FragPipePgAdapter() as adapter:
+                adapter.convert(protein_path=str(protein), output_path=str(output), experiment_to_runs={"expA": ["run_A"]})
+    assert not output.exists()

@@ -26,7 +26,7 @@ from qpx.converters.maxquant.constants import (
 )
 from qpx.converters.maxquant.protein_fields import parse_genes
 from qpx.converters.ptm import compute_precursor_mz
-from qpx.converters.utils import canonical_accession, safe_float
+from qpx.converters.utils import canonical_accession, mq_flag_to_bool, safe_float
 from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build
@@ -145,19 +145,36 @@ class MaxQuantBaseAdapter(BaseConverter):
             return []
         return [cls._norm_uniprot_id(a.strip()) for a in str(cell).split(";") if a.strip()]
 
+    @staticmethod
+    def _targets(accessions: list[str]) -> list[str]:
+        """*accessions* without the decoys (``REV__``) of one that maps to a target protein.
+
+        MaxQuant puts a reversed protein holding a target peptide's sequence in the peptide's ``Proteins`` and in
+        its target group, but it is no protein the peptide comes from.
+        """
+        return [accession for accession in accessions if not accession.startswith("REV__")] or accessions
+
+    @classmethod
+    def _group_members(cls, cell, reverse) -> list[str]:
+        """The distinct members of a proteinGroups.txt group, a target group's without the decoys MaxQuant puts in it
+        (:meth:`_targets`)."""
+        accessions = list(dict.fromkeys(cls._protein_list(cell)))
+        return accessions if mq_flag_to_bool(reverse) else cls._targets(accessions)
+
     @classmethod
     def _group_anchor(cls, majority_cell, accessions: list[str]) -> str:
-        """The group's representative: first ``Majority protein IDs`` entry, else first member."""
-        if majority_cell is not None and pd.notna(majority_cell) and majority_cell:
-            return cls._norm_uniprot_id(str(majority_cell).split(";", maxsplit=1)[0])
-        return accessions[0] if accessions else ""
+        """The group's representative: the first ``Majority protein IDs`` entry among its members, else its first member."""
+        return next((accession for accession in cls._protein_list(majority_cell) if accession in accessions), None) or (
+            accessions[0] if accessions else ""
+        )
 
     def _build_protein_group_maps(self, protein_groups_path: Optional[str]) -> dict:
         """Build protein-group lookup maps from proteinGroups.txt.
 
-        Every map value is ``{"accessions", "anchor", "qvalue", "genes"}``,
+        Every map value is ``{"accessions", "anchor", "leader", "qvalue", "genes"}``,
         where ``accessions`` and ``anchor`` are exactly what the pg view writes
-        for the group. Returns a dict with three sub-maps, and ``columns``,
+        for the group, and ``leader`` is MaxQuant's first ``Majority protein IDs``
+        entry, which evidence.txt names as ``Leading razor protein``. Returns a dict with three sub-maps, and ``columns``,
         the proteinGroups.txt columns ``accessions`` and ``anchor`` come from:
             ``by_id``: proteinGroups ``id`` -> value. evidence.txt names each
                 row's groups in ``Protein group IDs``, so this is the primary,
@@ -180,9 +197,8 @@ class MaxQuantBaseAdapter(BaseConverter):
                 "SELECT * FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
                 [protein_groups_path],
             ).df()
+        self._require_protein_ids(df.columns, protein_groups_path)
         acc_col, qval_col, gene_col = self._detect_pg_columns(df)
-        if not acc_col:
-            raise ValueError(f"{protein_groups_path} has no 'Protein IDs' or 'Majority protein IDs' column")
         maps = self._build_pg_lookup(df, acc_col, qval_col, gene_col)
         anchor_col = "Majority protein IDs" if "Majority protein IDs" in df.columns else acc_col
         maps["columns"] = {"pg_accessions": acc_col, "anchor_protein": anchor_col}
@@ -194,13 +210,32 @@ class MaxQuantBaseAdapter(BaseConverter):
         )
         return maps
 
+    def _peptides_not_unique(self, peptides_path: Optional[str | Path], evidence_columns: set[str]) -> frozenset:
+        """The ``id`` of every peptides.txt peptide whose ``Unique (Proteins)`` is ``no``; none without the file.
+
+        evidence.txt names the peptide of each row by ``Peptide ID``, without which the file cannot apply.
+        """
+        if not peptides_path:
+            return frozenset()
+        if "Peptide ID" not in evidence_columns:
+            raise ValueError(f"evidence.txt has no 'Peptide ID' column, which links its rows to {peptides_path}")
+        with self._conn.cursor() as conn:
+            rows = conn.execute(
+                "SELECT id FROM read_csv($1, delim='\t', header=true, all_varchar=true) WHERE \"Unique (Proteins)\" = 'no'",
+                [str(peptides_path)],
+            ).fetchall()
+        return frozenset(int(peptide_id) for (peptide_id,) in rows)
+
+    @staticmethod
+    def _require_protein_ids(columns: Iterable[str], protein_groups_path: str) -> None:
+        """proteinGroups.txt lists the members of each group in ``Protein IDs``; ``Majority protein IDs`` is a subset."""
+        if "Protein IDs" not in columns:
+            raise ValueError(f"{protein_groups_path} has no 'Protein IDs' column, which lists the members of each group")
+
     @staticmethod
     def _detect_pg_columns(df: pd.DataFrame) -> tuple:
         """Detect accession, q-value, and gene name columns in proteinGroups."""
-        acc_col = next(
-            (c for c in ["Protein IDs", "Majority protein IDs"] if c in df.columns),
-            None,
-        )
+        acc_col = "Protein IDs" if "Protein IDs" in df.columns else None
         qval_col = next((c for c in ["Q-value", "q-value", "Q.value"] if c in df.columns), None)
         gene_col = next((c for c in ["Gene names", "Gene Names"] if c in df.columns), None)
         return acc_col, qval_col, gene_col
@@ -222,15 +257,22 @@ class MaxQuantBaseAdapter(BaseConverter):
 
         qval_vals = pd.to_numeric(df[qval_col], errors="coerce").tolist() if qval_col else [None] * len(df)
         columns = zip(
-            values(acc_col), qval_vals, values(gene_col), values("Fasta headers"), values("Majority protein IDs"), values("id")
+            values(acc_col),
+            qval_vals,
+            values(gene_col),
+            values("Fasta headers"),
+            values("Majority protein IDs"),
+            values("id"),
+            values("Reverse"),
         )
-        for acc_raw, qval, gene_raw, fasta_raw, majority_raw, group_id in columns:
-            accs = self._protein_list(acc_raw)
+        for acc_raw, qval, gene_raw, fasta_raw, majority_raw, group_id, reverse in columns:
+            accs = self._group_members(acc_raw, reverse)
             if not accs:
                 continue
             value = {
                 "accessions": accs,
                 "anchor": self._group_anchor(majority_raw, accs),
+                "leader": next(iter(self._protein_list(majority_raw)), None),
                 "qvalue": safe_float(qval),
                 "genes": parse_genes(gene_raw, fasta_raw),
             }
@@ -238,7 +280,8 @@ class MaxQuantBaseAdapter(BaseConverter):
                 by_id[int(group_id)] = value
             key = self._canonical_group_key(accs)
             by_group.setdefault(key, value)
-            for acc in value["accessions"]:
+            # The leader too: evidence.txt names it as the leading protein even when it is no member (a REV__ decoy).
+            for acc in {*value["accessions"], value["leader"]} - {None}:
                 acc_to_groups.setdefault(acc, set()).add(key)
                 acc_value.setdefault(acc, value)
 
@@ -247,20 +290,18 @@ class MaxQuantBaseAdapter(BaseConverter):
         by_accession = {acc: acc_value[acc] for acc, keys in acc_to_groups.items() if len(keys) == 1}
         return {"by_id": by_id, "by_group": by_group, "by_accession": by_accession}
 
-    def _lookup_pg_metadata(self, pg_maps: Optional[dict], pg_acc_list: list[str], anchor_protein: str) -> tuple:
-        """Resolve ``(pg_global_qvalue, genes)`` for a feature's protein group.
+    def _lookup_pg_entry(self, pg_maps: Optional[dict], pg_acc_list: list[str], anchor_protein: str) -> Optional[dict]:
+        """The proteinGroups.txt group of a feature without ``Protein group IDs``, a ``by_id`` value, or None.
 
         Keyed on the full protein-group membership first; only falls back to the
         leader accession when that leader is unambiguous (belongs to one group).
         """
         if not pg_maps:
-            return None, None
+            return None
         entry = pg_maps.get("by_group", {}).get(self._canonical_group_key(pg_acc_list))
         if entry is None and anchor_protein:
             entry = pg_maps.get("by_accession", {}).get(anchor_protein)
-        if entry is None:
-            return None, None
-        return entry.get("qvalue"), entry.get("genes")
+        return entry
 
     def _fixed_mods(self, sdrf_path: Optional[str], source_path: str) -> FixedMods:
         """Fixed modifications as ``(accession, residues, terminus)``, as :func:`to_proforma` takes them.

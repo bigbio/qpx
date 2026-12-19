@@ -13,7 +13,8 @@ and ``quantms.pg.parquet`` under QPX 1.1. Its features name their PSMs by row nu
   not be 1, and the IPF site probabilities of ``andes --localize ipf`` as
   ``modification_candidates``;
 * ``feature`` and ``pg`` - migrated as ``qpxc migrate`` does, with andes' fields moved to
-  those of the current specification;
+  those of the current specification. Feature specificity uses the target PSM mappings
+  and the reported target protein groups in the bundle;
 * ``sample`` and ``run`` from an SDRF, ``ontology``, ``provenance`` and ``dataset``.
 """
 
@@ -21,21 +22,26 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from qpx._version import __version__
 from qpx.converters.andes.psm_records import psm_row
 from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
 from qpx.converters.sdrf import convert_sdrf_views
+from qpx.converters.utils import canonical_accession, group_unique, protein_groups_of
 from qpx.core.constants import FEATURE, PG, PSM, RUN, SAMPLE
 from qpx.core.engine import create_connection
 from qpx.core.scan import scan_format_from_native_id
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 from qpx.core.sql import escape_path
 from qpx.transforms.migrate import _migrate_view
+from qpx.transforms.producer_rows import Specificity
 from qpx.writers import PsmWriter
 
 logger = logging.getLogger(__name__)
@@ -103,6 +109,51 @@ def _psm_features(feature_file: Path, feature_ids: dict[int, int]) -> dict[int, 
     return rows
 
 
+def _peptide_key(sequence: str) -> str:
+    """andes' inference key for an unmodified sequence, folding isoleucine to leucine."""
+    return sequence.replace("I", "L")
+
+
+def _target_accessions(accessions: Iterable[str]) -> set[str]:
+    return {key for accession in accessions if (key := canonical_accession(accession)) and not key.startswith("XXX_")}
+
+
+def _psm_proteins(psms: pq.ParquetFile) -> dict[str, set[str]]:
+    """Index target mappings by peptide, including hits no feature links to."""
+    mapped: defaultdict[str, set[str]] = defaultdict(set)
+    for batch in psms.iter_batches(columns=["sequence", "is_decoy", "protein_accessions"]):
+        for row in batch.filter(pc.call_function("invert", [batch["is_decoy"]])).to_pylist():
+            mapped[_peptide_key(row["sequence"])].update(_target_accessions(p["accession"] for p in row["protein_accessions"]))
+    return mapped
+
+
+def _reported_groups(pg_file: Path) -> dict[str, set[frozenset[str]]]:
+    if not pg_file.is_file():
+        return {}
+    # andes repeats each inferred group over its runs and labels.
+    groups = set()
+    with pq.ParquetFile(pg_file) as pg:
+        for batch in pg.iter_batches(columns=["pg_accessions", "is_decoy"]):
+            targets = pc.call_function("invert", [batch["is_decoy"]])
+            groups.update(map(tuple, batch["pg_accessions"].filter(targets).to_pylist()))
+    return protein_groups_of(_target_accessions(group) for group in groups)
+
+
+def _feature_specificity(psms: pq.ParquetFile, pg_file: Path) -> Specificity:
+    mapped_by_peptide = _psm_proteins(psms)
+    groups_of = _reported_groups(pg_file)
+
+    def specificity(row: dict) -> tuple[bool | None, bool | None]:
+        mapped = mapped_by_peptide.get(_peptide_key(row["sequence"]))
+        if not mapped:
+            return None, None
+        members = _target_accessions(member["accession"] for member in row["pg_accessions"])
+        specific = group_unique(mapped, members, groups_of)
+        return len(members) == 1 and mapped == members and specific, specific
+
+    return specificity
+
+
 def _search_parameters(params: dict) -> list[dict]:
     """The search settings of ``search_params.parquet`` as provenance parameters."""
     parameters = []
@@ -151,7 +202,7 @@ class AndesConverter(BaseOrchestrator):
         output_folder.mkdir(parents=True, exist_ok=True)
         params = pq.read_table(andes_dir / SEARCH_PARAMS_FILE).to_pylist()[0]
         with pq.ParquetFile(andes_dir / PSMS_FILE) as psms:
-            views, ontology_entries, row_features = self._migrate_quantification(andes_dir, output_folder, output_prefix)
+            views, ontology_entries, row_features = self._migrate_quantification(andes_dir, output_folder, output_prefix, psms)
             scores = self._write_psms(psms, output_folder / f"{output_prefix}.psm.parquet", row_features, params)
         if scores:
             views.append(PSM)
@@ -204,7 +255,7 @@ class AndesConverter(BaseOrchestrator):
 
     @staticmethod
     def _migrate_quantification(
-        andes_dir: Path, output_folder: Path, output_prefix: str
+        andes_dir: Path, output_folder: Path, output_prefix: str, psms: pq.ParquetFile
     ) -> tuple[list[str], list[dict], dict[int, int]]:
         """Migrate the feature and pg files andes writes when it quantifies.
 
@@ -224,7 +275,14 @@ class AndesConverter(BaseOrchestrator):
             if os.path.lexists(target) and os.path.samestat(os.lstat(target), os.stat(source)):
                 raise ValueError(f"The {view} view would replace andes' {source}: choose another output folder or prefix")
         for view, source, target, track in files:
-            rows = _migrate_view(view, source, target, ids, track=track)
+            rows = _migrate_view(
+                view,
+                source,
+                target,
+                ids,
+                track=track,
+                specificity=_feature_specificity(psms, andes_dir / PG_FILE) if view == FEATURE else None,
+            )
             logger.info("Wrote %d %s rows from %s", rows, view, source.name)
             # andes writes the file of a quantification that kept no row, and no rows give no file.
             if rows:

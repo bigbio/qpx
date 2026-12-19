@@ -2,7 +2,7 @@
 
 Tests cover:
 - MaxQuantPgAdapter._extract_protein_names / _extract_gene_names
-- MaxQuantFeatureAdapter._detect_pg_columns / _build_pg_lookup / _lookup_pg_metadata
+- MaxQuantFeatureAdapter._detect_pg_columns / _build_pg_lookup / _lookup_pg_entry
 """
 
 import pandas as pd
@@ -90,8 +90,9 @@ class TestDetectPgColumns:
     def test_alternative_columns(self):
         df = pd.DataFrame({"Majority protein IDs": ["P1"], "q-value": [0.01], "Gene Names": ["TP53"]})
         acc, qval, gene = MaxQuantFeatureAdapter._detect_pg_columns(df)
-        if acc != "Majority protein IDs":
-            raise AssertionError(f"Expected 'Majority protein IDs', got {acc!r}")
+        # Majority protein IDs is a subset of the members, so it does not stand in for Protein IDs
+        if acc is not None:
+            raise AssertionError(f"Expected None, got {acc!r}")
         if qval != "q-value":
             raise AssertionError(f"Expected 'q-value', got {qval!r}")
         if gene != "Gene Names":
@@ -109,7 +110,7 @@ class TestDetectPgColumns:
 
 
 # ---------------------------------------------------------------------------
-# MaxQuantFeatureAdapter._build_pg_lookup / _lookup_pg_metadata
+# MaxQuantFeatureAdapter._build_pg_lookup / _lookup_pg_entry
 # ---------------------------------------------------------------------------
 
 
@@ -191,7 +192,8 @@ class TestLookupPgMetadata:
         )
         with MaxQuantFeatureAdapter() as adapter:
             maps = adapter._build_pg_lookup(df, "Protein IDs", "Q-value", "Gene names")
-            qvalue, genes = adapter._lookup_pg_metadata(maps, ["P1", "P3"], "P1")
+            entry = adapter._lookup_pg_entry(maps, ["P1", "P3"], "P1")
+        qvalue, genes = entry["qvalue"], entry["genes"]
         if qvalue != 0.20:
             raise AssertionError(f"Expected 0.20 for the {{P1,P3}} membership, got {qvalue!r}")
         if genes != ["GENEB"]:
@@ -208,7 +210,8 @@ class TestLookupPgMetadata:
         with MaxQuantFeatureAdapter() as adapter:
             maps = adapter._build_pg_lookup(df, "Protein IDs", "Q-value", "Gene names")
             # Membership doesn't match any group, but leader P3 is unambiguous.
-            qvalue, genes = adapter._lookup_pg_metadata(maps, ["P3"], "P3")
+            entry = adapter._lookup_pg_entry(maps, ["P3"], "P3")
+        qvalue, genes = entry["qvalue"], entry["genes"]
         if qvalue != 0.05 or genes != ["GENEB"]:
             raise AssertionError(f"Expected unambiguous leader fallback, got {(qvalue, genes)!r}")
 
@@ -251,6 +254,7 @@ class TestStripUniprotPrefix:
             ("XXX_sp|P04066|FUCO_HUMAN", "XXX_P04066"),  # the MS-GF+ and andes decoy marker
             ("CONTAM_sp|CONTAM_P02768|N", "CONTAM_P02768"),  # the marker is not doubled
             ("sp|Cont_Q7SIH1|A2MG_BOVIN", "Cont_Q7SIH1"),  # the quantms contaminant marker
+            ("contam_sp|P60712|ACTB_BOVIN", "contam_P60712"),  # the FragPipe contaminant marker
             ("sp|MYPROT1|X_HUMAN", "sp|MYPROT1|X_HUMAN"),  # not a UniProtKB accession -> verbatim
             ("tr|A9ET61|A9ET61_SORC5_rev", "tr|A9ET61|A9ET61_SORC5_rev"),  # a decoy suffix keeps it apart from the target
             ("CONTAM_sp|CONTAM_P1|N", "CONTAM_sp|CONTAM_P1|N"),

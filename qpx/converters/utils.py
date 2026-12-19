@@ -70,9 +70,9 @@ DECOY_SUFFIX = re.compile(rf"_(?:{DECOY_AFFIXES})$", re.IGNORECASE)
 
 _UNIPROT_ID = re.compile(r"^(?P<marker>[A-Za-z]+_{1,2})?(?:sp|tr)\|(?P<accession>[^|]+)(?:\|.*)?$")
 # A UniProtKB accession, optionally an isoform, behind the decoy, contaminant or entrapment marker of its
-# database; quantms writes ``Cont_`` in any case, as is_contaminant_accession reads it.
+# database; quantms writes ``Cont_`` and FragPipe ``contam_``, read in any case as is_contaminant_accession reads them.
 _UNIPROT_ACCESSION = re.compile(
-    r"^(?:DECOY_|REV__|rev_|XXX_)?(?:CONTAM_|ENTRAP_|(?i:CONT_))?"
+    r"^(?:DECOY_|REV__|rev_|XXX_)?(?:ENTRAP_|(?i:CONTAM_|CONT_))?"
     r"(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-\d+)?$"
 )
 
@@ -131,6 +131,23 @@ def group_unique(mapped, members, groups_of) -> Optional[bool]:
         return None
     group = frozenset(members)
     return not any(groups_of.get(protein, set()) - {group} for protein in mapped)
+
+
+def peptide_specificity(mapped, members, groups_of, known=()) -> tuple[Optional[bool], Optional[bool]]:
+    """``(unique, is_group_unique)`` of a peptide mapping to the proteins *mapped* in its group *members*.
+
+    Without the proteins it maps to, some may still be *known*, as Proteome Discoverer's master proteins of
+    the groups the peptide is in. Then a group of several proteins, one whose protein another group holds, or
+    several known proteins still make the peptide not unique, and a known protein of another group makes it
+    not specific to its group; otherwise either is unknown. Both are unknown without a group.
+    """
+    if not members:
+        return None, None
+    if not mapped:
+        shared = len(members) > 1 or len(set(known)) > 1 or group_unique(members, members, groups_of) is False
+        return (False if shared else None), (False if group_unique(known, members, groups_of) is False else None)
+    specific = group_unique(mapped, members, groups_of)
+    return len(members) == 1 and len(set(mapped)) == 1 and specific is not False, specific
 
 
 def mq_flag_to_bool(val) -> bool:

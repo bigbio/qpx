@@ -299,6 +299,10 @@ def test_pg_uses_id_merge_index_after_unmapped_map_index():
         def getPeptideEvidences():
             return [Evidence()]
 
+        @staticmethod
+        def metaValueExists(_key):
+            return False
+
     class PeptideIdentification:
         values = {"map_index": 99, "id_merge_index": 1}
 
@@ -799,6 +803,39 @@ _SHARED_LEADER_CONSENSUSXML = """<?xml version="1.0" encoding="ISO-8859-1"?>
 
 
 @pytest.mark.parametrize("streaming", [False, True])
+def test_a_target_decoy_hit_counts_for_its_target_group_in_both_views(tmp_path, streaming):
+    """A target+decoy hit whose decoy protein forms a group of its own takes its target's group in the feature view,
+    and the pg view counts it as that group's unique peptide, its intensity in the group's sum."""
+    xml = (
+        _SHARED_LEADER_CONSENSUSXML.replace('accession="A"', 'accession="P02768"')
+        .replace('accession="B"', 'accession="DECOY_P60712"')
+        .replace('value="0,PH_0,PH_1"', 'value="0,PH_0"')
+        .replace('value="0,PH_0,PH_2"', 'value="0,PH_1"')
+        .replace('protein_refs="PH_2 PH_0"', 'protein_refs="PH_0"')
+        .replace('protein_refs="PH_1 PH_0">\n          <UserParam type="string" name="target_decoy" value="target"/>',
+                 'protein_refs="PH_1 PH_0">\n          <UserParam type="string" name="target_decoy" value="target+decoy"/>')
+    )  # fmt: skip
+    cx = tmp_path / "target_decoy.consensusXML"
+    cx.write_text(xml)
+    written = OpenMSConsensusConverter().convert(
+        str(cx), str(tmp_path / "out"), output_prefix="t", structures=("feature", "pg"), streaming=streaming
+    )
+    con = duckdb.connect()
+    feat = con.execute(
+        'SELECT sequence, pg_accessions, "unique", is_group_unique FROM read_parquet($1)', [str(written["feature"])]
+    ).fetchall()
+    pg = con.execute("SELECT anchor_protein, intensity, feature_counts FROM read_parquet($1)", [str(written["pg"])]).fetchall()
+    con.close()
+
+    assert {seq: ([p["accession"] for p in members], unique, specific) for seq, members, unique, specific in feat} == {
+        "PEPTIDEK": (["P02768"], True, True),
+        "ELVISLIVK": (["P02768"], True, True),
+    }
+    target = {anchor: (intensity, counts) for anchor, intensity, counts in pg}["P02768"]
+    assert target == (4000.0, {"unique_features": 2, "total_features": 2})
+
+
+@pytest.mark.parametrize("streaming", [False, True])
 def test_feature_pg_accessions_disambiguate_shared_leader(tmp_path, streaming):
     """Two distinct groups sharing a leader ([A,B] and [A,C]) give the two features
     DISTINCT feature.pg_accessions even though both share anchor_protein A, and each
@@ -861,6 +898,93 @@ def test_groups_sharing_a_protein_are_not_group_unique(tmp_path, streaming, grou
     assert {
         row["sequence"]: ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) for row in rows
     } == expected
+
+
+def test_a_peptide_of_a_one_protein_group_that_also_maps_to_an_ungrouped_protein_is_not_unique():
+    """Evidence may name a protein upstream inference left out of every group: [B] resolves, but the peptide also maps to A."""
+    from qpx.converters.openms_consensus.feature_adapter import _protein_group_fields
+    from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex
+
+    evidences = [SimpleNamespace(getProteinAccession=lambda accession=accession: accession) for accession in ("A", "B")]
+    hit = SimpleNamespace(getPeptideEvidences=lambda: evidences, metaValueExists=lambda _: False)
+    identification = SimpleNamespace(identifier="run", getHits=lambda: [hit])
+    fields = _protein_group_fields(identification, ProteinGroupIndex.from_groups([["B"]]), None)
+    assert ([p["accession"] for p in fields["pg_accessions"]], fields["unique"], fields["is_group_unique"]) == (
+        ["B"],
+        False,
+        True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra", "other_group", "expected"),
+    [
+        ("DECOY_P60712", ["DECOY_P60712"], (True, True)),
+        ("tr|A9ET61|A9ET61_SORC5_rev", ["tr|A9ET61|A9ET61_SORC5_rev"], (True, True)),
+        ("sp|P02768|ALBU_HUMAN", None, (True, True)),
+    ],
+)
+def test_target_specificity_counts_distinct_canonical_targets(extra, other_group, expected):
+    """A target+decoy hit resolves its group and specificity without its decoy proteins, also when the run reports
+    the decoy's group."""
+    from qpx.converters.openms_consensus.feature_adapter import _protein_group_fields
+    from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex
+
+    group = ["P02768"]
+    evidences = [SimpleNamespace(getProteinAccession=lambda acc=acc: acc) for acc in (group[0], extra)]
+    hit = SimpleNamespace(
+        getPeptideEvidences=lambda: evidences, metaValueExists=lambda _: True, getMetaValue=lambda _: "target+decoy"
+    )
+    identification = SimpleNamespace(identifier="run", getHits=lambda: [hit])
+    groups = [group, other_group] if other_group else [group]
+    index = ProteinGroupIndex.from_groups(groups)
+    index.by_identification["run"] = ProteinGroupIndex.from_groups(groups)
+    fields = _protein_group_fields(identification, index, None)
+
+    assert [protein["accession"] for protein in fields["pg_accessions"]] == group
+    assert (fields["unique"], fields["is_group_unique"]) == expected
+
+
+@pytest.mark.parametrize("same_run", [True, False])
+def test_specificity_disagreement_preserves_group_and_metadata(tmp_path, same_run):
+    from qpx.converters.openms_consensus.feature_adapter import feature_records_for_cf, load_consensus_map
+    from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex, identification_identifier
+
+    path = tmp_path / "specificity.consensusXML"
+    _write_multirun_confidence_consensusxml(path)
+    xml = path.read_text().replace(
+        "</ProteinIdentification>", '<ProteinHit id="PH_1" accession="P60712" score="0"/></ProteinIdentification>'
+    )
+    xml = xml.replace(
+        'score="2.0e-02" sequence="PEPTIDEK" charge="2" protein_refs="PH_0"',
+        ('score="2.0e-02" sequence="PEPTIDEK" charge="2" protein_refs="PH_0 PH_1"'),
+    )
+    if same_run:
+        xml = xml.replace('name="map_index" value="1"', 'name="map_index" value="0"')
+    xml = xml.replace("</groupedElementList>", '<element map="2" id="2" rt="100.0" mz="450.25" it="100.0"/></groupedElementList>')
+    xml = xml.replace('<mapList count="2">', '<mapList count="3">')
+    path.write_text(
+        xml.replace("</mapList>", '<map id="2" name="run_03.mzML" unique_id="3" label="label-free" size="1"/></mapList>')
+    )
+    consensus = load_consensus_map(str(path))
+    (feature,) = list(consensus)
+    group = ("P12345",)
+    index = ProteinGroupIndex.from_groups([group, ["P60712"]])
+    identifier = identification_identifier(feature.getPeptideIdentifications()[0])
+    index.by_identification[identifier] = ProteinGroupIndex.from_groups([group])
+    records = feature_records_for_cf(
+        feature, {i: (f"run_0{i + 1}", "LFQ") for i in range(3)}, index, group_meta={group: (0.01, ["GENE"])}
+    )
+    assert {row["run_file_name"]: (row["unique"], row["is_group_unique"]) for row in records} == {
+        "run_01": (not same_run, not same_run),
+        "run_02": (False, False),
+        "run_03": (False, False),
+    }
+    for row in records:
+        assert row["anchor_protein"] == "P12345"
+        assert [protein["accession"] for protein in row["pg_accessions"]] == ["P12345"]
+        assert row["pg_global_qvalue"] == 0.01
+        assert row["gg_names"] == ["GENE"]
 
 
 # A single protein group P shared across TWO label-free runs (run_01, run_02) so the

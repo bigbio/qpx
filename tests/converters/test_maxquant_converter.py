@@ -561,13 +561,13 @@ def test_feature_pg_qvalue_and_genes_keyed_on_full_membership(tmp_path):
     evidence.write_text(
         "Sequence\tModified sequence\tCharge\tRaw file\tType\tMS/MS scan number\tm/z\t"
         "Calibrated retention time\tCalibrated retention time start\tCalibrated retention time finish\t"
-        "PEP\tLeading razor protein\tLeading proteins\tGene names\tIntensity\tMass\tid\n"
-        "PEPTIDEA\t_PEPTIDEA_\t2\trun1\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1;P2\t\t1000\t500\t1\n"
-        "PEPTIDEB\t_PEPTIDEB_\t2\trun1\tMULTI-MSMS\t200\t460.25\t31.0\t30.5\t31.5\t0.02\tP1\tP1;P3\t\t2000\t520\t2\n"
+        "PEP\tLeading razor protein\tLeading proteins\tGene names\tIntensity\tMass\tid\tProtein group IDs\n"
+        "PEPTIDEA\t_PEPTIDEA_\t2\trun1\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1\t\t1000\t500\t1\t0\n"
+        "PEPTIDEB\t_PEPTIDEB_\t2\trun1\tMULTI-MSMS\t200\t460.25\t31.0\t30.5\t31.5\t0.02\tP1\tP1\t\t2000\t520\t2\t1\n"
     )
     protein_groups = tmp_path / "proteinGroups.txt"
     protein_groups.write_text(
-        "Protein IDs\tMajority protein IDs\tQ-value\tGene names\nP1;P2\tP1;P2\t0.001\tGENEA\nP1;P3\tP1;P3\t0.5\tGENEB\n"
+        "Protein IDs\tMajority protein IDs\tQ-value\tGene names\tid\nP1;P2\tP1;P2\t0.001\tGENEA\t0\nP1;P3\tP1;P3\t0.5\tGENEB\t1\n"
     )
     output = tmp_path / "feature.parquet"
 
