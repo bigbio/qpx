@@ -404,6 +404,7 @@ def _write_mapping_inputs(tmp_path, rows, groups="Protein group IDs"):
         "P3;REV__Q9\tREV__Q9;P3\t3;1\t3\t0.002\t2000\t143.75\t12.5\t\t0\n"
         "REV__Q8;P8\tREV__Q8\t1;2\t2\t0.5\t100\t50.1\t3.2\t+\t1\n"
         "P4\tP4\t1\t1\t0.003\t300\t88.2\t7.5\t\t2\n"
+        "P5;P6\tP5;P6\t2;2\t2\t0.004\t400\t60.0\t5.0\t\t3\n"
     )
     return evidence, protein_groups
 
@@ -549,13 +550,27 @@ def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path)
     assert (sources["pg_accessions"], sources["anchor_protein"]) == ("Protein IDs", "Majority protein IDs")
 
 
-def test_a_razor_protein_without_leading_proteins_is_no_shared_peptide(tmp_path):
-    """Without ``Leading proteins`` the peptide's groups are unknown, so its razor protein does not make it shared."""
+def test_without_leading_proteins_the_razor_protein_names_the_group(tmp_path):
+    """Without ``Leading proteins`` the feature takes the group of its razor protein: unique to a one-protein group
+    it alone maps to, specific to a larger one, and unresolved when the razor protein is in no group."""
     from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 
-    evidence, protein_groups = _write_mapping_inputs(tmp_path, [("FOURK", "P4", "", "", 10, "P4")], groups=None)
+    rows = [
+        ("FOURK", "P4", "", "", 10, "P4"),
+        ("FIVEK", "P5", "", "", 11, "P5"),
+        ("SHAREK", "P5;P6", "", "", 12, "P5"),
+        ("NINEK", "P9", "", "", 13, "P9"),
+    ]
+    evidence, protein_groups = _write_mapping_inputs(tmp_path, rows, groups=None)
     output = tmp_path / "feature.parquet"
     with MaxQuantFeatureAdapter() as adapter:
         adapter.convert(str(evidence), str(output), protein_groups_path=str(protein_groups))
-    (row,) = pq.read_table(output, columns=["anchor_protein", "unique", "is_group_unique"]).to_pylist()
-    assert (row["anchor_protein"], row["unique"], row["is_group_unique"]) == ("P4", True, None)
+    table = pq.read_table(output, columns=["sequence", "pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert {
+        r["sequence"]: ([p["accession"] for p in r["pg_accessions"] or []], r["unique"], r["is_group_unique"]) for r in table
+    } == {
+        "FOURK": (["P4"], True, True),
+        "FIVEK": (["P5", "P6"], False, True),
+        "SHAREK": (["P5", "P6"], False, None),
+        "NINEK": ([], None, None),
+    }

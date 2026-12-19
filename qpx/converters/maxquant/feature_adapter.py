@@ -468,7 +468,9 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         A single leader makes the peptide specific to its group. When that leader names one group of
         proteinGroups.txt, the feature takes that group, as ``Protein group IDs`` would give it; a peptide
         of several leaders takes the group its ``Leading razor protein`` names, and is neither unique nor
-        specific to it. Otherwise ``Leading proteins``, which holds one leader per group, is the group and
+        specific to it. Without ``Leading proteins`` the group of the razor protein, if it belongs to one, is
+        taken, and the peptide is specific to it when it maps to that protein alone; with neither the group is
+        unresolved. Otherwise ``Leading proteins``, which holds one leader per group, is the group and
         its size is unknown: ``unique`` is whether the peptide maps to a single protein
         (:meth:`_maps_to_one`), else false for several leaders and unknown for one. The first of several
         leaders names no group of its own.
@@ -482,9 +484,12 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             return entry, len(entry["accessions"]) == 1 and self._maps_to_one(row), True
         if entry is not None and razor and len(pg_acc_list) > 1:
             return entry, False, False
+        if entry is not None and not pg_acc_list:
+            one = self._maps_to_one(row)
+            return entry, len(entry["accessions"]) == 1 and one, one or None
         entry = entry or {}
         group = {"accessions": pg_acc_list, "anchor": anchor_protein, "qvalue": entry.get("qvalue"), "genes": entry.get("genes")}
-        unique = self._maps_to_one(row)
+        unique = self._maps_to_one(row) if pg_acc_list else None
         if unique is None and len(pg_acc_list) > 1:
             unique = False
         return group, unique, len(pg_acc_list) == 1 if pg_acc_list else None
