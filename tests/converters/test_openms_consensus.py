@@ -863,6 +863,24 @@ def test_groups_sharing_a_protein_are_not_group_unique(tmp_path, streaming, grou
     } == expected
 
 
+def test_a_peptide_of_a_one_protein_group_that_also_maps_to_an_ungrouped_protein_is_not_unique():
+    """Evidence may name a protein upstream inference left out of every group: [B] resolves, but the peptide also maps to A."""
+    from types import SimpleNamespace
+
+    from qpx.converters.openms_consensus.feature_adapter import _protein_group_fields
+    from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex
+
+    evidences = [SimpleNamespace(getProteinAccession=lambda accession=accession: accession) for accession in ("A", "B")]
+    hit = SimpleNamespace(getPeptideEvidences=lambda: evidences)
+    identification = SimpleNamespace(identifier="run", getHits=lambda: [hit])
+    fields = _protein_group_fields(identification, ProteinGroupIndex.from_groups([["B"]]), None)
+    assert ([p["accession"] for p in fields["pg_accessions"]], fields["unique"], fields["is_group_unique"]) == (
+        ["B"],
+        False,
+        True,
+    )
+
+
 # A single protein group P shared across TWO label-free runs (run_01, run_02) so the
 # pg row's grouped_runs is multi-run ([run_01, run_02]); plus a peptide with NO protein
 # evidence (protein_refs="") whose feature has no protein group and therefore no pg row.

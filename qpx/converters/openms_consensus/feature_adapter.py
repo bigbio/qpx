@@ -451,7 +451,7 @@ def _protein_group_fields(pid, group_map, group_meta) -> dict:
         ]
         if group
         else None,
-        "unique": len(group) == 1 and specific is not False if group else None,
+        "unique": len(group) == 1 and len(accessions) == 1 and specific is not False if group else None,
         "is_group_unique": specific,
         "pg_global_qvalue": qvalue,
         "gg_accessions": genes,
