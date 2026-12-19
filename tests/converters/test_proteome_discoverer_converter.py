@@ -408,9 +408,17 @@ def test_sdrf_labels_of_some_reporter_channels_pass_the_check(tmp_path):
 
 
 def test_a_run_the_sdrf_does_not_list_is_warned_about(tmp_path, caplog):
-    """The SDRF of another run passes the label check, but leaves the export's run without a run or sample row."""
-    _check_sdrf(_sdrf(tmp_path, ["TMT126"], run="other_run"), ["Abundance 126"], {_RUN})
-    assert f"1 run(s) of the PSM export are not in the SDRF, so no run or sample row describes them: {_RUN}" in caplog.text
+    """A run of the export that the SDRF lacks gets no run or sample row; the runs it lists are still checked."""
+    _check_sdrf(_sdrf(tmp_path, ["TMT126"]), ["Abundance 126"], {_RUN, "unlisted_run"})
+    assert "1 run(s) of the PSM export are not in the SDRF, so no run or sample row describes them: unlisted_run" in caplog.text
+
+
+def test_an_sdrf_that_lists_none_of_the_runs_of_a_reporter_export_stops_the_conversion(tmp_path):
+    """Its samples cannot be the channels; a label-free export only warns."""
+    sdrf = _sdrf(tmp_path, ["TMT126"], run="other_run")
+    with pytest.raises(ValueError, match=f"The SDRF lists none of the runs of the PSM export \\({_RUN}\\)"):
+        _check_sdrf(sdrf, ["Abundance 126"], {_RUN})
+    _check_sdrf(sdrf, ["Precursor Abundance"], {_RUN})
 
 
 def test_export_without_runs_is_refused(tmp_path):

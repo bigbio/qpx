@@ -166,19 +166,25 @@ def _check_sdrf(sdrf_file, columns, runs) -> None:
     """Check an SDRF against the *runs* of a PSM export and its *columns* before a view is written.
 
     A run the SDRF does not list is warned about, as no run or sample row describes it. When the export
-    has reporter columns, a label the SDRF names for one of its runs that none of them reports stops the
-    conversion; the rows of runs the export lacks are not its channels.
+    has reporter columns, an SDRF that lists none of its runs stops the conversion, as its samples cannot be
+    the channels, and so does a label the SDRF names for one of its runs that none of them reports; the rows
+    of runs the export lacks are not its channels.
     """
     if not sdrf_file:
         return
     listed = {run for files in (experiment_runs_from_sdrf(str(sdrf_file)) or {}).values() for run in files}
+    channels = set(reporter_channels(columns).values())
+    if channels and not runs & listed:
+        raise ValueError(
+            f"The SDRF lists none of the runs of the PSM export ({_first(runs)}), so its samples are not the reporter "
+            f"channels; the SDRF lists {_first(listed) or 'no run'}"
+        )
     if absent := sorted(runs - listed):
         logger.warning(
             "%d run(s) of the PSM export are not in the SDRF, so no run or sample row describes them: %s",
             len(absent),
             ", ".join(absent),
         )
-    channels = set(reporter_channels(columns).values())
     if not channels:
         return
     missing = {normalize_label(label) for label in read_sdrf_labels(str(sdrf_file), runs) or ()} - channels
@@ -186,3 +192,9 @@ def _check_sdrf(sdrf_file, columns, runs) -> None:
         raise ValueError(
             f"SDRF labels {', '.join(sorted(missing))} are not reporter channels of the PSM export ({', '.join(sorted(channels))})"
         )
+
+
+def _first(runs, shown: int = 3) -> str:
+    """The first *shown* of *runs*, sorted, for a message."""
+    names = sorted(runs)
+    return ", ".join(names[:shown]) + (f" and {len(names) - shown} more" if len(names) > shown else "")
