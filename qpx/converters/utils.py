@@ -133,18 +133,20 @@ def group_unique(mapped, members, groups_of) -> Optional[bool]:
     return not any(groups_of.get(protein, set()) - {group} for protein in mapped)
 
 
-def peptide_specificity(mapped, members, groups_of) -> tuple[Optional[bool], Optional[bool]]:
+def peptide_specificity(mapped, members, groups_of, known=()) -> tuple[Optional[bool], Optional[bool]]:
     """``(unique, is_group_unique)`` of a peptide mapping to the proteins *mapped* in its group *members*.
 
-    Without the proteins it maps to, a group of several proteins, or one whose protein another group holds,
-    still makes the peptide not unique; otherwise ``unique`` is unknown. Both are unknown without a group.
+    Without the proteins it maps to, some may still be *known*, as Proteome Discoverer's master proteins of
+    the groups the peptide is in. Then a group of several proteins, one whose protein another group holds, or
+    several known proteins still make the peptide not unique, and a known protein of another group makes it
+    not specific to its group; otherwise either is unknown. Both are unknown without a group.
     """
     if not members:
         return None, None
-    specific = group_unique(mapped, members, groups_of)
     if not mapped:
-        shared = len(members) > 1 or group_unique(members, members, groups_of) is False
-        return (False if shared else None), specific
+        shared = len(members) > 1 or len(set(known)) > 1 or group_unique(members, members, groups_of) is False
+        return (False if shared else None), (False if group_unique(known, members, groups_of) is False else None)
+    specific = group_unique(mapped, members, groups_of)
     return len(members) == 1 and len(set(mapped)) == 1 and specific is not False, specific
 
 

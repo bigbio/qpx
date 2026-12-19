@@ -150,7 +150,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
         if apex_minutes is not None:
             spectrum["rt"] = apex_minutes * 60
         members = self._protein_groups.get(anchor) or masters
-        unique, specific = peptide_specificity(mapped, members, self._groups_of)
+        unique, specific = peptide_specificity(mapped, members, self._groups_of, known=masters)
         gene = self._genes.get(anchor)
         scores, interference = _feature_scores(self.search_scores(row))
         return {
