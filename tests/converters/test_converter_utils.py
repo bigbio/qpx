@@ -90,8 +90,9 @@ class TestDetectPgColumns:
     def test_alternative_columns(self):
         df = pd.DataFrame({"Majority protein IDs": ["P1"], "q-value": [0.01], "Gene Names": ["TP53"]})
         acc, qval, gene = MaxQuantFeatureAdapter._detect_pg_columns(df)
-        if acc != "Majority protein IDs":
-            raise AssertionError(f"Expected 'Majority protein IDs', got {acc!r}")
+        # Majority protein IDs is a subset of the members, so it does not stand in for Protein IDs
+        if acc is not None:
+            raise AssertionError(f"Expected None, got {acc!r}")
         if qval != "q-value":
             raise AssertionError(f"Expected 'q-value', got {qval!r}")
         if gene != "Gene Names":

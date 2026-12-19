@@ -16,27 +16,28 @@ def _write_pg_link_inputs(tmp_path):
     """Minimal LFQ MaxQuant inputs exercising shared-leader + a no-pg-row case.
 
     PEPTIDEA -> group P1;P2, PEPTIDEB -> P1;P3 (distinct groups, shared leader P1),
-    PEPTIDEC -> P9 which is absent from proteinGroups (so its feature has no pg row).
+    PEPTIDEC -> P9 which is absent from proteinGroups (so its feature has no pg row). The groups come
+    through ``Protein group IDs``, as P1 leads both.
     All three features share Experiment exp1 / Raw file run1.
     """
     evidence = tmp_path / "evidence.txt"
     header = (
         "Sequence\tModified sequence\tCharge\tRaw file\tExperiment\tType\tMS/MS scan number\tm/z\t"
         "Calibrated retention time\tCalibrated retention time start\tCalibrated retention time finish\t"
-        "PEP\tLeading razor protein\tLeading proteins\tGene names\tIntensity\tMass\tid\n"
+        "PEP\tLeading razor protein\tLeading proteins\tGene names\tIntensity\tMass\tid\tProtein group IDs\n"
     )
     rows = (
-        "PEPTIDEA\t_PEPTIDEA_\t2\trun1\texp1\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1;P2\t\t1000\t500\t1\n"
-        "PEPTIDEB\t_PEPTIDEB_\t2\trun1\texp1\tMULTI-MSMS\t200\t460.25\t31.0\t30.5\t31.5\t0.02\tP1\tP1;P3\t\t2000\t520\t2\n"
-        "PEPTIDEC\t_PEPTIDEC_\t2\trun1\texp1\tMULTI-MSMS\t300\t470.25\t32.0\t31.5\t32.5\t0.03\tP9\tP9\t\t3000\t540\t3\n"
+        "PEPTIDEA\t_PEPTIDEA_\t2\trun1\texp1\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1\t\t1000\t500\t1\t0\n"
+        "PEPTIDEB\t_PEPTIDEB_\t2\trun1\texp1\tMULTI-MSMS\t200\t460.25\t31.0\t30.5\t31.5\t0.02\tP1\tP1\t\t2000\t520\t2\t1\n"
+        "PEPTIDEC\t_PEPTIDEC_\t2\trun1\texp1\tMULTI-MSMS\t300\t470.25\t32.0\t31.5\t32.5\t0.03\tP9\tP9\t\t3000\t540\t3\t9\n"
     )
     evidence.write_text(header + rows)
 
     protein_groups = tmp_path / "proteinGroups.txt"
     protein_groups.write_text(
-        "Protein IDs\tMajority protein IDs\tQ-value\tGene names\tIntensity exp1\n"
-        "P1;P2\tP1;P2\t0.001\tGENEA\t1000\n"
-        "P1;P3\tP1;P3\t0.002\tGENEB\t2000\n"
+        "Protein IDs\tMajority protein IDs\tQ-value\tGene names\tIntensity exp1\tid\n"
+        "P1;P2\tP1;P2\t0.001\tGENEA\t1000\t0\n"
+        "P1;P3\tP1;P3\t0.002\tGENEB\t2000\t1\n"
     )
     return evidence, protein_groups
 
@@ -67,10 +68,6 @@ def test_feature_pg_softlink_shared_leader_and_no_pg_row(tmp_path):
     assert ids_by_seq["PEPTIDEB"] == [pg_id_by_membership[("P1", "P3")]]
     assert set(ids_by_seq["PEPTIDEA"]).isdisjoint(ids_by_seq["PEPTIDEB"])
     assert ids_by_seq["PEPTIDEC"] == []  # group P9 absent from pg -> no link
-    # Without an ``id`` column the groups still come from proteinGroups.txt, which ontology.parquet names.
-    ontology = pq.read_table(out / "mq.ontology.parquet").to_pylist()
-    sources = {e["field_name"]: e["source_column_name"] for e in ontology if e["view"] == "feature"}
-    assert (sources["pg_accessions"], sources["anchor_protein"]) == ("Protein IDs", "Majority protein IDs")
 
 
 @pytest.mark.integration
@@ -237,29 +234,34 @@ def test_feature_pg_softlink_covers_every_group_id_feature(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("with_protein_groups", "expected"),
+    ("protein_groups_ids", "expected"),
     [
         (True, {"pg_accessions": "Protein IDs", "anchor_protein": "Majority protein IDs"}),
-        (False, {"pg_accessions": "Leading proteins", "anchor_protein": "Leading razor protein"}),
+        (False, {"pg_accessions": "Protein IDs", "anchor_protein": "Majority protein IDs"}),
+        (None, {"pg_accessions": "Leading proteins", "anchor_protein": "Leading razor protein"}),
     ],
-    ids=["protein_group_ids", "leading_proteins"],
+    ids=["protein_group_ids", "protein_groups_without_id", "leading_proteins"],
 )
-def test_feature_group_source_columns_in_ontology(tmp_path, with_protein_groups, expected):
+def test_feature_group_source_columns_in_ontology(tmp_path, protein_groups_ids, expected):
     """ontology.parquet names the column the feature's group fields are read from.
 
     With ``Protein group IDs`` resolved through proteinGroups.txt the group is
     its ``Protein IDs`` and first ``Majority protein IDs`` entry, not
-    ``Leading proteins`` / ``Leading razor protein``.
+    ``Leading proteins`` / ``Leading razor protein``; so it is when proteinGroups.txt has no ``id`` and its
+    groups come through the leaders.
     """
     from qpx.converters.maxquant.converter import MaxQuantConverter
     from qpx.core.constants import FEATURE
 
     evidence, protein_groups = _write_group_id_inputs(tmp_path)
+    if protein_groups_ids is False:
+        # ``id`` is the last column
+        protein_groups.write_text("".join(line.rsplit("\t", 1)[0] + "\n" for line in protein_groups.read_text().splitlines()))
     out = tmp_path / "out"
     MaxQuantConverter().convert(
         output_folder=str(out),
         evidence_file=str(evidence),
-        protein_groups_file=str(protein_groups) if with_protein_groups else None,
+        protein_groups_file=None if protein_groups_ids is None else str(protein_groups),
         output_prefix="mq",
         structures=[FEATURE],
     )
@@ -482,6 +484,26 @@ def test_unique_needs_the_peptide_to_map_to_one_target_protein(tmp_path, with_pe
     }
 
 
+@pytest.mark.parametrize("missing", ["peptide_id", "protein_ids"])
+def test_a_given_file_that_cannot_apply_stops_the_conversion(tmp_path, missing):
+    """peptides.txt cannot apply without evidence.txt's ``Peptide ID``, and proteinGroups.txt gives no group members
+    without ``Protein IDs``: the conversion stops rather than leave out what the file says."""
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+
+    evidence, protein_groups = _write_mapping_inputs(tmp_path, [("ONEK", "P3", "P3", "0", 10)])
+    peptides = tmp_path / "peptides.txt"
+    peptides.write_text("Sequence\tUnique (Proteins)\tid\nONEK\tno\t10\n")
+    if missing == "peptide_id":
+        evidence.write_text(evidence.read_text().replace("\tPeptide ID\t", "\tPeptide\t", 1))
+    else:
+        protein_groups.write_text(protein_groups.read_text().replace("Protein IDs\t", "Protein\t", 1))
+    with MaxQuantFeatureAdapter() as adapter, pytest.raises(ValueError, match="no 'Peptide ID' column|no 'Protein IDs' column"):
+        adapter.convert(
+            str(evidence), str(tmp_path / "feature.parquet"), protein_groups_path=str(protein_groups),
+            peptides_path=str(peptides),
+        )  # fmt: skip
+
+
 def test_without_protein_groups_or_proteins_one_leader_leaves_unique_unknown(tmp_path):
     """``Leading proteins`` names one leader per group, so one leader does not show the proteins the peptide maps to."""
     from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
@@ -502,7 +524,8 @@ def test_without_protein_groups_or_proteins_one_leader_leaves_unique_unknown(tmp
 def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path):
     """A single leader that names one group of proteinGroups.txt gives that whole group, as ``Protein group IDs`` would,
     also the REV__ leader MaxQuant gives a target group, and a shared peptide takes the group of its razor protein, so
-    the feature links to its pg row by membership and ontology.parquet names the proteinGroups.txt columns."""
+    the feature links to its pg row by membership and ontology.parquet names the proteinGroups.txt columns. Without a
+    razor protein the leaders of a shared peptide name no group, which is then unresolved."""
     from qpx.converters.maxquant.converter import MaxQuantConverter
     from qpx.core.constants import FEATURE, PG
 
@@ -510,7 +533,7 @@ def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path)
         ("REVK", "P3", "REV__Q9", "", 10),
         ("EIGHTK", "P8", "P8", "", 11),
         ("SHAREK", "P3;P4", "P3;P4", "", 12, "P4"),  # the razor protein is not the first leader
-        ("NORAZORK", "P3;P4", "P4;P3", "", 13, ""),  # no razor: the first leader names no group of its own
+        ("NORAZORK", "P3;P4", "P4;P3", "", 13, ""),  # no razor: neither leader names the peptide's group
     ]
     evidence, protein_groups = _write_mapping_inputs(tmp_path, rows, groups=None)
     out = tmp_path / "out"
@@ -522,7 +545,7 @@ def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path)
     features = pq.read_table(out / "mq.feature.parquet").to_pylist()
     observed = {
         row["sequence"]: (
-            [p["accession"] for p in row["pg_accessions"]],
+            [p["accession"] for p in row["pg_accessions"] or []],
             row["anchor_protein"],
             row["unique"],
             row["is_group_unique"],
@@ -534,7 +557,7 @@ def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path)
         "REVK": (["P3"], "P3", True, True, pytest.approx(0.002)),
         "EIGHTK": (["REV__Q8", "P8"], "REV__Q8", False, True, pytest.approx(0.5)),
         "SHAREK": (["P4"], "P4", False, False, pytest.approx(0.003)),
-        "NORAZORK": (["P4", "P3"], "P4", False, False, None),
+        "NORAZORK": ([], None, None, None, None),
     }
     with open_converted(out, prefix="mq") as ds:
         feat, pg, link = assert_softlink_valid(ds)
@@ -552,7 +575,8 @@ def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path)
 
 def test_without_leading_proteins_the_razor_protein_names_the_group(tmp_path):
     """Without ``Leading proteins`` the feature takes the group of its razor protein: unique to a one-protein group
-    it alone maps to, specific to a larger one, and unresolved when the razor protein is in no group."""
+    it alone maps to, specific to a larger one, and unresolved, without an anchor, when the razor protein is in no
+    group or there is no proteinGroups.txt."""
     from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 
     rows = [
@@ -562,15 +586,20 @@ def test_without_leading_proteins_the_razor_protein_names_the_group(tmp_path):
         ("NINEK", "P9", "", "", 13, "P9"),
     ]
     evidence, protein_groups = _write_mapping_inputs(tmp_path, rows, groups=None)
-    output = tmp_path / "feature.parquet"
-    with MaxQuantFeatureAdapter() as adapter:
-        adapter.convert(str(evidence), str(output), protein_groups_path=str(protein_groups))
-    table = pq.read_table(output, columns=["sequence", "pg_accessions", "unique", "is_group_unique"]).to_pylist()
-    assert {
-        r["sequence"]: ([p["accession"] for p in r["pg_accessions"] or []], r["unique"], r["is_group_unique"]) for r in table
-    } == {
-        "FOURK": (["P4"], True, True),
-        "FIVEK": (["P5", "P6"], False, True),
-        "SHAREK": (["P5", "P6"], False, None),
-        "NINEK": ([], None, None),
+
+    def features(groups_path):
+        output = tmp_path / "feature.parquet"
+        with MaxQuantFeatureAdapter() as adapter:
+            adapter.convert(str(evidence), str(output), protein_groups_path=groups_path)
+        return {
+            r["sequence"]: ([p["accession"] for p in r["pg_accessions"] or []], r["anchor_protein"], r["unique"], r["is_group_unique"])
+            for r in pq.read_table(output).to_pylist()
+        }  # fmt: skip
+
+    assert features(str(protein_groups)) == {
+        "FOURK": (["P4"], "P4", True, True),
+        "FIVEK": (["P5", "P6"], "P5", False, True),
+        "SHAREK": (["P5", "P6"], "P5", False, None),
+        "NINEK": ([], None, None, None),
     }
+    assert features(None) == dict.fromkeys(("FOURK", "FIVEK", "SHAREK", "NINEK"), ([], None, None, None))

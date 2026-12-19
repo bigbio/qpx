@@ -138,7 +138,7 @@ class MaxQuantConverter(BaseOrchestrator):
                     protein_groups_file,
                     sdrf_file,
                     output_folder / f"{prefix}.feature.parquet",
-                    peptides_path=str(peptides_file) if peptides_file else None,
+                    peptides_path=peptides_file,
                     link_evidence=psms,
                     loaded=loaded if pg or sites_files or sdrf_written is not None else None,
                     converted=converted if beside_psms else None,

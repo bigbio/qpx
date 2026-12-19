@@ -199,7 +199,7 @@ class MaxQuantBaseAdapter(BaseConverter):
             ).df()
         acc_col, qval_col, gene_col = self._detect_pg_columns(df)
         if not acc_col:
-            raise ValueError(f"{protein_groups_path} has no 'Protein IDs' or 'Majority protein IDs' column")
+            raise ValueError(f"{protein_groups_path} has no 'Protein IDs' column, which lists the members of each group")
         maps = self._build_pg_lookup(df, acc_col, qval_col, gene_col)
         anchor_col = "Majority protein IDs" if "Majority protein IDs" in df.columns else acc_col
         maps["columns"] = {"pg_accessions": acc_col, "anchor_protein": anchor_col}
@@ -211,13 +211,26 @@ class MaxQuantBaseAdapter(BaseConverter):
         )
         return maps
 
+    def _peptides_not_unique(self, peptides_path: Optional[str | Path], evidence_columns: set[str]) -> frozenset:
+        """The ``id`` of every peptides.txt peptide whose ``Unique (Proteins)`` is ``no``; none without the file.
+
+        evidence.txt names the peptide of each row by ``Peptide ID``, without which the file cannot apply.
+        """
+        if not peptides_path:
+            return frozenset()
+        if "Peptide ID" not in evidence_columns:
+            raise ValueError(f"evidence.txt has no 'Peptide ID' column, which links its rows to {peptides_path}")
+        with self._conn.cursor() as conn:
+            rows = conn.execute(
+                "SELECT id FROM read_csv($1, delim='\t', header=true, all_varchar=true) WHERE \"Unique (Proteins)\" = 'no'",
+                [str(peptides_path)],
+            ).fetchall()
+        return frozenset(int(peptide_id) for (peptide_id,) in rows)
+
     @staticmethod
     def _detect_pg_columns(df: pd.DataFrame) -> tuple:
         """Detect accession, q-value, and gene name columns in proteinGroups."""
-        acc_col = next(
-            (c for c in ["Protein IDs", "Majority protein IDs"] if c in df.columns),
-            None,
-        )
+        acc_col = "Protein IDs" if "Protein IDs" in df.columns else None
         qval_col = next((c for c in ["Q-value", "q-value", "Q.value"] if c in df.columns), None)
         gene_col = next((c for c in ["Gene names", "Gene Names"] if c in df.columns), None)
         return acc_col, qval_col, gene_col
