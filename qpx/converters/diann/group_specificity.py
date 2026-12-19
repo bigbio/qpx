@@ -63,16 +63,17 @@ def specificity_selects(resolved: dict, report_cols: set[str], members: str, dec
     """The ``unique`` and ``is_group_unique`` selects of a report row ``r`` whose group members are *members*.
 
     ``unique`` is a one-protein group of a peptide that maps to no other protein and to no protein of another
-    group; without ``Protein.Ids``, that no other group holds its protein. ``Protein.Ids`` lists every protein
-    the peptide maps to; DIA-NN's Proteotypic flag depends on the protein-grouping level (genes by default), so
-    it stays a cv_param. A decoy maps to its parent's target proteins rather than to its ``DECOY_`` group, so
-    the target groups do not decide its ``unique``, and its ``is_group_unique`` is null, as without
-    ``Protein.Ids`` and for a blank group.
+    group; without ``Protein.Ids``, it is false for a group of several proteins or one that another group holds,
+    and otherwise unknown. ``Protein.Ids`` lists every protein the peptide maps to; DIA-NN's Proteotypic flag
+    depends on the protein-grouping level (genes by default), so it stays a cv_param. A decoy maps to its parent's
+    target proteins rather than to its ``DECOY_`` group, so the target groups do not decide its ``unique``, and its
+    ``is_group_unique`` is null, as without ``Protein.Ids`` and for a blank group.
     """
     single = f"len({members}) = 1 AND ({decoy} OR coalesce(gs.is_group_unique, true))"
     ids_col = _ids_column(resolved, report_cols)
     if ids_col is None:
-        return [f'CASE WHEN len({members}) > 0 THEN {single} END AS "unique"', "NULL::BOOLEAN AS is_group_unique"]
+        shared = f"len({members}) > 1 OR NOT ({decoy} OR coalesce(gs.is_group_unique, true))"
+        return [f'CASE WHEN len({members}) > 0 AND ({shared}) THEN false END AS "unique"', "NULL::BOOLEAN AS is_group_unique"]
     ids = f"list_filter(string_split(r.\"{ids_col}\", ';'), lambda x: trim(x) <> '')"
     single += f" AND len({ids}) = 1"
     return [
