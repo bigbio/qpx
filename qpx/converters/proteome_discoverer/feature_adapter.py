@@ -100,7 +100,10 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
             for position, column in enumerate(self._channels)
         ]
         ms1_sql = f'MAX(TRY_CAST("{ms1}" AS DOUBLE)) OVER g' if ms1 else "CAST(NULL AS DOUBLE)"
-        aggregates = [*sums, f"{ms1_sql} AS _ms1", "COUNT(*) OVER g AS _psm_count"]
+        # Every protein a PSM of the precursor maps to, as one PSM may map to more than another.
+        mapped = self._resolved.get("protein_accessions")
+        mapped_sql = f'list("{mapped}") OVER g' if mapped else "CAST(NULL AS VARCHAR[])"
+        aggregates = [*sums, f"{ms1_sql} AS _ms1", "COUNT(*) OVER g AS _psm_count", f"{mapped_sql} AS _mapped"]
         ambiguity = self._resolved.get("psm_ambiguity")
         used = [f"COALESCE(\"{ambiguity}\", '') <> 'Rejected'"] if ambiguity else []
         quan_info = self._resolved.get("quan_info")
@@ -141,7 +144,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
         sequence, charge = row["_sequence"], row["_charge"]
         peptidoform, modifications = peptide_identity(sequence, row["_modifications"])
         masters = split_accessions(row.get(self._resolved.get("anchor_protein")))
-        mapped = split_accessions(row.get(self._resolved.get("protein_accessions")))
+        mapped = sorted({accession for accessions in row["_mapped"] or () for accession in split_accessions(accessions)})
         anchor = masters[0] if masters else None
         if mapped:
             self._pepmap.setdefault(peptidoform, (sequence, set()))[1].update(mapped)
