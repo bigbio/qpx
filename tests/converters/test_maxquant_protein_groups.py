@@ -68,6 +68,9 @@ def test_feature_pg_softlink_shared_leader_and_no_pg_row(tmp_path):
     assert ids_by_seq["PEPTIDEB"] == [pg_id_by_membership[("P1", "P3")]]
     assert set(ids_by_seq["PEPTIDEA"]).isdisjoint(ids_by_seq["PEPTIDEB"])
     assert ids_by_seq["PEPTIDEC"] == []  # group P9 absent from pg -> no link
+    # proteinGroups.txt gives no group for P9, so PEPTIDEC's group is unresolved rather than made of its leader.
+    (peptide_c,) = [row for row in pq.read_table(out / "mq.feature.parquet").to_pylist() if row["sequence"] == "PEPTIDEC"]
+    assert [peptide_c[field] for field in ("pg_accessions", "anchor_protein", "unique", "is_group_unique")] == [None] * 4
 
 
 @pytest.mark.integration
@@ -502,6 +505,17 @@ def test_a_given_file_that_cannot_apply_stops_the_conversion(tmp_path, missing):
             str(evidence), str(tmp_path / "feature.parquet"), protein_groups_path=str(protein_groups),
             peptides_path=str(peptides),
         )  # fmt: skip
+    if missing == "protein_ids":
+        from qpx.converters.maxquant.converter import MaxQuantConverter
+        from qpx.core.constants import PG
+
+        out = tmp_path / "out"
+        with pytest.raises(ValueError, match="no 'Protein IDs' column"):
+            MaxQuantConverter().convert(
+                output_folder=str(out), evidence_file=str(evidence), protein_groups_file=str(protein_groups),
+                output_prefix="mq", structures=[PG],
+            )  # fmt: skip
+        assert not (out / "mq.pg.parquet").exists()
 
 
 def test_without_protein_groups_or_proteins_one_leader_leaves_unique_unknown(tmp_path):

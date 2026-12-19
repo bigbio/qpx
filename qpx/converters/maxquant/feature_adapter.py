@@ -456,8 +456,8 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         """Fallback group for rows ``Protein group IDs`` cannot resolve: ``Leading proteins``, one leader per group.
 
         The group of proteinGroups.txt that a single leader, or else the ``Leading razor protein``, names is taken
-        (:meth:`_named_group_specificity`). With proteinGroups.txt nothing else is a group: the group of a row with
-        several leaders and no razor group, or with no leader and no razor group, is unresolved. Without it the
+        (:meth:`_named_group_specificity`). With proteinGroups.txt nothing else is a group: the group of a row whose
+        leader or razor protein names none of its groups, or that has neither, is unresolved. Without it the
         leaders are the group, of unknown size: ``unique`` is whether the peptide maps to a single protein
         (:meth:`_maps_to_one`), else false for several leaders and unknown for one.
         """
@@ -468,7 +468,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         entry = self._lookup_pg_entry(pg_maps, one_leader, razor or next(iter(one_leader), ""))
         if entry is not None:
             return (entry, *self._named_group_specificity(row, entry, len(leaders)))
-        if not leaders or (len(leaders) > 1 and pg_maps and pg_maps.get("by_group")):
+        if not leaders or (pg_maps and pg_maps.get("columns")):
             return None, None, None
         unique = self._maps_to_one(row)
         if unique is None and len(leaders) > 1:

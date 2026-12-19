@@ -197,9 +197,8 @@ class MaxQuantBaseAdapter(BaseConverter):
                 "SELECT * FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
                 [protein_groups_path],
             ).df()
+        self._require_protein_ids(df.columns, protein_groups_path)
         acc_col, qval_col, gene_col = self._detect_pg_columns(df)
-        if not acc_col:
-            raise ValueError(f"{protein_groups_path} has no 'Protein IDs' column, which lists the members of each group")
         maps = self._build_pg_lookup(df, acc_col, qval_col, gene_col)
         anchor_col = "Majority protein IDs" if "Majority protein IDs" in df.columns else acc_col
         maps["columns"] = {"pg_accessions": acc_col, "anchor_protein": anchor_col}
@@ -226,6 +225,12 @@ class MaxQuantBaseAdapter(BaseConverter):
                 [str(peptides_path)],
             ).fetchall()
         return frozenset(int(peptide_id) for (peptide_id,) in rows)
+
+    @staticmethod
+    def _require_protein_ids(columns: Iterable[str], protein_groups_path: str) -> None:
+        """proteinGroups.txt lists the members of each group in ``Protein IDs``; ``Majority protein IDs`` is a subset."""
+        if "Protein IDs" not in columns:
+            raise ValueError(f"{protein_groups_path} has no 'Protein IDs' column, which lists the members of each group")
 
     @staticmethod
     def _detect_pg_columns(df: pd.DataFrame) -> tuple:

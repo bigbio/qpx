@@ -229,6 +229,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
                 "SELECT column_name FROM information_schema.columns WHERE table_name='protein_groups'"
             ).fetchall()
         }
+        self._require_protein_ids(actual_cols, protein_groups_path)
         self._resolved = resolve_columns(_PG_MAP, actual_cols)
 
         # Step 3: Load SDRF mapping and the SILAC labels
