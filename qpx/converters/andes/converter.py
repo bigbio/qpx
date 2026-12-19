@@ -20,6 +20,7 @@ and ``quantms.pg.parquet`` under QPX 1.1. Its features name their PSMs by row nu
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 
 import pyarrow as pa
@@ -212,12 +213,19 @@ class AndesConverter(BaseOrchestrator):
         """
         ids: dict[str, dict[int, int]] = {}
         views, ontology_entries = [], []
-        for view, name, track in ((FEATURE, FEATURE_FILE, True), (PG, PG_FILE, False)):
-            source, target = andes_dir / name, output_folder / f"{output_prefix}.{view}.parquet"
-            if not source.is_file():
-                continue
+        files = [
+            (view, andes_dir / name, output_folder / f"{output_prefix}.{view}.parquet", track)
+            for view, name, track in ((FEATURE, FEATURE_FILE, True), (PG, PG_FILE, False))
+            if (andes_dir / name).is_file()
+        ]
+        # andes names these files as the views of prefix "quantms", and a view replaces the directory entry of its
+        # name, which must not hold the file andes' entry leads to; the PSM links are read from the source afterwards.
+        for view, source, target, _ in files:
+            if os.path.lexists(target) and os.path.samestat(os.lstat(target), os.stat(source)):
+                raise ValueError(f"The {view} view would replace andes' {source}: choose another output folder or prefix")
+        for view, source, target, track in files:
             rows = _migrate_view(view, source, target, ids, track=track)
-            logger.info("Wrote %d %s rows from %s", rows, view, name)
+            logger.info("Wrote %d %s rows from %s", rows, view, source.name)
             # andes writes the file of a quantification that kept no row, and no rows give no file.
             if rows:
                 views.append(view)

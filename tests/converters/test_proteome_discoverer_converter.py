@@ -7,6 +7,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from qpx.converters.proteome_discoverer import ProteomeDiscovererConverter
+from qpx.converters.proteome_discoverer.converter import _check_sdrf
 from qpx.converters.proteome_discoverer.pg_adapter import _abundance_columns
 from qpx.converters.proteome_discoverer.reports import peptide_identity
 from tests.conftest import read_view_table
@@ -379,6 +380,45 @@ def test_ms1_label_abundances_stop_the_conversion(tmp_path):
     row = {k: v for k, v in _psm_row().items() if not k.startswith("Abundance")}
     with pytest.raises(ValueError, match="MS1-label"):
         _convert(tmp_path, [{**row, "Abundance Light": "10"}])
+
+
+def _sdrf(tmp_path, labels, run=_RUN):
+    """An SDRF of one sample per label of *run*, or per (label, run) pair."""
+    path = tmp_path / "study.sdrf.tsv"
+    pairs = [label if isinstance(label, tuple) else (label, run) for label in labels]
+    rows = [
+        {"source name": f"s{index}", "comment[label]": label, "comment[data file]": f"{raw}.raw"}
+        for index, (label, raw) in enumerate(pairs)
+    ]
+    pd.DataFrame(rows).to_csv(path, sep="\t", index=False)
+    return path
+
+
+def test_sdrf_labels_the_reporter_columns_do_not_report_stop_the_conversion(tmp_path):
+    """A TMT export with an SDRF of label-free samples writes no file."""
+    with pytest.raises(ValueError, match="SDRF labels LFQ are not reporter channels"):
+        _convert(tmp_path, [_psm_row()], sdrf_file=_sdrf(tmp_path, ["label free sample"]))
+    assert not (tmp_path / "out").exists() or not any((tmp_path / "out").iterdir())
+
+
+def test_sdrf_labels_of_some_reporter_channels_pass_the_check(tmp_path):
+    """An SDRF may name fewer channels than the export reports, in any label spelling, and label runs it lacks otherwise."""
+    sdrf = _sdrf(tmp_path, ["TMT126", "NT=TMT127N;AC=MS:1002763", ("label free sample", "other_run")])
+    _check_sdrf(sdrf, ["Abundance 126", "Abundance 127N", "Abundance 127C"], {_RUN})
+
+
+def test_a_run_the_sdrf_does_not_list_is_warned_about(tmp_path, caplog):
+    """A run of the export that the SDRF lacks gets no run or sample row; the runs it lists are still checked."""
+    _check_sdrf(_sdrf(tmp_path, ["TMT126"]), ["Abundance 126"], {_RUN, "unlisted_run"})
+    assert "1 run(s) of the PSM export are not in the SDRF, so no run or sample row describes them: unlisted_run" in caplog.text
+
+
+def test_an_sdrf_that_lists_none_of_the_runs_of_a_reporter_export_stops_the_conversion(tmp_path):
+    """Its samples cannot be the channels; a label-free export only warns."""
+    sdrf = _sdrf(tmp_path, ["TMT126"], run="other_run")
+    with pytest.raises(ValueError, match=f"The SDRF lists none of the runs of the PSM export \\({_RUN}\\)"):
+        _check_sdrf(sdrf, ["Abundance 126"], {_RUN})
+    _check_sdrf(sdrf, ["Precursor Abundance"], {_RUN})
 
 
 def test_export_without_runs_is_refused(tmp_path):
