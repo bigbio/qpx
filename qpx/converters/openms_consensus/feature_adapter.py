@@ -20,10 +20,10 @@ from typing import Optional
 from qpx.converters.channel_labels import normalize_label
 from qpx.converters.openms_consensus.channels import Ms1Channels, column_labels, evidence_ratios_by_run, label_state_params
 from qpx.converters.openms_consensus.modifications import localization_scores, to_modifications
-from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex, identification_identifier
+from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex, identification_identifier, is_decoy_accession
 from qpx.converters.openms_consensus.quant_scan import quant_scan_fields
 from qpx.converters.openms_consensus.runs import _run_resolver, _scan_of, column_runs
-from qpx.converters.utils import canonical_accession, group_unique, mass_error_ppm, safe_float
+from qpx.converters.utils import DECOY_SUFFIX, canonical_accession, group_unique, mass_error_ppm, safe_float
 from qpx.core.cleavage import count_missed_cleavages
 
 _log = logging.getLogger(__name__)
@@ -428,22 +428,30 @@ def feature_map_info(cm) -> dict[int, tuple[str, str]]:
     return {idx: (runs[idx], label) for idx, label in column_labels(cm).items()}
 
 
-def _group_unique(accessions, group, group_map) -> bool | None:
-    """Whether evidence on *accessions* is specific to its resolved *group*: none of them is in another group.
+def _group_specificity(accessions, group, group_map, hit) -> tuple[bool | None, bool | None]:
+    """``unique`` and ``is_group_unique`` of evidence on *accessions* in its resolved *group*.
 
-    The groups are those of the whole consensusXML; a run's own inference resolves the group but may place
-    an evidence protein in no group of its own.
+    It is specific to the group when none of its proteins is in another group of the whole consensusXML; a run's
+    own inference resolves the group but may place an evidence protein in no group of its own. A target hit
+    (``target+decoy`` included) does not count its decoy proteins, and proteins count as distinct accessions.
     """
-    return group_unique(accessions, group, group_map.by_accession) if group else None
+    if not is_decoy_hit(hit):
+        accessions = {acc for acc in accessions if not is_decoy_accession(acc) and not DECOY_SUFFIX.search(acc)}
+    if not group or not accessions:
+        return None, None
+    specific = group_unique(accessions, group, group_map.by_accession)
+    one_protein = len(group) == 1 and len({canonical_accession(acc) for acc in accessions}) == 1
+    return one_protein and specific is not False, specific
 
 
 def _protein_group_fields(pid, group_map, group_meta) -> dict:
     """Attach metadata only after resolving the identification's protein group."""
-    accessions = {ev.getProteinAccession() for ev in pid.getHits()[0].getPeptideEvidences()}
+    hit = pid.getHits()[0]
+    accessions = {ev.getProteinAccession() for ev in hit.getPeptideEvidences()}
     accessions = {acc.decode() if isinstance(acc, bytes) else acc for acc in accessions if acc}
     group = group_map.resolve(accessions, identification_identifier(pid)) if group_map is not None else None
     qvalue, genes = (group_meta or {}).get(group, (None, None)) if group else (None, None)
-    specific = _group_unique(accessions, group, group_map)
+    unique, specific = _group_specificity(accessions, group, group_map, hit)
     return {
         "anchor_protein": canonical_accession(group[0] if group else (next(iter(accessions)) if len(accessions) == 1 else None)),
         "pg_accessions": [
@@ -451,12 +459,26 @@ def _protein_group_fields(pid, group_map, group_meta) -> dict:
         ]
         if group
         else None,
-        "unique": len(group) == 1 and len(accessions) == 1 and specific is not False if group else None,
+        "unique": unique,
         "is_group_unique": specific,
         "pg_global_qvalue": qvalue,
         "gg_accessions": genes,
         "gg_names": genes,
     }
+
+
+def _merge_protein_fields(previous: dict, current: dict) -> dict:
+    """Keep a shared group and take the conservative value of each specificity flag."""
+    if previous == current:
+        return previous
+    specificity = ("unique", "is_group_unique")
+    if any(previous[name] != current[name] for name in previous if name not in specificity):
+        return dict.fromkeys(previous)
+    merged = previous.copy()
+    for name in specificity:
+        values = (previous[name], current[name])
+        merged[name] = False if False in values else True if all(values) else None
+    return merged
 
 
 def _protein_groups_by_run(pids, map_info, cf_runs, group_map, group_meta, resolve_run=None) -> dict[str, dict]:
@@ -471,7 +493,7 @@ def _protein_groups_by_run(pids, map_info, cf_runs, group_map, group_meta, resol
         fields = _protein_group_fields(pid, group_map, group_meta)
         if hits[0].getSequence() != sequence:
             fields = dict.fromkeys(fields)
-        by_run[run] = dict.fromkeys(fields) if run in by_run and by_run[run] != fields else fields
+        by_run[run] = _merge_protein_fields(by_run[run], fields) if run in by_run else fields
     return by_run
 
 
@@ -725,8 +747,8 @@ def feature_records_for_cf(
     peptide_fields = _feature_peptide_fields(cf, hit, enzyme)
     protein_fields = _protein_group_fields(pids[0], group_map, group_meta)
     protein_fields_by_run = _protein_groups_by_run(pids, map_info, cf_runs, group_map, group_meta, resolve_run=resolve_run)
-    if any(fields != protein_fields for fields in protein_fields_by_run.values()):
-        protein_fields = dict.fromkeys(protein_fields)
+    for fields in protein_fields_by_run.values():
+        protein_fields = _merge_protein_fields(protein_fields, fields)
     identified = _identified_labels_by_run(pids, map_info, cf_runs, resolve_run, ms1) if ms1 else {}
     ratios = evidence_ratios_by_run(cf, ms1) if ms1 else {}
     scan_fields = quant_scan_fields(cf)

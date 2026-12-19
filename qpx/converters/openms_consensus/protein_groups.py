@@ -5,6 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+def is_decoy_accession(acc: str) -> bool:
+    """Whether a protein accession carries a decoy prefix, for proteins without OpenMS's ``target_decoy`` meta."""
+    return str(acc).upper().startswith(("DECOY", "REV_", "RANDOM_"))
+
+
 def identification_identifier(identification) -> str:
     """Read the source key from a streamed record or a pyOpenMS identification."""
     identifier = getattr(identification, "identifier", None)
