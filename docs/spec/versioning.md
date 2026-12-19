@@ -61,7 +61,9 @@ This version defines the core serialized views (`psm`, `feature`, `pg`, `mz`), t
   `is_group_unique` can. It is null where the producer does not report every
   protein the peptide maps to. A peptide that maps to a protein of another group
   is not `unique` either, even in a group of one protein. Nothing is removed or retyped, so 1.4 files are
-  valid 1.5 files.
+  valid 1.5 files, but their `unique` keeps the 1.4 definition, under which a group of one protein is
+  `unique` even when another group also holds that protein. `qpxc migrate` does not recompute it;
+  convert the producer's output again for the 1.5 value.
 - **1.4** (backward-compatible): adds the [prsm](prsm.md) and
   [proteoform_composition](proteoform-composition.md) views for top-down proteomics, and the
   `alteration` and `mass_shift` shared struct types they use. A `prsm` row
@@ -265,7 +267,7 @@ Both fields are free-text strings in the Parquet metadata.
 | 1.0 | 1.1 | No | 1.1 adds mandatory identity-ID columns and replaces PG `run_file_name` with `grouped_runs`; a strict 1.0 reader cannot read it. |
 | 1.3 | 1.2 | Yes\* | Existing 1.2 columns remain readable; 1.3 adds optional fields and views and changes identity and value conventions. Do not merge 1.2 and 1.3 files of one dataset |
 | 1.5 | 1.4 | Yes | 1.5 adds the optional `feature.is_group_unique` |
-| 1.4 | 1.5 | Yes | A 1.4 reader ignores `feature.is_group_unique` |
+| 1.4 | 1.5 | Yes | A 1.4 reader ignores `feature.is_group_unique`; `qpxc validate --conformance` of qpx 1.4.0 rejects it as a column outside its schema |
 | 1.4 | 1.3 | Yes | 1.4 adds the top-down views, their shared types and optional pg and sample columns |
 | 1.3 | 1.4 | Yes\* | A 1.3 reader ignores the top-down views and the new optional columns; sample characteristics hold names without `AC=` |
 | 1.2 | 1.3 | Partly | New optional fields may be ignored, but struct-list files require a reader that understands `qpx.struct_lists`; identity and value conventions also differ |
