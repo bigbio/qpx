@@ -299,6 +299,10 @@ def test_pg_uses_id_merge_index_after_unmapped_map_index():
         def getPeptideEvidences():
             return [Evidence()]
 
+        @staticmethod
+        def metaValueExists(_key):
+            return False
+
     class PeptideIdentification:
         values = {"map_index": 99, "id_merge_index": 1}
 
@@ -796,6 +800,39 @@ _SHARED_LEADER_CONSENSUSXML = """<?xml version="1.0" encoding="ISO-8859-1"?>
   </consensusElementList>
 </consensusXML>
 """
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_target_decoy_hit_counts_for_its_target_group_in_both_views(tmp_path, streaming):
+    """A target+decoy hit whose decoy protein forms a group of its own takes its target's group in the feature view,
+    and the pg view counts it as that group's unique peptide, its intensity in the group's sum."""
+    xml = (
+        _SHARED_LEADER_CONSENSUSXML.replace('accession="A"', 'accession="P02768"')
+        .replace('accession="B"', 'accession="DECOY_P60712"')
+        .replace('value="0,PH_0,PH_1"', 'value="0,PH_0"')
+        .replace('value="0,PH_0,PH_2"', 'value="0,PH_1"')
+        .replace('protein_refs="PH_2 PH_0"', 'protein_refs="PH_0"')
+        .replace('protein_refs="PH_1 PH_0">\n          <UserParam type="string" name="target_decoy" value="target"/>',
+                 'protein_refs="PH_1 PH_0">\n          <UserParam type="string" name="target_decoy" value="target+decoy"/>')
+    )  # fmt: skip
+    cx = tmp_path / "target_decoy.consensusXML"
+    cx.write_text(xml)
+    written = OpenMSConsensusConverter().convert(
+        str(cx), str(tmp_path / "out"), output_prefix="t", structures=("feature", "pg"), streaming=streaming
+    )
+    con = duckdb.connect()
+    feat = con.execute(
+        'SELECT sequence, pg_accessions, "unique", is_group_unique FROM read_parquet($1)', [str(written["feature"])]
+    ).fetchall()
+    pg = con.execute("SELECT anchor_protein, intensity, feature_counts FROM read_parquet($1)", [str(written["pg"])]).fetchall()
+    con.close()
+
+    assert {seq: ([p["accession"] for p in members], unique, specific) for seq, members, unique, specific in feat} == {
+        "PEPTIDEK": (["P02768"], True, True),
+        "ELVISLIVK": (["P02768"], True, True),
+    }
+    target = {anchor: (intensity, counts) for anchor, intensity, counts in pg}["P02768"]
+    assert target == (4000.0, {"unique_features": 2, "total_features": 2})
 
 
 @pytest.mark.parametrize("streaming", [False, True])

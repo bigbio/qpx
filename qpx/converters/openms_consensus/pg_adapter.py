@@ -24,7 +24,7 @@ from collections import defaultdict
 from typing import Optional
 
 from qpx.converters.channel_labels import fraction_groups_from_sdrf
-from qpx.converters.openms_consensus.feature_adapter import is_decoy_hit, to_proforma
+from qpx.converters.openms_consensus.feature_adapter import evidence_accessions, is_decoy_hit, to_proforma
 from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex, identification_identifier, is_decoy_accession
 from qpx.converters.openms_consensus.protein_quant import fraction_group_units, quant_by_unit
 from qpx.converters.utils import canonical_accession, is_contaminant_accession, safe_float, uniprot_entry_name
@@ -94,33 +94,25 @@ class ProteinGroupAccumulator:
         )
 
 
-def _evidence_accession(ev) -> str | None:
-    acc = ev.getProteinAccession()
-    if not acc:
-        return None
-    return acc.decode() if isinstance(acc, bytes) else str(acc)
-
-
 def _collect_pid(pid, runs: set[str], psm_run: str | None, m: _ProteinMaps) -> None:
     """Fold one PeptideIdentification's evidence into the accession maps.
 
     ``runs`` are the runs its consensus feature quantified; ``psm_run`` is the
-    PSM's own run (``None`` when it cannot be resolved).
+    PSM's own run (``None`` when it cannot be resolved). A target hit's decoy
+    proteins are left out, as the feature view leaves them out of its group.
     """
     psm_runs = {psm_run} if psm_run else set()
     for hit in pid.getHits():
         seq_obj = hit.getSequence()
         seq = seq_obj.toUnmodifiedString()
         feat = (to_proforma(seq_obj), int(hit.getCharge() or 0))
-        for ev in hit.getPeptideEvidences():
-            acc = _evidence_accession(ev)
-            if acc:
-                m.acc_to_pep[acc].add(seq)
-                m.acc_to_feat[acc].add(feat)
-                m.acc_to_runs[acc] |= runs | psm_runs
-                m.acc_to_psm_runs[acc] |= psm_runs
-                m.pep_to_accs[seq].add(acc)
-                m.feat_to_accs[feat].add(acc)
+        for acc in evidence_accessions(hit):
+            m.acc_to_pep[acc].add(seq)
+            m.acc_to_feat[acc].add(feat)
+            m.acc_to_runs[acc] |= runs | psm_runs
+            m.acc_to_psm_runs[acc] |= psm_runs
+            m.pep_to_accs[seq].add(acc)
+            m.feat_to_accs[feat].add(acc)
 
 
 def _cf_runs(cf, map_run: dict[int, str]) -> set[str]:

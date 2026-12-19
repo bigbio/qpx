@@ -442,7 +442,7 @@ def _group_specificity(accessions, group, group_map) -> tuple[bool | None, bool 
     return one_protein and specific is not False, specific
 
 
-def _evidence_accessions(hit) -> set[str]:
+def evidence_accessions(hit) -> set[str]:
     """The proteins of *hit*'s evidence; a target hit (``target+decoy`` included) does not come from its decoys."""
     accessions = {ev.getProteinAccession() for ev in hit.getPeptideEvidences()}
     accessions = {acc.decode() if isinstance(acc, bytes) else acc for acc in accessions if acc}
@@ -453,7 +453,7 @@ def _evidence_accessions(hit) -> set[str]:
 
 def _protein_group_fields(pid, group_map, group_meta) -> dict:
     """Attach metadata only after resolving the identification's protein group."""
-    accessions = _evidence_accessions(pid.getHits()[0])
+    accessions = evidence_accessions(pid.getHits()[0])
     group = group_map.resolve(accessions, identification_identifier(pid)) if group_map is not None else None
     qvalue, genes = (group_meta or {}).get(group, (None, None)) if group else (None, None)
     unique, specific = _group_specificity(accessions, group, group_map)
