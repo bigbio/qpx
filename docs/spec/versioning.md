@@ -58,8 +58,8 @@ This version defines the core serialized views (`psm`, `feature`, `pg`, `mz`), t
   true when the peptide maps to no protein of another protein group of the
   dataset. `unique` is true only for a group of one protein, so it cannot tell a
   peptide specific to a group of several proteins from a shared one;
-  `is_group_unique` can. It is null where the producer does not report every
-  protein the peptide maps to. `unique` now means specific to one protein: the
+  `is_group_unique` can. It is null where the producer's output shows neither
+  every protein the peptide maps to nor that the peptide belongs to its group alone. `unique` now means specific to one protein: the
   peptide maps to that protein alone, which forms its group and no other group
   holds, and it is null where the producer's output does not show which proteins
   the peptide maps to. Nothing is removed or retyped, so 1.4 files are
