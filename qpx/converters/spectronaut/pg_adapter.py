@@ -202,16 +202,16 @@ class SpectronautPgAdapter(SpectronautBaseAdapter):
         global_qvalue, pg_qvalue = self._pg_qvalues(row)
 
         # Peptide counts
-        # A protein-level report has no peptide columns.
+        # A protein-level report has no peptide columns. Only a proteotypic peptide is known to be specific
+        # to its group: a peptide that is not may still map to members of this group alone, so the count of
+        # group-specific peptides is known only when every peptide of the group is proteotypic.
         peptides, peptide_counts = [], None
         if "total_sequences" in row:
             total_sequences = int(row["total_sequences"])
             peptide_count = max(total_sequences, 1)
             peptides = [{"protein_name": acc, "peptide_count": peptide_count} for acc in pg_accessions]
-            peptide_counts = {
-                "unique_sequences": int(row["unique_sequences"]) if "unique_sequences" in row else 0,
-                "total_sequences": total_sequences,
-            }
+            if row.get("unique_sequences") == total_sequences:
+                peptide_counts = {"unique_sequences": total_sequences, "total_sequences": total_sequences}
 
         # is_decoy: Spectronaut normally pre-filters decoys; infer from prefix
         is_decoy = any(acc.startswith(("DECOY_", "decoy_", "rev_", "REV_")) for acc in pg_accessions)
