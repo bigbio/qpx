@@ -699,6 +699,23 @@ def test_contaminant_accessions_stay_distinct_across_views(tmp_path):
     assert [protein["accession"] for protein in mapping["pg_accessions"]] == ["contam_P60712", "P60712"]
 
 
+@pytest.mark.parametrize(
+    ("field", "expected"),
+    [
+        ("contam_sp|P60712|ACTB_BOVIN", "contam_P60712"),
+        ("CONTAM_sp|CONTAM_P02768|ALBU_HUMAN", "CONTAM_P02768"),
+        ("contam_sp|contam_P02768|ALBU_HUMAN", "contam_P02768"),
+        ("rev_sp|P60712|ACTB_BOVIN", "rev_P60712"),
+    ],
+)
+def test_a_marker_on_the_accession_field_too_is_not_doubled(field, expected):
+    """The accession keeps one marker, the form canonical_accession and the FASTA lookups give it."""
+    from qpx.converters.fragpipe.constants import protein_accessions
+    from qpx.converters.utils import canonical_accession
+
+    assert protein_accessions(field) == [expected] == [canonical_accession(field)]
+
+
 def test_missing_mapped_proteins_does_not_hide_known_nonunique_groups(tmp_path):
     from qpx.converters.fragpipe.converter import FragPipeConverter
 

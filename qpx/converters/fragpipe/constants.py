@@ -43,7 +43,8 @@ def protein_accessions(*fields: object) -> list[str]:
     """Distinct accessions of comma-separated FragPipe protein fields, in order.
 
     ``sp|P12345|NAME`` gives ``P12345``, the form of FragPipe's ``Protein ID``.
-    Decoy and contaminant markers are retained (``rev_P12345``, ``contam_P12345``).
+    Decoy and contaminant markers are retained (``rev_P12345``, ``contam_P12345``), and not doubled when the
+    accession field carries one too (``CONTAM_sp|CONTAM_P02768|..`` gives ``CONTAM_P02768``).
     Missing fields are skipped.
     """
     accessions: dict[str, None] = {}
@@ -54,7 +55,8 @@ def protein_accessions(*fields: object) -> list[str]:
             part = part.strip()
             if part:
                 prefix = next((p for p in (*DECOY_PREFIXES, "contam_", "CONTAM_") if part.startswith(p)), "")
-                accessions[prefix + parse_uniprot_id(part[len(prefix) :])[0]] = None
+                accession = parse_uniprot_id(part[len(prefix) :])[0]
+                accessions[accession if accession.startswith(prefix) else prefix + accession] = None
     return list(accessions)
 
 
