@@ -260,6 +260,23 @@ def test_a_bundle_without_quantification_replaces_the_views_of_an_earlier_conver
     assert {row["feature_id"] for row in _psms(out)} == {None}
 
 
+def test_a_pg_file_of_andes_in_the_output_folder_stops_the_conversion_before_any_view_is_written(tmp_path):
+    """andes' pg file may be a link to the file the pg view would replace; the feature view is not written first."""
+    bundle = _bundle(tmp_path, {})
+    output = tmp_path / "out"
+    output.mkdir()
+    (bundle / "quantms.pg.parquet").rename(output / "quantms.pg.parquet")
+    (bundle / "quantms.pg.parquet").symlink_to(output / "quantms.pg.parquet")
+    (output / "quantms.feature.parquet").write_bytes(b"earlier")
+    result = CliRunner().invoke(
+        qpx_main,
+        ["convert", "andes", "--andes-dir", str(bundle), "--output-folder", str(output), "--output-prefix", "quantms"],
+    )
+    assert result.exit_code == 1
+    assert "The pg view would replace andes'" in result.output
+    assert (output / "quantms.feature.parquet").read_bytes() == b"earlier"
+
+
 @pytest.mark.parametrize("linked", [False, True], ids=["folder", "link to the folder"])
 def test_a_conversion_into_the_andes_folder_does_not_replace_its_files(tmp_path, linked):
     """With the prefix andes names its files by, the feature view would replace andes' feature file."""

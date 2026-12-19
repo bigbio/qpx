@@ -219,9 +219,9 @@ class AndesConverter(BaseOrchestrator):
             if (andes_dir / name).is_file()
         ]
         # andes names these files as the views of prefix "quantms", and a view replaces the directory entry of its
-        # name; the PSM links are read from the source afterwards.
+        # name, which must not hold the file andes' entry leads to; the PSM links are read from the source afterwards.
         for view, source, target, _ in files:
-            if os.path.lexists(target) and os.path.samestat(os.lstat(target), os.lstat(source)):
+            if os.path.lexists(target) and os.path.samestat(os.lstat(target), os.stat(source)):
                 raise ValueError(f"The {view} view would replace andes' {source}: choose another output folder or prefix")
         for view, source, target, track in files:
             rows = _migrate_view(view, source, target, ids, track=track)
