@@ -495,11 +495,12 @@ def test_without_protein_groups_or_proteins_one_leader_leaves_unique_unknown(tmp
 
 def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path):
     """A single leader that names one group of proteinGroups.txt gives that whole group, as ``Protein group IDs`` would,
-    also the REV__ leader MaxQuant gives a target group, so the feature links to its pg row by membership."""
+    also the REV__ leader MaxQuant gives a target group, and a shared peptide takes the group of its razor protein, so
+    the feature links to its pg row by membership and ontology.parquet names the proteinGroups.txt columns."""
     from qpx.converters.maxquant.converter import MaxQuantConverter
     from qpx.core.constants import FEATURE, PG
 
-    rows = [("REVK", "P3", "REV__Q9", "", 10), ("EIGHTK", "P8", "P8", "", 11)]
+    rows = [("REVK", "P3", "REV__Q9", "", 10), ("EIGHTK", "P8", "P8", "", 11), ("SHAREK", "P3;P4", "P4;P3", "", 12)]
     evidence, protein_groups = _write_mapping_inputs(tmp_path, rows, groups=None)
     out = tmp_path / "out"
     MaxQuantConverter().convert(
@@ -521,6 +522,7 @@ def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path)
     assert observed == {
         "REVK": (["P3"], "P3", True, True, pytest.approx(0.002)),
         "EIGHTK": (["REV__Q8", "P8"], "REV__Q8", False, True, pytest.approx(0.5)),
+        "SHAREK": (["P4"], "P4", False, False, pytest.approx(0.003)),
     }
     with open_converted(out, prefix="mq") as ds:
         feat, pg, link = assert_softlink_valid(ds)
@@ -528,4 +530,9 @@ def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path)
     assert pg_ids_by_sequence(feat, link) == {
         "REVK": [pg_id_by_membership[("P3",)]],
         "EIGHTK": [pg_id_by_membership[("P8", "REV__Q8")]],
+        "SHAREK": [pg_id_by_membership[("P4",)]],
     }
+    ontology = pq.read_table(out / "mq.ontology.parquet").to_pylist()
+    assert {e["field_name"]: e["source_column_name"] for e in ontology if e["view"] == "feature"}["pg_accessions"] == (
+        "Protein IDs"
+    )
