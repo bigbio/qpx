@@ -168,7 +168,7 @@ fields:
     type: bool
     nullable: true
     optional: true
-    doc: "True when the peptide maps to no protein of another protein group of the dataset, so it is specific to its own group; False when a protein it maps to belongs to another group, as for a shared peptide the producer assigned to one of its groups (MaxQuant's razor group). Null when the producer's output shows neither every protein the peptide maps to nor that the peptide belongs to its group alone (as MaxQuant's Protein group IDs do), or the group is unresolved. Never False for a unique peptide. Specification 1.5."
+    doc: "True when the peptide maps to no protein of another protein group of the dataset, so it is specific to its own group; False when a protein it maps to belongs to another group, as for a shared peptide the producer assigned to one of its groups (MaxQuant's razor group). Null when the producer's output shows neither every protein the peptide maps to nor that the peptide belongs to its group alone (as MaxQuant's Protein group IDs do), unless a protein it is known to map to belongs to another group (as Proteome Discoverer's master proteins of several groups show), or when the group is unresolved. Never False for a unique peptide. Specification 1.5."
   pg_group_id:
     type: int64
     nullable: true

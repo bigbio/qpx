@@ -216,7 +216,7 @@ CDAP gives a PSM the retention time at half of its precursor's elution (`RTAtPre
 | `anchor_protein` | anchor protein | `MS:1001591` | Representative protein of the protein group |
 | `pg_positions` | --- | --- | Peptide start/end positions in each protein |
 | `pg_global_qvalue` | protein group-level q-value | `MS:1002373` | Experiment-wide q-value of the protein group |
-| `unique` | --- | --- | True when the peptide maps to exactly one protein, which alone forms its protein group and no other group holds; false when it maps to several proteins, its group has several members, or another group holds its protein (MaxQuant's razor group of a shared peptide); null when the group is unresolved or the producer's output does not show which proteins the peptide maps to |
+| `unique` | --- | --- | True when the peptide maps to exactly one protein, which alone forms its protein group and no other group holds; false when it maps to several proteins, its group has several members, or another group holds its protein (MaxQuant's razor group of a shared peptide); null when the group is unresolved, or the producer's output does not show which proteins the peptide maps to and what it does show does not make it false |
 | `gg_accessions` | --- | --- | Gene group identifiers |
 | `gg_names` | --- | --- | Gene group names |
 | `mass_error_ppm` | --- | --- | Mass error in ppm |
