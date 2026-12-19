@@ -7,7 +7,7 @@ import re
 from qpx.converters.channel_labels import normalize_label
 from qpx.converters.proteome_discoverer.reports import PdPsmTable, peptide_identity, split_accessions
 from qpx.converters.ptm import compute_precursor_mz
-from qpx.converters.utils import group_unique, protein_groups_of, safe_float
+from qpx.converters.utils import peptide_specificity, protein_groups_of, safe_float
 from qpx.core.sql import sql_build
 from qpx.writers.feature import FeatureWriter
 
@@ -150,7 +150,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
         if apex_minutes is not None:
             spectrum["rt"] = apex_minutes * 60
         members = self._protein_groups.get(anchor) or masters
-        specific = group_unique(mapped, members, self._groups_of)
+        unique, specific = peptide_specificity(mapped, members, self._groups_of)
         gene = self._genes.get(anchor)
         scores, interference = _feature_scores(self.search_scores(row))
         return {
@@ -172,7 +172,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
             ]
             or None,
             "anchor_protein": anchor,
-            "unique": len(members) == 1 and len(mapped) == 1 and specific is not False if mapped and members else None,
+            "unique": unique,
             "is_group_unique": specific,
             "gg_names": [gene] if gene else None,
             "id_run_file_name": row["_run"],

@@ -288,6 +288,17 @@ def test_a_protein_in_two_groups_makes_its_precursors_shared(tmp_path):
     }
 
 
+def test_without_protein_accessions_a_group_of_several_proteins_is_not_unique(tmp_path):
+    """The proteins the precursor maps to are unknown, but P12345's group also holds P99999."""
+    out = _convert(tmp_path, [_psm_row(**{"Protein Accessions": ""})])
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (
+        ["P12345", "P99999"],
+        False,
+        None,
+    )
+
+
 def test_a_precursor_without_a_master_protein_has_no_specificity(tmp_path):
     """Without a master protein its group is unresolved, so neither flag is known."""
     out = _convert(tmp_path, [_psm_row(**{"Master Protein Accessions": ""})])
