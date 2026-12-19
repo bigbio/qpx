@@ -625,7 +625,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         """Resolve protein membership, names, genes, and representative."""
         r = self._resolved
         # Protein group identity
-        pg_accessions = self._protein_list(row.get(r.get("pg_accessions", "Protein IDs")))
+        pg_accessions = self._group_members(row.get(r.get("pg_accessions", "Protein IDs")), row.get(r.get("is_decoy", "Reverse")))
 
         pg_names_raw = row.get(r.get("pg_names", "Protein names"))
         pg_names = str(pg_names_raw).split(";") if pd.notna(pg_names_raw) and pg_names_raw else None
@@ -680,8 +680,10 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
 
     def _peptides_per_protein(self, row: dict, pg_accessions: list[str]) -> list[dict]:
         """Per-protein peptide counts from ``Peptide counts (all)``, aligned with ``Protein IDs``."""
+        proteins = self._protein_list(row.get(self._resolved.get("pg_accessions", "Protein IDs")))
         counts = str(row.get("Peptide counts (all)") or "").split(";")
-        if len(counts) != len(pg_accessions) or not all(count.strip().isdigit() for count in counts):
+        if len(counts) != len(proteins) or not all(count.strip().isdigit() for count in counts):
             total = self._count(row, self._resolved.get("peptide_count_total", "Peptides")) or 0
-            counts = [str(total)] * len(pg_accessions)
-        return [{"protein_name": acc, "peptide_count": int(count)} for acc, count in zip(pg_accessions, counts)]
+            counts = [str(total)] * len(proteins)
+        by_protein = dict(zip(proteins, counts))
+        return [{"protein_name": acc, "peptide_count": int(by_protein[acc])} for acc in pg_accessions]

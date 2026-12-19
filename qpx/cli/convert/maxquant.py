@@ -146,6 +146,14 @@ def _maxquant_structures(structures, msms_file, evidence_file, protein_groups_fi
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
 )
 @click.option(
+    "--peptides-file",
+    help=(
+        "MaxQuant peptides.txt: a peptide it does not find unique to a single protein of the FASTA "
+        "(Unique (Proteins) no) is not unique, which evidence.txt's Proteins column does not show"
+    ),
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
+@click.option(
     "--sites-file",
     "sites_files",
     multiple=True,
@@ -239,6 +247,7 @@ def convert_maxquant_cmd(**kwargs):
         spectral_data=spectral_data,
         project_accession=project_accession,
         sites_files=kwargs["sites_files"],
+        peptides_file=kwargs["peptides_file"],
     )
 
     prefix = output_prefix or "maxquant"

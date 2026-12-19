@@ -108,14 +108,15 @@ def test_feature_pg_softlink_real_full_dataset(tmp_path_factory):
 _GROUP_IDS_HEADER = (
     "Sequence\tModified sequence\tCharge\tRaw file\tExperiment\tType\tMS/MS scan number\tm/z\t"
     "Calibrated retention time\tCalibrated retention time start\tCalibrated retention time finish\t"
-    "PEP\tLeading razor protein\tLeading proteins\tProtein group IDs\tIntensity\tMass\tid\n"
+    "PEP\tLeading razor protein\tLeading proteins\tProteins\tProtein group IDs\tIntensity\tMass\tid\n"
 )
 
 
 def _group_id_evidence_row(index, sequence, razor, leading, group_ids):
+    # Proteins: the leaders stand for the proteins the peptide maps to.
     return (
         f"{sequence}\t_{sequence}_\t2\trun1\texp1\tMULTI-MSMS\t{100 + index}\t450.25\t30.0\t29.5\t30.5\t0.01\t"
-        f"{razor}\t{leading}\t{group_ids}\t1000\t898.5\t{index}\n"
+        f"{razor}\t{leading}\t{leading}\t{group_ids}\t1000\t898.5\t{index}\n"
     )
 
 
@@ -361,3 +362,136 @@ def test_pg_counts_are_per_experiment(tmp_path):
     assert row["additional_intensities"] == [
         {"label": "LFQ", "intensities": [{"intensity_name": "spectral_count", "intensity_value": 3.0}]}
     ]
+
+
+# ---------------------------------------------------------------------------
+# unique: one target protein, by Proteins and peptides.txt
+# ---------------------------------------------------------------------------
+
+_MAPPING_HEADER = (
+    "Sequence\tModified sequence\tCharge\tRaw file\tExperiment\tType\tMS/MS scan number\tm/z\t"
+    "Calibrated retention time\tCalibrated retention time start\tCalibrated retention time finish\t"
+    "PEP\tProteins\tLeading razor protein\tLeading proteins\tProtein group IDs\tPeptide ID\tIntensity\tMass\tid\n"
+)
+
+
+def _write_mapping_inputs(tmp_path, rows, groups="Protein group IDs"):
+    """evidence rows (sequence, Proteins, Leading proteins, Protein group IDs, Peptide ID) and proteinGroups.txt.
+
+    Group 0 is P3 with the reversed protein REV__Q9 MaxQuant puts in it, first in its Majority protein IDs (as in
+    PXD014145 and PXD047966); group 1 is a decoy group that also holds P8 (as one of PXD016836); group 2 is P4.
+    """
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_text(
+        (_MAPPING_HEADER if groups else _MAPPING_HEADER.replace("\tProtein group IDs", ""))
+        + "".join(
+            f"{sequence}\t_{sequence}_\t2\trun1\texp1\tMULTI-MSMS\t{100 + index}\t450.25\t30.0\t29.5\t30.5\t0.01\t"
+            f"{proteins}\t{leading.split(';')[0]}\t{leading}\t"
+            + (f"{group_ids}\t" if groups else "")
+            + f"{peptide_id}\t1000\t898.5\t{index}\n"
+            for index, (sequence, proteins, leading, group_ids, peptide_id) in enumerate(rows)
+        )
+    )
+    protein_groups = tmp_path / "proteinGroups.txt"
+    protein_groups.write_text(
+        "Protein IDs\tMajority protein IDs\tPeptide counts (all)\tPeptides\tQ-value\tIntensity exp1\tReverse\tid\n"
+        "P3;REV__Q9\tREV__Q9;P3\t3;1\t3\t0.002\t2000\t\t0\n"
+        "REV__Q8;P8\tREV__Q8\t1;2\t2\t0.5\t100\t+\t1\n"
+        "P4\tP4\t1\t1\t0.003\t300\t\t2\n"
+    )
+    return evidence, protein_groups
+
+
+def test_a_target_group_leaves_out_the_decoy_protein_maxquant_puts_in_it(tmp_path):
+    """PXD014145 has 48 target groups holding a REV__ protein; it is no member of the group in the feature or pg view,
+    nor its representative, though MaxQuant names it as the razor protein of the group's shared peptides. A decoy group
+    keeps its members."""
+    from qpx.converters.maxquant.converter import MaxQuantConverter
+    from qpx.core.constants import FEATURE, PG
+
+    evidence, protein_groups = _write_mapping_inputs(
+        tmp_path, [("ONEK", "P3", "P3", "0", 10), ("TWOK", "P3;P4", "REV__Q9;P4", "0;2", 11)]
+    )
+    out = tmp_path / "out"
+    MaxQuantConverter().convert(
+        output_folder=str(out), evidence_file=str(evidence), protein_groups_file=str(protein_groups),
+        output_prefix="mq", structures=[FEATURE, PG],
+    )  # fmt: skip
+
+    features = pq.read_table(out / "mq.feature.parquet", columns=["sequence", "pg_accessions", "anchor_protein", "unique"])
+    assert {
+        row["sequence"]: ([p["accession"] for p in row["pg_accessions"]], row["anchor_protein"], row["unique"])
+        for row in features.to_pylist()
+    } == {"ONEK": (["P3"], "P3", True), "TWOK": (["P3"], "P3", False)}
+    pg = {row["anchor_protein"]: row for row in pq.read_table(out / "mq.pg.parquet").to_pylist()}
+    assert (pg["P3"]["pg_accessions"], pg["P3"]["peptides"]) == (["P3"], [{"protein_name": "P3", "peptide_count": 3}])
+    assert (pg["REV__Q8"]["pg_accessions"], pg["REV__Q8"]["peptides"]) == (
+        ["REV__Q8", "P8"],
+        [{"protein_name": "REV__Q8", "peptide_count": 1}, {"protein_name": "P8", "peptide_count": 2}],
+    )
+
+
+@pytest.mark.parametrize("with_peptides", [False, True])
+def test_unique_needs_the_peptide_to_map_to_one_target_protein(tmp_path, with_peptides):
+    """In the one-protein group [P3]: TWOK also maps to P7, which no group holds; the reversed REV__Q9 does not
+    count; FASTAK is unique to no single protein of the FASTA by peptides.txt, which Proteins does not show."""
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+
+    rows = [
+        ("ONEK", "P3", "P3", "0", 10),
+        ("TWOK", "P3;P7", "P3", "0", 11),
+        ("REVK", "P3;REV__Q9", "P3", "0", 12),
+        ("FASTAK", "P3", "P3", "0", 13),
+    ]
+    evidence, protein_groups = _write_mapping_inputs(tmp_path, rows)
+    peptides = tmp_path / "peptides.txt"
+    peptides.write_text(
+        "Sequence\tUnique (Groups)\tUnique (Proteins)\tid\nONEK\tyes\tyes\t10\nTWOK\tyes\tno\t11\nFASTAK\tyes\tno\t13\n"
+    )
+    output = tmp_path / "feature.parquet"
+    with MaxQuantFeatureAdapter() as adapter:
+        adapter.convert(
+            str(evidence), str(output), protein_groups_path=str(protein_groups),
+            peptides_path=str(peptides) if with_peptides else None,
+        )  # fmt: skip
+        adapter.write_pepmap(str(tmp_path / "pepmap.parquet"))
+
+    pepmap = {row["sequence"]: row for row in pq.read_table(tmp_path / "pepmap.parquet").to_pylist()}
+    assert ([p["accession"] for p in pepmap["REVK"]["pg_accessions"]], pepmap["REVK"]["is_unique"]) == (["P3"], True)
+    rows = pq.read_table(output, columns=["sequence", "unique", "is_group_unique"]).to_pylist()
+    assert {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in rows} == {
+        "ONEK": (True, True),
+        "TWOK": (False, True),
+        "REVK": (True, True),
+        "FASTAK": (not with_peptides, True),
+    }
+
+
+def test_without_protein_groups_or_proteins_one_leader_leaves_unique_unknown(tmp_path):
+    """``Leading proteins`` names one leader per group, so one leader does not show the proteins the peptide maps to."""
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+
+    evidence, _ = _write_mapping_inputs(tmp_path, [("ONEK", "P3", "P3", "", 10), ("TWOK", "P3;P4", "P3;P4", "", 11)], groups=None)
+    evidence.write_text(evidence.read_text().replace("PEP\tProteins\t", "PEP\tMapped\t"))
+    output = tmp_path / "feature.parquet"
+    with MaxQuantFeatureAdapter() as adapter:
+        adapter.convert(str(evidence), str(output))
+
+    rows = pq.read_table(output, columns=["sequence", "unique", "is_group_unique"]).to_pylist()
+    assert {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in rows} == {
+        "ONEK": (None, True),
+        "TWOK": (False, False),
+    }
+
+
+def test_without_protein_group_ids_a_decoy_leader_finds_its_target_group(tmp_path):
+    """MaxQuant names the REV__ leader of a target group as a peptide's leading protein; it still finds the group's q-value."""
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+
+    evidence, protein_groups = _write_mapping_inputs(tmp_path, [("REVK", "P3", "REV__Q9", "", 10)], groups=None)
+    output = tmp_path / "feature.parquet"
+    with MaxQuantFeatureAdapter() as adapter:
+        adapter.convert(str(evidence), str(output), protein_groups_path=str(protein_groups))
+
+    (row,) = pq.read_table(output, columns=["anchor_protein", "pg_global_qvalue"]).to_pylist()
+    assert (row["anchor_protein"], row["pg_global_qvalue"]) == ("REV__Q9", pytest.approx(0.002))

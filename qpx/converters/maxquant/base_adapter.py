@@ -26,7 +26,7 @@ from qpx.converters.maxquant.constants import (
 )
 from qpx.converters.maxquant.protein_fields import parse_genes
 from qpx.converters.ptm import compute_precursor_mz
-from qpx.converters.utils import canonical_accession, safe_float
+from qpx.converters.utils import canonical_accession, mq_flag_to_bool, safe_float
 from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build
@@ -145,19 +145,35 @@ class MaxQuantBaseAdapter(BaseConverter):
             return []
         return [cls._norm_uniprot_id(a.strip()) for a in str(cell).split(";") if a.strip()]
 
+    @staticmethod
+    def _targets(accessions: list[str]) -> list[str]:
+        """*accessions* without the decoys (``REV__``) of one that maps to a target protein.
+
+        MaxQuant puts a reversed protein holding a target peptide's sequence in the peptide's ``Proteins`` and in
+        its target group, but it is no protein the peptide comes from.
+        """
+        return [accession for accession in accessions if not accession.startswith("REV__")] or accessions
+
+    @classmethod
+    def _group_members(cls, cell, reverse) -> list[str]:
+        """The members of a proteinGroups.txt group, a target group's without the decoys MaxQuant puts in it (:meth:`_targets`)."""
+        accessions = cls._protein_list(cell)
+        return accessions if mq_flag_to_bool(reverse) else cls._targets(accessions)
+
     @classmethod
     def _group_anchor(cls, majority_cell, accessions: list[str]) -> str:
-        """The group's representative: first ``Majority protein IDs`` entry, else first member."""
-        if majority_cell is not None and pd.notna(majority_cell) and majority_cell:
-            return cls._norm_uniprot_id(str(majority_cell).split(";", maxsplit=1)[0])
-        return accessions[0] if accessions else ""
+        """The group's representative: the first ``Majority protein IDs`` entry among its members, else its first member."""
+        return next((accession for accession in cls._protein_list(majority_cell) if accession in accessions), None) or (
+            accessions[0] if accessions else ""
+        )
 
     def _build_protein_group_maps(self, protein_groups_path: Optional[str]) -> dict:
         """Build protein-group lookup maps from proteinGroups.txt.
 
-        Every map value is ``{"accessions", "anchor", "qvalue", "genes"}``,
+        Every map value is ``{"accessions", "anchor", "leader", "qvalue", "genes"}``,
         where ``accessions`` and ``anchor`` are exactly what the pg view writes
-        for the group. Returns a dict with three sub-maps, and ``columns``,
+        for the group, and ``leader`` is MaxQuant's first ``Majority protein IDs``
+        entry, which evidence.txt names as ``Leading razor protein``. Returns a dict with three sub-maps, and ``columns``,
         the proteinGroups.txt columns ``accessions`` and ``anchor`` come from:
             ``by_id``: proteinGroups ``id`` -> value. evidence.txt names each
                 row's groups in ``Protein group IDs``, so this is the primary,
@@ -222,15 +238,22 @@ class MaxQuantBaseAdapter(BaseConverter):
 
         qval_vals = pd.to_numeric(df[qval_col], errors="coerce").tolist() if qval_col else [None] * len(df)
         columns = zip(
-            values(acc_col), qval_vals, values(gene_col), values("Fasta headers"), values("Majority protein IDs"), values("id")
+            values(acc_col),
+            qval_vals,
+            values(gene_col),
+            values("Fasta headers"),
+            values("Majority protein IDs"),
+            values("id"),
+            values("Reverse"),
         )
-        for acc_raw, qval, gene_raw, fasta_raw, majority_raw, group_id in columns:
-            accs = self._protein_list(acc_raw)
+        for acc_raw, qval, gene_raw, fasta_raw, majority_raw, group_id, reverse in columns:
+            accs = self._group_members(acc_raw, reverse)
             if not accs:
                 continue
             value = {
                 "accessions": accs,
                 "anchor": self._group_anchor(majority_raw, accs),
+                "leader": next(iter(self._protein_list(majority_raw)), None),
                 "qvalue": safe_float(qval),
                 "genes": parse_genes(gene_raw, fasta_raw),
             }
@@ -238,7 +261,8 @@ class MaxQuantBaseAdapter(BaseConverter):
                 by_id[int(group_id)] = value
             key = self._canonical_group_key(accs)
             by_group.setdefault(key, value)
-            for acc in value["accessions"]:
+            # The leader too: evidence.txt names it as the leading protein even when it is no member (a REV__ decoy).
+            for acc in {*value["accessions"], value["leader"]} - {None}:
                 acc_to_groups.setdefault(acc, set()).add(key)
                 acc_value.setdefault(acc, value)
 
