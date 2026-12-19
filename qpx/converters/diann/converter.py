@@ -116,6 +116,7 @@ class DiaNNConverter(BaseOrchestrator):
         with DiannPgAdapter(
             duckdb_memory=self._memory,
             duckdb_threads=self._threads,
+            mod_masses=parse_diann_mod_masses(self._diann_log),
         ) as adapter:
             adapter.convert(
                 diann_report=self._report_copy or self.report_path,

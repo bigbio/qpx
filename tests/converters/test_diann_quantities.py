@@ -54,21 +54,21 @@ def _sdrf(tmp_path, labels) -> str:
     return str(path)
 
 
-def _features(tmp_path, rows, sdrf=None, mod_masses=()) -> list[dict]:
+def _features(tmp_path, rows, sdrf=None, mod_masses=(), **options) -> list[dict]:
     report = tmp_path / "report.tsv"
     pd.DataFrame(rows).to_csv(report, sep="\t", index=False)
     output = tmp_path / "out.feature.parquet"
     with DiannFeatureAdapter() as adapter:
-        adapter.convert(diann_report=str(report), output_path=str(output), sdrf_path=sdrf, mod_masses=mod_masses)
+        adapter.convert(diann_report=str(report), output_path=str(output), sdrf_path=sdrf, mod_masses=mod_masses, **options)
     return read_view_table(output).to_pylist()
 
 
-def _pg(tmp_path, rows, sdrf=None) -> list[dict]:
+def _pg(tmp_path, rows, sdrf=None, **options) -> list[dict]:
     report = tmp_path / "report.tsv"
     pd.DataFrame(rows).to_csv(report, sep="\t", index=False)
     output = tmp_path / "out.pg.parquet"
     with DiannPgAdapter() as adapter:
-        adapter.convert(diann_report=str(report), pg_matrix_path=None, output_path=str(output), sdrf_path=sdrf)
+        adapter.convert(diann_report=str(report), pg_matrix_path=None, output_path=str(output), sdrf_path=sdrf, **options)
     return read_view_table(output).to_pylist()
 
 
@@ -198,6 +198,70 @@ def test_plexdia_pg_keeps_each_channels_scores_without_a_matrix(tmp_path):
     }
     assert pg["8"]["intensity"] is None
     assert pg["0"]["intensity"] == 900.0
+    assert len(pg) == 3
+    for row in pg.values():
+        assert row["feature_counts"] == {"total_features": 1, "unique_features": 1}
+
+
+def test_pg_counts_charge_and_normalized_peptidoform_without_precursor_id(tmp_path):
+    """Two notations for one modification collapse, while different charges stay distinct."""
+    rows = [
+        _row(**{"Modified.Sequence": f"PEPS({mod})IDEK", "Stripped.Sequence": "PEPSIDEK", "Precursor.Charge": charge})
+        for mod, charge in [("UniMod:21", 2), ("Phospho", 2), ("Phospho", 3)]
+    ]
+    for row in rows:
+        del row["Precursor.Id"]
+        del row["Proteotypic"]
+
+    [pg] = _pg(tmp_path, rows)
+
+    assert pg["peptide_counts"] == {"total_sequences": 1, "unique_sequences": 1}
+    assert pg["feature_counts"] == {"total_features": 2, "unique_features": 2}
+
+
+@pytest.mark.parametrize("evidence", [{}, {"Protein.Ids": "P1", "Decoy": 1}])
+def test_pg_counts_are_null_without_mapping_evidence_or_for_decoys(tmp_path, evidence):
+    """Groups without target mapping evidence have unknown counts."""
+    row = _row()
+    del row["Protein.Ids"]
+    [pg] = _pg(tmp_path, [row | evidence])
+
+    assert pg["is_decoy"] == bool(evidence)
+    assert pg["peptide_counts"] is None
+    assert pg["feature_counts"] is None
+
+
+def test_pg_counts_combine_specificity_per_object_across_runs(tmp_path):
+    """The dataset's groups determine specificity, and a shared form makes its sequence shared."""
+    rows = [
+        _row(**{"Protein.Group": "P1;P4"}),
+        _row(**{"Protein.Group": "P1;P4", "Protein.Ids": "P1;P4", "Precursor.Charge": 3, "Precursor.Id": "PEPTIDEK3"}),
+        _row(**{"Run": "run_B.raw", "Protein.Group": "P2;P4", "Protein.Ids": "P2", "PG.Q.Value": 0.2}),
+        _row(**{"Run": "run_C.raw", "Protein.Group": "P1;P5", "Protein.Ids": "P1", "Q.Value": 0.2}),
+    ]
+    features = {
+        row["charge"]: row["is_group_unique"]
+        for row in _features(tmp_path, rows, qvalue_threshold=0.01)
+        if row["run_file_name"] == "run_A"
+    }
+    assert features == {2: True, 3: False}
+    pg = {row["anchor_run"]: row for row in _pg(tmp_path, rows, batch_rows=1, qvalue_threshold=0.01)}
+
+    assert pg["run_A"]["peptide_counts"] == {"total_sequences": 1, "unique_sequences": 0}
+    assert pg["run_A"]["feature_counts"] == {"total_features": 2, "unique_features": 1}
+    assert set(pg) == {"run_A", "run_B"}
+
+
+def test_pg_counts_detect_unknown_features_separately_from_sequences(tmp_path):
+    """A known form resolves its sequence and leaves other forms of that sequence unknown."""
+    rows = [
+        _row(),
+        _row(**{"Protein.Ids": None, "Precursor.Charge": 3, "Precursor.Id": "PEPTIDEK3"}),
+    ]
+    [pg] = _pg(tmp_path, rows)
+
+    assert pg["peptide_counts"] == {"total_sequences": 1, "unique_sequences": 1}
+    assert pg["feature_counts"] is None
 
 
 def test_silac_channels_drop_the_label_tag(tmp_path):
@@ -385,3 +449,40 @@ def test_occupancy_of_a_fixed_modification_and_declared_mass(tmp_path):
     assert occupancy_sites("C(UniMod:4)PM(UniMod:35){1.0}K", "CPMK") == {"UNIMOD:35": {3: 1.0}}
     assert occupancy_sites("(Custom){0.5}PK(Custom){0.5}", "PK", (("Custom", 12.5),)) == {"+12.5000": {0: 0.5, 2: 0.5}}
     assert occupancy_sites("PEPK", "PEPK") == {}
+
+
+def test_numeric_protein_ids_are_read_as_text(tmp_path):
+    """A custom FASTA's numeric ids stay identifiers: the views split and compare them as text."""
+    rows = [_row(**{"Protein.Group": "12345;67890", "Protein.Ids": "12345"})]
+
+    [pg] = _pg(tmp_path, rows)
+    [feature] = _features(tmp_path, rows)
+
+    assert pg["peptide_counts"] == {"total_sequences": 1, "unique_sequences": 1}
+    assert feature["is_group_unique"] is True
+
+
+@pytest.mark.parametrize("group", ["DECOY_P1", " DECOY_P1"])
+def test_pg_counts_are_null_for_a_group_of_decoy_proteins_the_report_does_not_flag(tmp_path, group):
+    """A pg row written as a decoy has null counts, as when DIA-NN flags the precursor a decoy."""
+    [pg] = _pg(tmp_path, [_row(**{"Protein.Group": group, "Protein.Ids": "DECOY_P1", "Decoy": 0})])
+
+    assert pg["is_decoy"] is True
+    assert (pg["peptide_counts"], pg["feature_counts"]) == (None, None)
+
+
+def test_pg_matrix_keeps_numeric_identifiers(tmp_path):
+    """The PG matrix intensity of a group whose identifier is all digits is found, its leading zeros kept."""
+    report = tmp_path / "report.tsv"
+    pd.DataFrame([_row(**{"Protein.Group": "00123", "Protein.Ids": "00123", "PG.MaxLFQ": 0.0})]).to_csv(
+        report, sep="\t", index=False
+    )
+    matrix = tmp_path / "report.pg_matrix.tsv"
+    pd.DataFrame([{"Protein.Group": "00123", "Protein.Names": "N1", "Genes": "G1", "run_A.raw": 7200.0}]).to_csv(
+        matrix, sep="\t", index=False
+    )
+    output = tmp_path / "out.pg.parquet"
+    with DiannPgAdapter() as adapter:
+        adapter.convert(diann_report=str(report), pg_matrix_path=str(matrix), output_path=str(output))
+    [pg] = read_view_table(output).to_pylist()
+    assert (pg["anchor_protein"], pg["intensity"]) == ("00123", 7200.0)

@@ -1650,6 +1650,32 @@ def _group_unique_rows(q_c: float = 0.002) -> list[dict]:
     ]
 
 
+def test_diann_pg_counts_modifications_declared_in_the_log(tmp_path):
+    """PG feature counts use the same modification masses as the feature view."""
+    from qpx.converters.diann.converter import DiaNNConverter
+
+    report = tmp_path / "report.tsv"
+    log = tmp_path / "report.log.txt"
+    log.write_text("--var-mod CustomPhos,79.966331,S\n", encoding="utf-8")
+    rows = [
+        _diann_row(
+            **{
+                "Modified.Sequence": f"PEPS({mod})TK",
+                "Stripped.Sequence": "PEPSTK",
+                "Precursor.Id": f"PEPS({mod})TK2",
+                "Protein.Ids": "P1",
+            }
+        )
+        for mod in ("UniMod:21", "CustomPhos")
+    ]
+    pd.DataFrame(rows).to_csv(report, sep="\t", index=False)
+
+    DiaNNConverter(report, diann_log=str(log)).convert_pg(output_folder=tmp_path, output_prefix="d")
+
+    [pg] = read_view_table(tmp_path / "d.pg.parquet").to_pylist()
+    assert pg["feature_counts"] == {"total_features": 1, "unique_features": 1}
+
+
 @pytest.mark.parametrize(
     ("qvalue_threshold", "expected"),
     [
