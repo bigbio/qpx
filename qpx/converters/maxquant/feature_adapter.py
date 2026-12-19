@@ -165,13 +165,13 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         output_path: str,
         sdrf_path: Optional[str] = None,
         protein_groups_path: Optional[str] = None,
-        peptides_path: Optional[str] = None,
         chunksize: int = 500_000,
         creator: str = "maxquant",
         link_evidence: bool = False,
         loaded: Optional[Callable[[dict[str, list[str]]], None]] = None,
         converted: Optional[Callable[[dict], None]] = None,
         pool: Optional[Executor] = None,
+        peptides_path: Optional[str] = None,
     ) -> None:
         """Run the evidence.txt -> feature.parquet conversion.
 
@@ -188,8 +188,6 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
                 in ``pg_accessions``, its representative in ``anchor_protein``,
                 ``unique``, ``pg_global_qvalue`` and gene names. Without it,
                 ``pg_accessions`` falls back to ``Leading proteins``.
-            peptides_path: Optional ``peptides.txt``, whose ``Unique (Proteins)`` ``no`` makes a feature of the
-                peptide (``Peptide ID``) not ``unique``.
             chunksize: Rows per batch.
             creator: Creator tag in Parquet metadata.
             link_evidence: Record each evidence ``id``'s feature_id in
@@ -197,7 +195,9 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             loaded: Called with :meth:`experiment_runs` once the evidence is loaded, before any feature is converted.
             converted: Called with :attr:`evidence_feature_ids` once every feature is converted,
                 before the feature file is closed.
-            pool: Builds the protein group maps on it while the evidence loads."""
+            pool: Builds the protein group maps on it while the evidence loads.
+            peptides_path: Optional ``peptides.txt``, whose ``Unique (Proteins)`` ``no`` makes a feature of the
+                peptide (``Peptide ID``) not ``unique``."""
         self.evidence_feature_ids.clear()
         # Track which dropped-TMT-channel warnings have already been emitted so
         # the message is logged once, not once per batch.
@@ -464,15 +464,16 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         if row.get("Peptide ID") in self._shared_peptides:
             return False
         proteins = row.get("Proteins")
-        return len(self._targets(self._protein_list(proteins))) == 1 if isinstance(proteins, str) else None
+        return len(set(self._targets(self._protein_list(proteins)))) == 1 if isinstance(proteins, str) else None
 
     def _group_from_leading_proteins(self, row: dict, pg_maps: Optional[dict]) -> tuple:
         """Fallback group for rows ``Protein group IDs`` cannot resolve: ``Leading proteins``.
 
-        ``Leading proteins`` holds one leader per group, so the group's size is
-        unknown here; ``unique`` is whether the peptide maps to a single protein
-        (:meth:`_maps_to_one`), else false for several leaders and unknown for one.
-        A single leader makes the peptide specific to its group.
+        A single leader makes the peptide specific to its group. When that leader names one group of
+        proteinGroups.txt, the feature takes that group, as ``Protein group IDs`` would give it. Otherwise
+        ``Leading proteins``, which holds one leader per group, is the group and its size is unknown:
+        ``unique`` is whether the peptide maps to a single protein (:meth:`_maps_to_one`), else false for
+        several leaders and unknown for one.
         """
         r = self._resolved
         pg_acc_raw = str(row.get(r.get("pg_accessions", "Leading proteins"), ""))
@@ -480,8 +481,11 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         anchor_protein = self._norm_uniprot_id(str(row.get(r.get("anchor_protein", "Leading razor protein"), "")))
         if not anchor_protein and pg_acc_list:
             anchor_protein = pg_acc_list[0]
-        pg_qvalue, pg_genes = self._lookup_pg_metadata(pg_maps, pg_acc_list, anchor_protein)
-        group = {"accessions": pg_acc_list, "anchor": anchor_protein, "qvalue": pg_qvalue, "genes": pg_genes}
+        entry = self._lookup_pg_entry(pg_maps, pg_acc_list, anchor_protein)
+        if entry is not None and len(pg_acc_list) == 1:
+            return entry, len(entry["accessions"]) == 1 and self._maps_to_one(row), True
+        entry = entry or {}
+        group = {"accessions": pg_acc_list, "anchor": anchor_protein, "qvalue": entry.get("qvalue"), "genes": entry.get("genes")}
         unique = self._maps_to_one(row)
         if unique is None and len(pg_acc_list) > 1:
             unique = False
@@ -697,7 +701,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         for seq, mod, proteins in rows:
             peptidoform = to_proforma(str(mod), self._fixed)
             if proteins and peptidoform:
-                pepmap.setdefault(peptidoform, (seq, self._targets(self._protein_list(proteins))))
+                pepmap.setdefault(peptidoform, (seq, list(dict.fromkeys(self._targets(self._protein_list(proteins))))))
         return self._write_pepmap(output_path, pepmap, "maxquant")
 
     def _intensity_columns(

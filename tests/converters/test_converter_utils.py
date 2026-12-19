@@ -2,7 +2,7 @@
 
 Tests cover:
 - MaxQuantPgAdapter._extract_protein_names / _extract_gene_names
-- MaxQuantFeatureAdapter._detect_pg_columns / _build_pg_lookup / _lookup_pg_metadata
+- MaxQuantFeatureAdapter._detect_pg_columns / _build_pg_lookup / _lookup_pg_entry
 """
 
 import pandas as pd
@@ -109,7 +109,7 @@ class TestDetectPgColumns:
 
 
 # ---------------------------------------------------------------------------
-# MaxQuantFeatureAdapter._build_pg_lookup / _lookup_pg_metadata
+# MaxQuantFeatureAdapter._build_pg_lookup / _lookup_pg_entry
 # ---------------------------------------------------------------------------
 
 
@@ -191,7 +191,8 @@ class TestLookupPgMetadata:
         )
         with MaxQuantFeatureAdapter() as adapter:
             maps = adapter._build_pg_lookup(df, "Protein IDs", "Q-value", "Gene names")
-            qvalue, genes = adapter._lookup_pg_metadata(maps, ["P1", "P3"], "P1")
+            entry = adapter._lookup_pg_entry(maps, ["P1", "P3"], "P1")
+        qvalue, genes = entry["qvalue"], entry["genes"]
         if qvalue != 0.20:
             raise AssertionError(f"Expected 0.20 for the {{P1,P3}} membership, got {qvalue!r}")
         if genes != ["GENEB"]:
@@ -208,7 +209,8 @@ class TestLookupPgMetadata:
         with MaxQuantFeatureAdapter() as adapter:
             maps = adapter._build_pg_lookup(df, "Protein IDs", "Q-value", "Gene names")
             # Membership doesn't match any group, but leader P3 is unambiguous.
-            qvalue, genes = adapter._lookup_pg_metadata(maps, ["P3"], "P3")
+            entry = adapter._lookup_pg_entry(maps, ["P3"], "P3")
+        qvalue, genes = entry["qvalue"], entry["genes"]
         if qvalue != 0.05 or genes != ["GENEB"]:
             raise AssertionError(f"Expected unambiguous leader fallback, got {(qvalue, genes)!r}")
 

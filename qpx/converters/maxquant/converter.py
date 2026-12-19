@@ -83,11 +83,11 @@ class MaxQuantConverter(BaseOrchestrator):
         protein_groups_file=None,
         sdrf_file=None,
         output_prefix=None,
-        peptides_file=None,
         structures=None,
         spectral_data=False,
         project_accession=None,
         sites_files=(),
+        peptides_file=None,
     ):
         output_folder = Path(output_folder)
         output_folder.mkdir(parents=True, exist_ok=True)

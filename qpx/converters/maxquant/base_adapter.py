@@ -156,8 +156,9 @@ class MaxQuantBaseAdapter(BaseConverter):
 
     @classmethod
     def _group_members(cls, cell, reverse) -> list[str]:
-        """The members of a proteinGroups.txt group, a target group's without the decoys MaxQuant puts in it (:meth:`_targets`)."""
-        accessions = cls._protein_list(cell)
+        """The distinct members of a proteinGroups.txt group, a target group's without the decoys MaxQuant puts in it
+        (:meth:`_targets`)."""
+        accessions = list(dict.fromkeys(cls._protein_list(cell)))
         return accessions if mq_flag_to_bool(reverse) else cls._targets(accessions)
 
     @classmethod
@@ -271,20 +272,18 @@ class MaxQuantBaseAdapter(BaseConverter):
         by_accession = {acc: acc_value[acc] for acc, keys in acc_to_groups.items() if len(keys) == 1}
         return {"by_id": by_id, "by_group": by_group, "by_accession": by_accession}
 
-    def _lookup_pg_metadata(self, pg_maps: Optional[dict], pg_acc_list: list[str], anchor_protein: str) -> tuple:
-        """Resolve ``(pg_global_qvalue, genes)`` for a feature's protein group.
+    def _lookup_pg_entry(self, pg_maps: Optional[dict], pg_acc_list: list[str], anchor_protein: str) -> Optional[dict]:
+        """The proteinGroups.txt group of a feature without ``Protein group IDs``, a ``by_id`` value, or None.
 
         Keyed on the full protein-group membership first; only falls back to the
         leader accession when that leader is unambiguous (belongs to one group).
         """
         if not pg_maps:
-            return None, None
+            return None
         entry = pg_maps.get("by_group", {}).get(self._canonical_group_key(pg_acc_list))
         if entry is None and anchor_protein:
             entry = pg_maps.get("by_accession", {}).get(anchor_protein)
-        if entry is None:
-            return None, None
-        return entry.get("qvalue"), entry.get("genes")
+        return entry
 
     def _fixed_mods(self, sdrf_path: Optional[str], source_path: str) -> FixedMods:
         """Fixed modifications as ``(accession, residues, terminus)``, as :func:`to_proforma` takes them.
