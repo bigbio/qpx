@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from qpx.converters.openms_consensus.channels import channels_by_column, list_value, ratio_name
 from qpx.converters.openms_consensus.streaming import _localname, _user_params
+from qpx.converters.utils import canonical_accession
 from qpx.core.files import iterparse_xml
 
 _GROUP_PARAM = re.compile(r"^indistinguishable_proteins_(\d+)$")
@@ -59,7 +60,7 @@ def read_protein_quant(path: str) -> list[ProteinQuant]:
         if event == "start" and tag in _HEADER_END:
             break
         if event == "end" and tag == "ProteinHit":
-            protein_hits[el.attrib.get("id", "")] = el.attrib.get("accession", "")
+            protein_hits[el.attrib.get("id", "")] = canonical_accession(el.attrib.get("accession", ""))
             el.clear()
         elif event == "end" and tag == "ProteinIdentification":
             meta = _user_params(el)

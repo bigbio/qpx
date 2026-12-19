@@ -61,6 +61,8 @@ class _ConversionConfig:
     structures: tuple[str, ...]
     sdrf_path: Optional[str]
     include_unassigned_psms: bool
+    # The canonical memberships of every input's protein groups, when several inputs are converted together.
+    groups_of: Optional[dict] = None
 
 
 def _patch_record_columns(table, patches, offset):
@@ -334,7 +336,7 @@ def _convert_streaming(consensusxml_paths, config) -> dict:
             cm = StreamingConsensusMap(path)
             _claim_runs(run_owner, path, cm)
             _warn_channel_mismatch(cm, config.sdrf_path)
-            context = _RecordContext.from_map(cm, config.structures, seen, dedup, config.sdrf_path)
+            context = _RecordContext.from_map(cm, config, seen, dedup)
             if pg is not None:
                 pg.add_source(cm, context.map_info, path)
             seen.start_file()
@@ -348,7 +350,7 @@ def _convert_streaming(consensusxml_paths, config) -> dict:
 
 def _memory_map_records(cm, path, seen, dedup, pg, config, scan_formats) -> tuple[list, list]:
     """Collect assigned records before unassigned PSMs from one loaded map."""
-    context = _RecordContext.from_map(cm, config.structures, seen, dedup, config.sdrf_path)
+    context = _RecordContext.from_map(cm, config, seen, dedup)
     seen.start_file()
     seen.before_features = False
     feat_recs, psm_recs = [], []
