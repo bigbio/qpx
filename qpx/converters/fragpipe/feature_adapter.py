@@ -124,7 +124,8 @@ class FragPipeFeatureAdapter(BaseConverter):
         feature lists only its lead protein. Without ``Indistinguishable Proteins`` the
         groups are unknown, so the file must have it.
         """
-        proteins = pd.read_csv(protein_path, sep="\t", dtype=str, usecols=["Protein", "Indistinguishable Proteins"])
+        columns = ["Protein", "Indistinguishable Proteins"]
+        proteins = pd.read_csv(protein_path, sep="\t", dtype=str, usecols=columns)[columns]
         groups = (protein_accessions(lead, others) for lead, others in proteins.itertuples(index=False))
         self._protein_groups = {members[0]: members for members in groups if members}
         self._groups_of = protein_groups_of(self._protein_groups.values())

@@ -24,6 +24,7 @@ def test_fragpipe_retains_only_units_with_identification(tmp_path, missing_quant
     """Experiment spectral counts, not combined counts, support a null row."""
     identified = {
         "Protein": "P1",
+        "Indistinguishable Proteins": "",
         "Combined Total Peptides": 5,
         "Combined Unique Peptides": 3,
         "Protein FDR": 0.001,
