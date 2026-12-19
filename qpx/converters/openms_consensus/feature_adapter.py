@@ -458,7 +458,7 @@ def _protein_group_fields(pid, group_map, group_meta) -> dict:
     qvalue, genes = (group_meta or {}).get(group, (None, None)) if group else (None, None)
     unique, specific = _group_specificity(accessions, group, group_map)
     return {
-        "anchor_protein": canonical_accession(group[0] if group else (next(iter(accessions)) if len(accessions) == 1 else None)),
+        "anchor_protein": canonical_accession(group[0]) if group else None,
         "pg_accessions": [
             {"accession": canonical_accession(a), "start": None, "end": None, "pre": None, "post": None} for a in group
         ]

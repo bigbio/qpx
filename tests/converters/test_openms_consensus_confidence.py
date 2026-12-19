@@ -182,7 +182,7 @@ def test_zero_charge_psm_has_no_mass_error(tmp_path):
 
 
 def test_unique_is_unknown_without_a_resolved_group(tmp_path):
-    """No resolved group means unknown, not unique."""
+    """No resolved group means unknown, not unique, and no anchor without the group it would represent."""
     path = tmp_path / "in.consensusXML"
     path.write_text(_TMT_CONSENSUSXML)
     consensus_map = load_consensus_map(str(path))
@@ -192,7 +192,8 @@ def test_unique_is_unknown_without_a_resolved_group(tmp_path):
     unresolved = feature_records_for_cf(consensus_feature, map_info, group_map=ProteinGroupIndex.from_groups([]))
     assert unresolved, "expected at least one feature record"
     for record in unresolved:
-        assert record["anchor_protein"] == "P12345", "anchor still resolves from peptide evidence"
+        assert record["pg_accessions"] is None
+        assert record["anchor_protein"] is None, "an anchor needs the group it represents"
         assert record["unique"] is None, "unique must be unknown when no group resolved"
 
     resolved = feature_records_for_cf(consensus_feature, map_info, group_map=ProteinGroupIndex.from_groups([["P12345"]]))
@@ -299,9 +300,8 @@ def test_ambiguous_feature_group_keeps_quantification(tmp_path, streaming, refer
     assert len(features) == 2
     assert sorted(row["intensities"][0]["intensity"] for row in features) == [1000.0, 3000.0]
     for row in features:
-        for field in ("pg_accessions", "pg_global_qvalue", "gg_accessions", "gg_names", "unique"):
+        for field in ("pg_accessions", "anchor_protein", "pg_global_qvalue", "gg_accessions", "gg_names", "unique"):
             assert row[field] is None, field
-        assert row["anchor_protein"] == ("A" if references == "PH_0" else None)
 
 
 def _separate_identification_groups_xml(reverse_identifications=False):
