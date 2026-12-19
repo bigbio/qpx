@@ -59,8 +59,10 @@ This version defines the core serialized views (`psm`, `feature`, `pg`, `mz`), t
   dataset. `unique` is true only for a group of one protein, so it cannot tell a
   peptide specific to a group of several proteins from a shared one;
   `is_group_unique` can. It is null where the producer does not report every
-  protein the peptide maps to. A peptide that maps to a protein of another group
-  is not `unique` either, even in a group of one protein. Nothing is removed or retyped, so 1.4 files are
+  protein the peptide maps to. `unique` now means specific to one protein: the
+  peptide maps to that protein alone, which forms its group and no other group
+  holds, and it is null where the producer's output does not show which proteins
+  the peptide maps to. Nothing is removed or retyped, so 1.4 files are
   valid 1.5 files, but their `unique` keeps the 1.4 definition, under which a group of one protein is
   `unique` even when another group also holds that protein. `qpxc migrate` does not recompute it;
   convert the producer's output again for the 1.5 value.

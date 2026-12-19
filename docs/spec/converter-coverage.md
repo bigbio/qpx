@@ -70,7 +70,7 @@ does not imply that the quantity could never be derived.
 | `parent_ion_fraction` / `quant_scan` / `quant_ms_level` | Not provided. | `quant_precursor_purity`, else `precursor_purity`; `scan_id`; and 2 or 3 from whether `id_scan_id` equals `scan_id`, null without `id_scan_id`. |
 | `id_run_file_name` | The normalized report run name. | The resolved run of a direct identification of the exported peptide with a spectrum reference. Null for transferred features without their own identification, unresolved origins or conflicting peptide assignments. |
 | `pg_positions` | Not populated from the report, which has no peptide-to-protein coordinates. Filled from a FASTA with `--fasta` or `qpxc transform protein-properties`: every one-based occurrence in each group member. | Known peptide-evidence `start` / `end` coordinates, converted from zero-based inclusive to one-based inclusive. For a resolved protein group, positions on its members; for a peptide shared across inferred groups (null `pg_accessions`), positions on every evidence protein, since each entry names its own protein. Null when no usable positions remain. A FASTA is not needed for coordinates already recorded in consensusXML. |
-| `is_group_unique` | See below. | For a feature with a resolved protein group, whether none of its evidence proteins is in another protein group of the consensusXML; a run's own inference can resolve a group whose evidence proteins another run groups elsewhere. A peptide whose evidence spans several groups has no group. Null without a group. |
+| `is_group_unique` | See below. | For a feature with a resolved protein group, whether none of its evidence proteins is in another protein group of the consensusXML; a run's own inference can resolve a group whose evidence proteins another run groups elsewhere. A peptide whose evidence spans several groups has no group. Null without a group. `unique` also asks that the evidence name one protein, as it may name one that inference left out of every group. |
 | `peptide_qvalue` | Null: DIA-NN `Q.Value` is precursor-level and is written to the `precursor_qvalue` column. | Read from an identification score explicitly declared to be a q-value/FDR. Null without a suitable identification in that run; raw search scores are not substituted. |
 | `intensities` / `additional_intensities` | `Precursor.Quantity`; `PG.MaxLFQ`, `Precursor.Normalised`, `Ms1.Area`, `Ms1.Normalised` and `Ms1.Apex.Area` as `pg_maxlfq`, `normalize_intensity`, `ms1_area`, `ms1_normalize_intensity` and `ms1_apex_area`, the `Precursor.Translated` and `Ms1.Translated` of DIA-NN 1.8 as `precursor_translated` and `ms1_translated`, and the per-isotope MS1 intensities `Ms1.0` … `Ms1.3` of an `--export-quant` report as `ms1_isotope_0` … `ms1_isotope_3`. DIA-NN writes 0 for a quantity it did not measure: an unquantified precursor or channel keeps its label with a null `intensity`, and a 0 additional intensity is left out. | The consensus feature's per-map sub-feature intensities; a map element with intensity ≤ 0 has no entry. `additional_intensities` holds the ratios of an MS1-labelled multiplet; otherwise it is not populated. |
 
@@ -92,9 +92,10 @@ Further DIA-NN feature fields:
   `intensity`; an `IM`, `IM.Start`, `IM.Stop`, `iIM` or predicted ion mobility of
   `0` (data acquired without ion mobility) is null or left out of `cv_params`.
 - **`unique`.** True when `Protein.Group` and `Protein.Ids` both name one protein
-  and no other converted group holds it; without `Protein.Ids`, when `Protein.Group`
-  names one protein that no other converted group holds. A decoy's `unique` does not
-  depend on the target groups.
+  and no other converted group holds it. Without `Protein.Ids`, false when
+  `Protein.Group` names several proteins or one that another converted group holds,
+  and otherwise null: the group does not show the other proteins the precursor maps
+  to. A decoy's `unique` does not depend on the target groups.
   `Proteotypic` follows DIA-NN's protein-grouping level (genes by default) and
   stays in `cv_params`.
 - **`is_group_unique`.** True when no protein of `Protein.Ids` belongs to another
@@ -215,7 +216,7 @@ mzIdentML produces no feature view.
 | `mass_error_ppm` | From the experimental and calculated m/z; null for `Type` `MSMS` rows, where MaxQuant reports no mass error. | From the matching PSM. | Not implemented: the report's mass-accuracy columns (`F.*MassAccuracy (PPM)`) are fragment-level. | Filled. | Not provided. |
 | `additional_scores` | `Score` and `Delta score`. Null for match-between-runs rows. | Not implemented. | `PG.QValue (Run-Wise)` as `pg_qvalue_runwise` and the C-scores, when exported. `EG.Qvalue` and `PG.Qvalue` are only the `precursor_qvalue` and `pg_global_qvalue` columns. | Filled. | Not provided. |
 | `predicted_rt` | Not provided. | Not implemented. | `EG.RTPredicted`, when exported. | Not provided. | Not provided. |
-| `is_group_unique` | True when `Protein group IDs` names one group, false for a shared peptide in its razor group; without `proteinGroups.txt`, true when `Leading proteins` names one leader. On PXD001819, 28,434 features of groups of several proteins are specific to their group and 2,189 are shared. | See the text below. | True for a proteotypic peptide (`PEP.IsProteotypic`); otherwise null: the report does not list the proteins a peptide maps to. | Not provided: CDAP infers no protein groups. | False when the peptide's sequence has several `ProteinName` values in the input. Otherwise null: one group's name does not say whether the peptide maps to proteins of other groups. On PXD071205 no sequence of the quantms input has two names, while the DIA-NN report has 244,231 shared features. |
+| `is_group_unique` | True when `Protein group IDs` names one group, false for a shared peptide in its razor group; without `proteinGroups.txt`, true when `Leading proteins` names one leader. `unique` also asks that `Proteins` name one target protein and, with `--peptides-file`, that peptides.txt find the peptide unique to one protein ([MaxQuant mapping](tool-mappings.md)). On PXD001819, 28,434 features of groups of several proteins are specific to their group and 2,189 are shared. | See the text below. | True for a proteotypic peptide (`PEP.IsProteotypic`); otherwise null: the report does not list the proteins a peptide maps to. `unique` is true for a proteotypic peptide of a group of one protein and false for a group of several; for a peptide of a group of one protein without the flag, null. | Not provided: CDAP infers no protein groups. | False when the peptide's sequence has several `ProteinName` values in the input. Otherwise null: one group's name does not say whether the peptide maps to proteins of other groups. On PXD071205 no sequence of the quantms input has two names, while the DIA-NN report has 244,231 shared features. `unique` is true when the sequence has one `ProteinName`, naming one protein: the proteins `ProteinName` lists, `;`-separated, are the mapping it is judged on. |
 | `quantification_unit_id` | Not implemented. | The FragPipe experiment. | Not implemented. | Not implemented. | Not implemented. |
 | `cv_params` | Not implemented. | Not implemented. | `EG.iRTPredicted`, when exported; `EG.iRTEmpirical` fills only the `irt` column. `EG.IsImputed` fills `identification_type` and `imputed_labels` instead. | Experiment type and PSM count. | Not implemented. |
 | `scan` | `MS/MS scan number`. Empty for match-between-runs rows. | From the matching PSM. | Not implemented: always empty. | Filled. | The `scan=` number in `Reference`, which only isobaric inputs carry. Empty for label-free inputs, whose `Reference` is a file name, and DIA-NN inputs, which have no `Reference`. |
@@ -253,8 +254,9 @@ of its own name, which no run view describes. Its
 `Indistinguishable Proteins` in `combined_protein.tsv` (only the lead without
 `--pg-file`). `unique` is true when the group has one member, and `Protein` and
 `Mapped Proteins` name that protein and no other group of `combined_protein.tsv`
-holds it, and the pepmap view lists those proteins for each converted
-peptidoform. `is_group_unique` is true when none of those proteins belongs to
+holds it; a decoy accession (`rev_`) in `Mapped Proteins` does not count for a
+target peptide, and `unique` is null without that column. The pepmap view lists
+those proteins for each converted peptidoform. `is_group_unique` is true when none of those proteins belongs to
 another group of `combined_protein.tsv`; null without `Mapped Proteins` or
 `--pg-file`.
 

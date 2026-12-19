@@ -291,8 +291,8 @@ This section shows how output columns from common search engines and pipelines m
 
     | MaxQuant column | QPX field | Notes |
     |---|---|---|
-    | `Protein IDs` | `pg_accessions` | Semicolon-separated → array |
-    | `Majority protein IDs` | `anchor_protein` | First accession of majority IDs |
+    | `Protein IDs` | `pg_accessions` | Semicolon-separated → array; a target group's `REV__` decoys are left out |
+    | `Majority protein IDs` | `anchor_protein` | First accession of majority IDs that is a member of the group |
     | `Protein names` | `pg_names` | Semicolon-separated → array |
     | `Gene names` | `gg_names` | Semicolon-separated → array |
     | `Sequence coverage [exp] [%]` | `sequence_coverage` | Coverage in the experiment |
