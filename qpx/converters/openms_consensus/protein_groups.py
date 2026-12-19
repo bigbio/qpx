@@ -18,11 +18,16 @@ def identification_identifier(identification) -> str:
 
 @dataclass
 class ProteinGroupIndex:
-    """Keep full memberships and every accession's possible groups."""
+    """Keep full memberships and every accession's possible groups.
+
+    ``groups_of`` holds, for the specificity of a peptide, the memberships of the groups of every input converted
+    together, as :func:`~qpx.converters.utils.protein_groups_of` gives them; by default ``by_accession``, those of these groups.
+    """
 
     by_membership: dict[frozenset[str], tuple[str, ...]] = field(default_factory=dict)
     by_accession: dict[str, set[frozenset[str]]] = field(default_factory=dict)
     by_identification: dict[str, ProteinGroupIndex] = field(default_factory=dict)
+    groups_of: dict[str, set[frozenset[str]]] = field(default_factory=dict)
 
     @classmethod
     def from_groups(cls, groups) -> ProteinGroupIndex:
@@ -35,6 +40,7 @@ class ProteinGroupIndex:
             index.by_membership.setdefault(key, tuple(group))
             for accession in key:
                 index.by_accession.setdefault(accession, set()).add(key)
+        index.groups_of = index.by_accession
         return index
 
     def resolve(self, accessions, identifier=None) -> tuple[str, ...] | None:

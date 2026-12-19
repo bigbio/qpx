@@ -229,6 +229,7 @@ def _record_columns(
     key = channels.column("_key").to_numpy()
     membership = [_membership_fields(k) for k in codes.keys]
     accessions = pa.array([members for members, _, _ in membership], schema.field("pg_accessions").type).take(key)
+    decoys = np.array([decoy for _, decoy, _ in membership])[key]
     first_parts = [raw.split(";", 1)[0].strip() for raw in codes.raws]
     anchors = pa.array(
         [
@@ -245,7 +246,9 @@ def _record_columns(
 
     def counts(name: str) -> pa.StructArray:
         struct_type = schema.field(name).type
-        return _structs(struct_type, *[pa.array(groups.column(f.name).to_numpy()[owner], f.type) for f in struct_type])
+        children = [pa.array(groups.column(f.name).to_numpy()[owner], f.type) for f in struct_type]
+        known = groups.column(f"{name}_known").to_numpy()[owner]
+        return pa.StructArray.from_arrays(children, fields=list(struct_type), mask=pa.array(decoys | ~known))
 
     return {
         "pg_accessions": accessions,
@@ -262,7 +265,7 @@ def _record_columns(
         ),
         "global_qvalue": channels.column("global_qvalue").combine_chunks(),
         "pg_qvalue": channels.column("pg_qvalue").combine_chunks(),
-        "is_decoy": pa.array([decoy for _, decoy, _ in membership]).take(key),
+        "is_decoy": pa.array(decoys),
         "contaminant": pa.array([contaminant for _, _, contaminant in membership]).take(key),
         "peptides": _lists(
             peptides_type,

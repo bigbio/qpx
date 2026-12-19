@@ -27,7 +27,14 @@ from qpx.converters.channel_labels import fraction_groups_from_sdrf
 from qpx.converters.openms_consensus.feature_adapter import evidence_accessions, is_decoy_hit, to_proforma
 from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex, identification_identifier, is_decoy_accession
 from qpx.converters.openms_consensus.protein_quant import fraction_group_units, quant_by_unit
-from qpx.converters.utils import canonical_accession, is_contaminant_accession, safe_float, uniprot_entry_name
+from qpx.converters.utils import (
+    canonical_accession,
+    group_unique,
+    is_contaminant_accession,
+    protein_groups_of,
+    safe_float,
+    uniprot_entry_name,
+)
 from qpx.core.protein_sequence import average_molecular_weight_kda
 
 _log = logging.getLogger(__name__)
@@ -40,9 +47,9 @@ class _ProteinMaps:
     """Peptide/feature/run evidence indexed by accession, with the inverse maps.
 
     ``acc_to_*`` power the per-group unions; ``pep_to_accs`` / ``feat_to_accs`` are
-    the inverse (peptide/feature -> the accessions it maps to) used to decide which
-    peptides/features are *unique* to a group (map only to proteins in it) — the
-    same ``unique_peptides`` policy the intensity rollup uses. ``acc_to_runs``
+    the inverse (peptide/feature -> the accessions it maps to), from which the counts
+    judge a peptide's specificity to its group as the feature view does and the
+    intensity rollup keeps the peptides that map only to proteins of the group. ``acc_to_runs``
     holds every run that can carry a row (quantified or identified);
     ``acc_to_psm_runs`` only the runs of the accession's own PSMs, its
     identification evidence.
@@ -147,8 +154,13 @@ def _is_contaminant(acc: str) -> bool:
     return is_contaminant_accession(acc)
 
 
-def _acc_str(acc) -> str:
+def _raw_acc(acc) -> str:
     return acc.decode() if isinstance(acc, bytes) else str(acc)
+
+
+def _acc_str(acc) -> str:
+    """A ProteinHit's accession as the views write it, so two spellings of one protein are one protein."""
+    return canonical_accession(_raw_acc(acc))
 
 
 def _protein_hit_meta(prot) -> tuple[dict[str, bool], dict[str, float], dict[str, str]]:
@@ -163,7 +175,7 @@ def _protein_hit_meta(prot) -> tuple[dict[str, bool], dict[str, float], dict[str
             acc_decoy[acc] = is_decoy_hit(hit)
         score = safe_float(hit.getScore())
         if score_is_qvalue and score is not None:
-            acc_qvalue[acc] = score
+            acc_qvalue[acc] = min(acc_qvalue.get(acc, score), score)
         gene = _GENE_RE.search(str(hit.getDescription() or ""))
         if gene:
             acc_gene[acc] = gene.group(1)
@@ -182,7 +194,7 @@ def _build_groups(prot) -> list[list[str]]:
     groups: list[list[str]] = []
     covered: set[str] = set()
     for grp in prot.getIndistinguishableProteins():
-        accs = [_acc_str(a) for a in grp.accessions]
+        accs = list(dict.fromkeys(_acc_str(a) for a in grp.accessions))
         if accs:
             groups.append(accs)
             covered.update(accs)
@@ -245,6 +257,18 @@ def _protein_properties(cm) -> dict[str, dict]:
     }
 
 
+def _entry_names(cm) -> dict[str, str]:
+    """The UniProt entry name of each protein, from its ``db|ACC|NAME`` accessions; none where they disagree."""
+    names: dict[str, set[str]] = defaultdict(set)
+    for prot in cm.getProteinIdentifications():
+        for hit in prot.getHits():
+            raw = _raw_acc(hit.getAccession())
+            name = uniprot_entry_name(raw)
+            if name:
+                names[canonical_accession(raw)].add(name)
+    return {acc: next(iter(found)) for acc, found in names.items() if len(found) == 1}
+
+
 def _merge_protein_ids(cm) -> tuple[dict[str, bool], dict[str, float], dict[str, str], list[list[str]]]:
     """Merge every ProteinIdentification's metadata + groups from the inference graph.
 
@@ -285,8 +309,25 @@ def _group_qvalue_and_genes(
     return (min(qvals) if qvals else None), genes
 
 
-def protein_group_maps(cm) -> tuple[ProteinGroupIndex, dict[tuple[str, ...], tuple[float | None, list[str] | None]]]:
+def dataset_groups_of(consensusxml_paths) -> dict[str, set[frozenset[str]]] | None:
+    """The memberships of the protein groups of every input, read from their headers.
+
+    None for a single input, whose own groups are all of them.
+    """
+    if len(consensusxml_paths) < 2:
+        return None
+    from qpx.converters.openms_consensus.streaming import StreamingConsensusMap
+
+    return protein_groups_of(group for path in consensusxml_paths for group in _merge_protein_ids(StreamingConsensusMap(path))[3])
+
+
+def protein_group_maps(
+    cm, groups_of=None
+) -> tuple[ProteinGroupIndex, dict[tuple[str, ...], tuple[float | None, list[str] | None]]]:
     """Group lookup by membership/source, plus group -> (global q-value, genes).
+
+    *groups_of*, from :func:`dataset_groups_of`, judges a peptide's specificity against the groups of every input
+    converted together rather than those of *cm* alone.
 
     Both come from one ``_merge_protein_ids`` pass. The second map lets the
     feature view carry the group's confidence and gene names: they were computed
@@ -296,6 +337,8 @@ def protein_group_maps(cm) -> tuple[ProteinGroupIndex, dict[tuple[str, ...], tup
     """
     _, acc_qvalue, acc_gene, groups = _merge_protein_ids(cm)
     group_map = ProteinGroupIndex.from_groups(groups)
+    if groups_of is not None:
+        group_map.groups_of = groups_of
     groups_by_identification: dict[str, list[list[str]]] = defaultdict(list)
     for prot in cm.getProteinIdentifications():
         identifier = identification_identifier(prot)
@@ -351,20 +394,27 @@ def pg_units_and_labels(map_info, sdrf_path, fraction_units=()) -> tuple[list[tu
     return sorted(set(fraction_units) | {(run,) for run in all_runs if run not in covered}), labels
 
 
-def _group_sequence_counts(accs, m: _ProteinMaps) -> tuple[set, set, dict]:
-    """Count all and group-unique peptide sequences and features."""
+def _group_sequence_counts(accs, m: _ProteinMaps, groups_of) -> tuple[set, set, dict]:
+    """Count all and group-specific peptide sequences and features.
+
+    Every identification of a protein of the group counts, assigned to a consensus feature or not. One is specific
+    to the group when none of the proteins it maps to is in another group, as the feature's ``is_group_unique``:
+    *groups_of* holds the memberships of every input's groups. The intensity rollup keeps its own policy.
+    """
     group_accs = set(accs)
     peptide_seqs: set[str] = set()
     feats: set[tuple] = set()
     for acc in accs:
         peptide_seqs |= m.acc_to_pep.get(acc, set())
         feats |= m.acc_to_feat.get(acc, set())
-    # total = every peptide/feature of the group; unique = those mapping only
-    # to proteins in this group (same policy as the intensity rollup).
+
+    def specific(mapped) -> bool:
+        return group_unique(mapped, group_accs, groups_of) is True
+
     n_pep_total = len(peptide_seqs)
     n_feat_total = len(feats)
-    n_pep_unique = sum(1 for p in peptide_seqs if m.pep_to_accs.get(p, set()).issubset(group_accs))
-    n_feat_unique = sum(1 for ft in feats if m.feat_to_accs.get(ft, set()).issubset(group_accs))
+    n_pep_unique = sum(1 for p in peptide_seqs if specific(m.pep_to_accs[p]))
+    n_feat_unique = sum(1 for ft in feats if specific(m.feat_to_accs[ft]))
     return (
         peptide_seqs,
         group_accs,
@@ -375,7 +425,7 @@ def _group_sequence_counts(accs, m: _ProteinMaps) -> tuple[set, set, dict]:
     )
 
 
-def _pg_group_fields(accs, m, acc_decoy, acc_qvalue, acc_gene, properties) -> dict:
+def _pg_group_fields(accs, m, acc_decoy, acc_qvalue, acc_gene, properties, names) -> dict:
     """Build protein identity, properties and confidence shared by all units."""
     anchor = accs[0]
     # Prefer the target_decoy meta; fall back to the accession prefix.
@@ -383,7 +433,7 @@ def _pg_group_fields(accs, m, acc_decoy, acc_qvalue, acc_gene, properties) -> di
     global_qvalue, genes = _group_qvalue_and_genes(accs, acc_qvalue, acc_gene)
     # Entry names from the ``db|ACC|NAME`` accessions, aligned with pg_accessions;
     # null unless every member has one, so a partial list never misaligns.
-    member_names = [uniprot_entry_name(a) for a in accs]
+    member_names = [names.get(a) for a in accs]
     pg_names = member_names if all(member_names) else None
     return {
         "pg_accessions": [canonical_accession(a) for a in accs],
@@ -430,11 +480,13 @@ def build_pg_records(
     protein_quant = protein_quant or {}
     reported_units = {key[1] for key in protein_quant}
     acc_decoy, acc_qvalue, acc_gene, groups = _merge_protein_ids(cm)
+    groups_of = protein_groups_of(groups)
     properties = _protein_properties(cm)
+    names = _entry_names(cm)
     records: list[dict] = []
     for accs in groups:
-        peptide_seqs, group_accs, counts = _group_sequence_counts(accs, m)
-        group_fields = _pg_group_fields(accs, m, acc_decoy, acc_qvalue, acc_gene, properties)
+        peptide_seqs, group_accs, counts = _group_sequence_counts(accs, m, groups_of)
+        group_fields = _pg_group_fields(accs, m, acc_decoy, acc_qvalue, acc_gene, properties, names)
         # Only the quantification units where this group was identified or
         # quantified — not every unit. A group with no attributable run gets no row.
         group_runs: set[str] = set()

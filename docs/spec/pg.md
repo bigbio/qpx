@@ -80,11 +80,11 @@ A `pg` row is an **analyte**: the quantified unit is the protein group *as a who
 
 | Field | Description | Type | Required |
 |-------|-------------|------|----------|
-| `peptide_counts` | Peptide sequence counts for this protein group in this file | `struct` | No |
-| `peptide_counts.unique_sequences` | Number of peptide sequences unique to this protein group within this file | `int` | -- |
+| `peptide_counts` | Peptide sequence counts for this protein group in this file; null when the producer's evidence does not tell how many of its peptides are specific to the group | `struct` | No |
+| `peptide_counts.unique_sequences` | Number of peptide sequences specific to this protein group: none of the proteins a sequence maps to is in another protein group of the dataset, as for `feature.is_group_unique`. MaxQuant, FragPipe and CDAP give another count; see [converter coverage](converter-coverage.md) | `int` | -- |
 | `peptide_counts.total_sequences` | Total number of peptide sequences identified for this protein group in this file | `int` | -- |
-| `feature_counts` | Peptide feature counts (peptide-charge combinations) for this protein group | `struct` | No |
-| `feature_counts.unique_features` | Number of unique peptide features specific to this protein group within this file | `int` | -- |
+| `feature_counts` | Peptide feature counts (peptidoform-charge combinations) for this protein group; null, on its own, when the producer's evidence does not tell how many of its features are specific to the group | `struct` | No |
+| `feature_counts.unique_features` | Number of peptide features specific to this protein group, as `unique_sequences` | `int` | -- |
 | `feature_counts.total_features` | Total number of peptide features identified for this protein group in this file | `int` | -- |
 
 ### Quality
@@ -244,7 +244,7 @@ The following names are commonly used in `additional_intensities` for the PG vie
 | `genes_normalize_intensity` | DIA-NN 1.8 | Normalised gene-group quantity |
 | `ratio_h_l` | MaxQuant, OpenMS (SILAC) | Heavy-to-light protein ratio, on the `SILAC heavy` row |
 | `ratio_h_l_normalized` | MaxQuant, OpenMS (SILAC) | Normalised heavy-to-light ratio, on the `SILAC heavy` row |
-| `unnormalized_unique_peptide_sum` | OpenMS consensusXML | Sum of the group's unique peptides, beside OpenMS' own protein abundance |
+| `unnormalized_unique_peptide_sum` | OpenMS consensusXML | Sum of the group's peptides that map only to its proteins (quantms' `unique_peptides`), beside OpenMS' own protein abundance; unlike `peptide_counts.unique_sequences`, a peptide whose proteins two groups both hold is summed in both groups |
 | `reporter_intensity` | MaxQuant (TMT/iTRAQ) | Raw reporter-ion intensity |
 | `reporter_intensity_corrected` | MaxQuant (TMT/iTRAQ) | Isotope-purity-corrected reporter intensity |
 | `normalized_abundance`, `scaled_abundance` | Proteome Discoverer | `Abundances (Normalized)` and `Abundances (Scaled)` of the file group and channel |

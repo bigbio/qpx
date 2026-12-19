@@ -238,3 +238,27 @@ def test_without_the_proteotypic_flag_a_one_protein_group_leaves_unique_unknown(
         results[name] = _features(out, path)[0]["unique"]
 
     assert results == {"single": None, "several": False}
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ((True, True), {"unique_sequences": 2, "total_sequences": 2}),
+        ((True, False), None),
+        ((True, None), None),
+        (None, None),
+    ],
+)
+def test_pg_counts_specific_peptides_only_when_every_peptide_is_proteotypic(tmp_path, flags, expected):
+    """A peptide that is not proteotypic may still map to members of its group alone, so the group's count of
+    specific peptides is unknown unless every peptide of the group is proteotypic."""
+    report = pd.read_csv(_REPORT, sep="\t", nrows=2, low_memory=False, decimal=",")
+    report["PG.ProteinAccessions"] = report["PG.ProteinGroups"] = "P12345;P67890"
+    report["R.FileName"] = report["R.FileName"].iloc[0]
+    report["PEP.StrippedSequence"] = ["PEPTIDEAK", "PEPTIDEBK"]
+    report = report.drop(columns="PEP.IsProteotypic") if flags is None else report.assign(**{"PEP.IsProteotypic": list(flags)})
+    path = tmp_path / "report.tsv"
+    report.to_csv(path, sep="\t", index=False)
+    SpectronautConverter(report_path=str(path)).convert_pg(output_folder=str(tmp_path), output_prefix="sn")
+    (row,) = pq.read_table(tmp_path / "sn.pg.parquet").to_pylist()
+    assert row["peptide_counts"] == expected

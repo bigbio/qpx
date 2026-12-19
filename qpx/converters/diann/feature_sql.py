@@ -7,7 +7,7 @@ from typing import Optional
 import pyarrow as pa
 
 from qpx.converters.diann.base_adapter import decoy_protein_group_sql, run_name_sql
-from qpx.converters.diann.group_specificity import group_join_sql, specificity_selects
+from qpx.converters.diann.group_specificity import build_group_specificity_sql, group_join_sql, specificity_selects
 from qpx.core.sql import sql_build, validate_identifier
 
 # Score mappings: (DIA-NN column, output score name, higher_better)
@@ -288,6 +288,8 @@ def _qvalue_filter_sql(qvalue_threshold: Optional[float], qv_col: str | None) ->
     """Build the opt-in precursor q-value filter."""
     qvalue_filter = ""
     if qvalue_threshold is not None:
+        if qv_col is None:
+            raise ValueError("qvalue_threshold requires the DIA-NN report column Q.Value")
         qvalue_filter = sql_build(
             "AND r.$qv_col < $qv_threshold",
             qv_col=validate_identifier(qv_col),
@@ -295,6 +297,13 @@ def _qvalue_filter_sql(qvalue_threshold: Optional[float], qv_col: str | None) ->
         )
 
     return qvalue_filter
+
+
+def register_group_specificity(conn, resolved: dict, report_cols: set[str], qvalue_threshold: Optional[float]) -> None:
+    """Register ``group_specificity`` over the target rows the precursor q-value cutoff keeps, for the feature and pg views."""
+    qvalue_filter = _qvalue_filter_sql(qvalue_threshold, resolved.get("precursor_qvalue"))
+    decoy = decoy_flag_sql(resolved, "decoy" in resolved)
+    conn.execute(build_group_specificity_sql(resolved, report_cols, f"{qvalue_filter} AND NOT {decoy}"))
 
 
 def decoy_flag_sql(resolved: dict, has_decoy_col: bool) -> str:
@@ -426,8 +435,6 @@ def _build_batch_sql(
     r = resolved
     run_col = r["run_file_name"]
     qv_col = r.get("precursor_qvalue")
-    if qvalue_threshold is not None and qv_col is None:
-        raise ValueError("qvalue_threshold requires the DIA-NN report column Q.Value")
     pg_col = r["pg_accessions"]
     # Decoy rows get the DECOY_ accessions of their pg decoy group.
     pg_group = f'r."{pg_col}"'

@@ -99,6 +99,9 @@ _GROUP_COPY_BYTES_PER_BYTE = 2
 # 1.2 GiB on four threads, 2.4 s and 2.8 GiB on 24).
 _GZIP_COPY_THREADS = 4
 
+# Protein identifiers, text even when every value of a column is digits (a custom FASTA's numeric ids).
+_TEXT_COLUMNS = ("Protein.Group", "Protein.Ids", "Protein.Names", "Genes")
+
 # Raw-file extensions stripped from a report ``Run`` to give ``run_file_name``.
 
 
@@ -139,11 +142,17 @@ def _copy_tsv(conn: duckdb.DuckDBPyConnection, path: str, copy: str) -> None:
     if capped:
         conn.execute(sql_build("SET threads=$val", val=str(_GZIP_COPY_THREADS)))
     try:
+        source = sql_build(
+            "read_csv_auto('$path', delim='\t', header=true, auto_detect=true, null_padding=true", path=escape_path(path)
+        )
+        columns = {row[0] for row in conn.execute(sql_build("DESCRIBE SELECT * FROM $source)", source=source)).fetchall()}
+        text = [f"'{column}': 'VARCHAR'" for column in _TEXT_COLUMNS if column in columns]
+        if text:
+            source += f", types={{{', '.join(text)}}}"
         conn.execute(
             sql_build(
-                "COPY (SELECT * FROM read_csv_auto('$path', delim='\t', header=true, auto_detect=true, "
-                "null_padding=true)) TO '$copy' (FORMAT parquet, PRESERVE_ORDER true)",
-                path=escape_path(path),
+                "COPY (SELECT * FROM $source)) TO '$copy' (FORMAT parquet, PRESERVE_ORDER true)",
+                source=source,
                 copy=escape_path(copy),
             )
         )

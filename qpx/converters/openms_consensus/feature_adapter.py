@@ -431,21 +431,21 @@ def feature_map_info(cm) -> dict[int, tuple[str, str]]:
 def _group_specificity(accessions, group, group_map) -> tuple[bool | None, bool | None]:
     """``unique`` and ``is_group_unique`` of evidence on *accessions* in its resolved *group*.
 
-    It is specific to the group when none of its proteins is in another group of the whole consensusXML; a run's
-    own inference resolves the group but may place an evidence protein in no group of its own. Proteins count
-    as distinct accessions.
+    It is specific to the group when none of its proteins is in another group of the inputs converted together; a
+    run's own inference resolves the group but may place an evidence protein in no group of its own. Proteins are
+    the distinct accessions the views write.
     """
     if not group:
         return None, None
-    specific = group_unique(accessions, group, group_map.by_accession)
-    one_protein = len(group) == 1 and len({canonical_accession(acc) for acc in accessions}) == 1
+    specific = group_unique(accessions, set(group), group_map.groups_of)
+    one_protein = len(group) == 1 and len(accessions) == 1
     return one_protein and specific is not False, specific
 
 
 def evidence_accessions(hit) -> set[str]:
     """The proteins of *hit*'s evidence; a target hit (``target+decoy`` included) does not come from its decoys."""
     accessions = {ev.getProteinAccession() for ev in hit.getPeptideEvidences()}
-    accessions = {acc.decode() if isinstance(acc, bytes) else acc for acc in accessions if acc}
+    accessions = {canonical_accession(acc.decode() if isinstance(acc, bytes) else acc) for acc in accessions if acc}
     if is_decoy_hit(hit):
         return accessions
     return {acc for acc in accessions if not is_decoy_accession(acc) and not DECOY_SUFFIX.search(acc)}
