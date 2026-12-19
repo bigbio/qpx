@@ -23,7 +23,7 @@ from qpx.converters.fragpipe.isobaric import channel_intensities, ms1_additional
 from qpx.converters.fragpipe.pg_adapter import normalize_run_name, require_label_free, resolve_experiment_runs
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.ptm import compute_precursor_mz
-from qpx.converters.utils import group_unique, protein_groups_of, safe_float
+from qpx.converters.utils import peptide_specificity, protein_groups_of, safe_float
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build
 from qpx.writers.feature import FeatureWriter
@@ -520,7 +520,7 @@ class FragPipeFeatureAdapter(BaseConverter):
         if mapped is not None and not is_decoy_accession(protein_raw):
             # A decoy protein holding a target peptide's sequence is not a protein it comes from.
             mapped = [accession for accession in mapped if not accession.startswith(DECOY_PREFIXES)]
-        specific = group_unique(mapped, members, self._groups_of)
+        unique, specific = peptide_specificity(mapped, members, self._groups_of)
 
         # Gene
         gene_raw = row.get(r.get("gg_names", "Gene"), "")
@@ -545,7 +545,7 @@ class FragPipeFeatureAdapter(BaseConverter):
                 "compensation_voltage": compensation_voltage,
                 "pg_accessions": _pg_proteins(members),
                 "anchor_protein": anchor_protein,
-                "unique": len(members) == 1 and len(mapped) == 1 and specific is not False if mapped is not None else None,
+                "unique": unique,
                 "is_group_unique": specific,
                 "gg_names": gg_names,
             },

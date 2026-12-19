@@ -663,6 +663,67 @@ def test_a_decoy_protein_holding_a_target_peptide_leaves_it_unique(tmp_path):
     assert (row["unique"], row["is_group_unique"]) == (True, True)
 
 
+def test_contaminant_accessions_stay_distinct_across_views(tmp_path):
+    from qpx.converters.fragpipe.converter import FragPipeConverter
+
+    target, contaminant = "sp|P60712|ACTB_BOVIN", "contam_sp|P60712|ACTB_BOVIN"
+    ion = tmp_path / "combined_ion.tsv"
+    ion.write_text(
+        "Peptide Sequence\tProtein\tMapped Proteins\tM/Z\tCharge\tAssigned Modifications\texpA Intensity\n"
+        f"PEPTIDEK\t{contaminant}\t{target}\t500.0\t2\t\t1000\n"
+    )
+    protein = tmp_path / "combined_protein.tsv"
+    protein.write_text(f"Protein\tIndistinguishable Proteins\texpA Total Intensity\n{target}\t\t700\n{contaminant}\t\t1000\n")
+    psm = tmp_path / "psm.tsv"
+    psm.write_text(
+        "Spectrum\tPeptide\tCharge\tAssigned Modifications\tCalculated M/Z\tProtein\tMapped Proteins\n"
+        f"run_A.00500.00500.2\tPEPTIDEK\t2\t\t500.0\t{contaminant}\t{target}\n"
+    )
+    out = tmp_path / "out"
+    FragPipeConverter(output_directory=out).convert(
+        ion_file=ion, psm_file=psm, pg_file=protein, experiment_to_runs={"expA": ["run_A"]}, output_prefix="fp"
+    )
+
+    (feature,) = pq.read_table(out / "fp.feature.parquet").to_pylist()
+    (hit,) = pq.read_table(out / "fp.psm.parquet").to_pylist()
+    (mapping,) = pq.read_table(out / "fp.pepmap.parquet").to_pylist()
+    pg = pq.read_table(out / "fp.pg.parquet").to_pylist()
+    assert sorted((row["anchor_protein"], row["pg_accessions"]) for row in pg) == [
+        ("P60712", ["P60712"]),
+        ("contam_P60712", ["contam_P60712"]),
+    ]
+    assert feature["anchor_protein"] == "contam_P60712"
+    assert [protein["accession"] for protein in feature["pg_accessions"]] == ["contam_P60712"]
+    assert (feature["unique"], feature["is_group_unique"]) == (False, False)
+    assert hit["protein_accessions"] == ["contam_P60712", "P60712"]
+    assert [protein["accession"] for protein in mapping["pg_accessions"]] == ["contam_P60712", "P60712"]
+
+
+def test_missing_mapped_proteins_does_not_hide_known_nonunique_groups(tmp_path):
+    from qpx.converters.fragpipe.converter import FragPipeConverter
+
+    ion = tmp_path / "combined_ion.tsv"
+    ion.write_text(
+        "Peptide Sequence\tProtein\tM/Z\tCharge\tAssigned Modifications\texpA Intensity\n"
+        "LONEK\tP1\t400.0\t2\t\t800\n"
+        "MULTIK\tP2\t450.0\t2\t\t700\n"
+        "OTHERK\tP3\t500.0\t2\t\t600\n"
+    )
+    protein = tmp_path / "combined_protein.tsv"
+    protein.write_text("Protein\tIndistinguishable Proteins\texpA Total Intensity\nP1\t\t800\nP2\tP1\t700\nP3\t\t600\n")
+    out = tmp_path / "out"
+    FragPipeConverter(output_directory=out).convert(
+        ion_file=ion, pg_file=protein, experiment_to_runs={"expA": ["run_A"]}, output_prefix="fp"
+    )
+
+    rows = pq.read_table(out / "fp.feature.parquet").to_pylist()
+    assert {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in rows} == {
+        "LONEK": (False, None),
+        "MULTIK": (False, None),
+        "OTHERK": (None, None),
+    }
+
+
 def test_isobaric_sdrf_is_refused(tmp_path):
     """combined_ion/combined_protein hold MS1 intensities; for a TMT SDRF they must not
     be written as the label-free quantity."""

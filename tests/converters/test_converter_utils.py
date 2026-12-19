@@ -253,6 +253,7 @@ class TestStripUniprotPrefix:
             ("XXX_sp|P04066|FUCO_HUMAN", "XXX_P04066"),  # the MS-GF+ and andes decoy marker
             ("CONTAM_sp|CONTAM_P02768|N", "CONTAM_P02768"),  # the marker is not doubled
             ("sp|Cont_Q7SIH1|A2MG_BOVIN", "Cont_Q7SIH1"),  # the quantms contaminant marker
+            ("contam_sp|P60712|ACTB_BOVIN", "contam_P60712"),  # the FragPipe contaminant marker
             ("sp|MYPROT1|X_HUMAN", "sp|MYPROT1|X_HUMAN"),  # not a UniProtKB accession -> verbatim
             ("tr|A9ET61|A9ET61_SORC5_rev", "tr|A9ET61|A9ET61_SORC5_rev"),  # a decoy suffix keeps it apart from the target
             ("CONTAM_sp|CONTAM_P1|N", "CONTAM_sp|CONTAM_P1|N"),
