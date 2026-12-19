@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
 import numpy as np
 
@@ -39,6 +40,8 @@ _ANDES_PURITY = "precursor_purity"
 # whether its apex coincides become cv parameters.
 _ANDES_MBR_SCORES = ("quant_q", "quantity_se")
 _ANDES_MBR_PARAMS = ("claimed_by", "claim_co_apex")
+Specificity = Callable[[dict], tuple[bool | None, bool | None]]
+RowFix = Callable[[dict], dict]
 
 
 def _msnet_row(row: dict) -> dict:
@@ -217,21 +220,18 @@ def _andes_mbr_entries(row: dict) -> tuple[list[dict], list[dict]]:
     return scores, params
 
 
-def _andes_specificity(row: dict) -> dict:
-    """``unique`` and ``is_group_unique`` of an andes feature.
-
-    Where andes inferred the feature's protein group (``pg_global_qvalue`` holds the group's
-    q-value), its ``unique`` says that no other group shares the peptide, which is
-    ``is_group_unique``; ``unique`` also asks for a group of one protein. Without a group, andes
-    writes whether the peptide maps to one protein, and its group specificity is unknown.
-    """
+def _andes_specificity(row: dict, specificity: Specificity | None) -> None:
+    """Keep andes' group flag separately and use the conversion's PSM evidence for grouped targets."""
+    row["is_group_unique"] = None
     if row.get("pg_global_qvalue") is None:
-        return {"unique": row.get("unique"), "is_group_unique": None}
-    specific = row.get("unique")
-    return {"unique": specific and len(row.get("pg_accessions") or []) == 1, "is_group_unique": specific}
+        # Without a group, andes' unique already means the peptide maps to one protein.
+        return
+    if (original := row.get("unique")) is not None:
+        row["cv_params"] = [*(row.get("cv_params") or []), {"cv_name": "andes_group_unique", "cv_value": str(original).lower()}]
+    row["unique"], row["is_group_unique"] = specificity(row) if specificity is not None and not row["is_decoy"] else (None, None)
 
 
-def _andes_feature_row(row: dict) -> dict:
+def _andes_feature_row(row: dict, specificity: Specificity | None) -> dict:
     """An andes feature row in the fields of the current specification.
 
     andes writes one modification entry per site, its own group specificity as ``unique`` and,
@@ -249,8 +249,8 @@ def _andes_feature_row(row: dict) -> dict:
         identification_type=_ANDES_IDENTIFICATION_TYPES.get(fixed.pop("evidence_type", None)),
         match_qvalue=fixed.pop("transfer_q", None),
         **_andes_quant_fields(fixed),
-        **_andes_specificity(row),
     )
+    _andes_specificity(fixed, specificity)
     return fixed
 
 
@@ -262,7 +262,7 @@ def _andes_pg_row(row: dict) -> dict:
     return {**row, "additional_scores": [{**score, "score_name": normalize_score_name(score["score_name"])} for score in scores]}
 
 
-def _row_fix(view: str, footer: dict[bytes, bytes]) -> Callable[[dict], dict] | None:
+def _row_fix(view: str, footer: dict[bytes, bytes], specificity: Specificity | None) -> RowFix | None:
     """The producer fix of the *view* rows of a file, or None.
 
     The andes fixes apply to the files andes wrote; a file ``qpxc convert andes`` wrote, whose
@@ -270,7 +270,7 @@ def _row_fix(view: str, footer: dict[bytes, bytes]) -> Callable[[dict], dict] | 
     """
     creator = footer.get(b"creator")
     if creator == b"andes" and footer.get(b"software_provider") != b"qpx":
-        return {"feature": _andes_feature_row, "pg": _andes_pg_row}.get(view)
+        return {"feature": partial(_andes_feature_row, specificity=specificity), "pg": _andes_pg_row}.get(view)
     if view != "pg":
         return None
     if creator == b"diann":

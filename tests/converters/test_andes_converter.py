@@ -182,7 +182,7 @@ def test_the_reporter_scan_level_and_purity_take_their_fields(converted):
     assert [row["quant_scan"] for row in features] == [row["scan"] for row in features]
     assert {row["quant_ms_level"] for row in features} == {2}
     assert features[0]["parent_ion_fraction"] == pytest.approx(0.9783, abs=1e-4)
-    assert {row["cv_params"] is None for row in features} == {True}
+    assert features[0]["cv_params"] == [{"cv_name": "andes_group_unique", "cv_value": "false"}]
     assert "precursor_purity" not in {s["score_name"] for row in features for s in row["additional_scores"]}
 
 
@@ -210,8 +210,8 @@ def test_a_feature_transferred_from_another_run_names_no_psm(tmp_path):
     assert features[0]["cv_params"] == [
         {"cv_name": "claimed_by", "cv_value": "PEPTIDEK/2"},
         {"cv_name": "claim_co_apex", "cv_value": "false"},
+        {"cv_name": "andes_group_unique", "cv_value": "false"},
     ]
-    assert {row["cv_params"] is None for row in features[1:]} == {True}
     assert [index for index, row in enumerate(_psms(out)) if row["feature_id"] is not None] == [5, 6, 7, 8, 9]
 
 
@@ -305,29 +305,48 @@ def test_cli_converts(tmp_path):
     assert {"andes.psm.parquet", "andes.feature.parquet", "andes.pg.parquet", "andes.dataset.parquet"} <= names
 
 
-def test_unique_asks_for_a_group_of_one_protein_and_is_group_unique_takes_andes_unique(tmp_path):
-    """andes writes unique for a peptide no other group shares; without a group, for one protein."""
-    table = pq.read_table(ANDES / "quantms.feature.parquet")
-    groups = table.column("pg_accessions").to_pylist()
-    groups[1] = groups[1] + groups[0]
-    table = table.set_column(
-        table.schema.get_field_index("pg_accessions"), "pg_accessions", pa.array(groups, table.schema.field("pg_accessions").type)
+@pytest.mark.parametrize(
+    ("extra_accession", "psm_decoy", "expected"),
+    [
+        pytest.param("P49448", False, (False, True), id="protein-outside-reported-groups"),
+        pytest.param("XXX_sp|P49448|DHE4_HUMAN", False, (True, True), id="decoy-accession"),
+        pytest.param("sp|CONTAM_P00367|CONTAM_DHE3_HUMAN", False, (False, True), id="contaminant-copy"),
+        pytest.param("O00541", False, (False, False), id="protein-in-another-reported-group"),
+        pytest.param("P49448", True, (None, None), id="no-target-psm"),
+    ],
+)
+def test_specificity_of_a_transferred_feature_uses_target_psms_and_reported_groups(
+    tmp_path, extra_accession, psm_decoy, expected
+):
+    """A transferred feature uses PSMs of its I/L-folded sequence, including hits it does not link to."""
+    source = pq.read_table(ANDES / "quantms.feature.parquet").slice(0, 1)
+    feature = {**source.to_pylist()[0], "psm_ids": None, "id_run_file_name": None}
+    feature_table = pa.Table.from_pylist([feature], schema=source.schema).append_column(
+        "evidence_type", pa.array(["transfer_ms2"])
     )
-    qvalues = table.column("pg_global_qvalue").to_pylist()
-    qvalues[2] = None
-    table = table.set_column(
-        table.schema.get_field_index("pg_global_qvalue"), "pg_global_qvalue", pa.array(qvalues, pa.float64())
+    source = pq.read_table(ANDES / "psms.parquet").slice(3, 1)
+    psm = source.to_pylist()[0]
+    protein = psm["protein_accessions"][0]
+    psm.update(sequence="LSATGR", peptidoform="[UNIMOD:2016]-LSATGR", is_decoy=psm_decoy)
+    second = {**psm, "protein_accessions": [{**protein, "accession": extra_accession}], "scan": psm["scan"] + 1}
+    second["spectrum_reference"] = psm["spectrum_reference"].rsplit("=", 1)[0] + f"={second['scan']}"
+    psm["protein_accessions"] = [protein, {**protein, "accession": "P00367"}]
+    psms = pa.Table.from_pylist([psm, second], schema=source.schema)
+    out = AndesConverter().convert(
+        _bundle(tmp_path, {"quantms.feature.parquet": feature_table, "psms.parquet": psms}), tmp_path / "out"
     )
+    (row,) = pq.read_table(out / "andes.feature.parquet").to_pylist()
+    assert (row["unique"], row["is_group_unique"]) == expected
+    assert row["cv_params"] == [{"cv_name": "andes_group_unique", "cv_value": "false"}]
+    assert {row["feature_id"] for row in _psms(out)} == {None}
+
+
+def test_specificity_without_a_group_keeps_andes_protein_uniqueness(tmp_path):
+    source = pq.read_table(ANDES / "quantms.feature.parquet").slice(1, 1)
+    table = pa.Table.from_pylist([{**source.to_pylist()[0], "pg_global_qvalue": None}], schema=source.schema)
     out = AndesConverter().convert(_bundle(tmp_path, {"quantms.feature.parquet": table}), tmp_path / "out")
-    features = pq.read_table(out / "andes.feature.parquet", columns=["unique", "is_group_unique"]).to_pylist()
-    assert [(row["unique"], row["is_group_unique"]) for row in features] == [
-        (False, False),  # shared with another group, assigned to a group of one protein
-        (False, True),  # specific to a group of two proteins
-        (True, None),  # no group: andes says it maps to one protein
-        (True, True),
-        (True, True),
-        (False, False),
-    ]
+    (row,) = pq.read_table(out / "andes.feature.parquet").to_pylist()
+    assert (row["unique"], row["is_group_unique"], row["cv_params"]) == (True, None, None)
 
 
 def test_migrating_a_converted_dataset_keeps_its_features(tmp_path):
@@ -344,11 +363,10 @@ def test_migrating_a_converted_dataset_keeps_its_features(tmp_path):
     table = table.append_column("transfer_q", pa.array([None, 0.004, None, None, 0.012, None], pa.float64()))
     out = AndesConverter().convert(_bundle(tmp_path, {"quantms.feature.parquet": table}), tmp_path / "out")
     migrate_dataset(out, tmp_path / "again")
-    columns = ["feature_id", "unique", "is_group_unique", "identification_type", "match_qvalue"]
+    columns = ["feature_id", "unique", "is_group_unique", "identification_type", "match_qvalue", "cv_params"]
     once = pq.read_table(out / "andes.feature.parquet", columns=columns).sort_by("feature_id").to_pylist()
     twice = pq.read_table(tmp_path / "again" / "andes.feature.parquet", columns=columns).sort_by("feature_id").to_pylist()
     assert twice == once
-    assert {(row["unique"], row["is_group_unique"]) for row in once} == {(False, False), (False, True), (True, True)}
     assert sorted(row["match_qvalue"] for row in once if row["match_qvalue"] is not None) == pytest.approx([0.004, 0.012])
 
 
@@ -357,6 +375,11 @@ def test_migrate_warns_that_the_feature_psm_ids_are_dropped(tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger="qpx.transforms.migrate"):
         migrate_dataset(ANDES, tmp_path / "migrated")
     assert "6 features of quantms.feature.parquet name their PSMs in psm_ids" in caplog.text
+    features = pq.read_table(tmp_path / "migrated" / "quantms.feature.parquet").to_pylist()
+    assert {(row["unique"], row["is_group_unique"]) for row in features} == {(None, None)}
+    assert [row["cv_params"] for row in features] == [
+        [{"cv_name": "andes_group_unique", "cv_value": value}] for value in ("false", "true", "true", "true", "true", "false")
+    ]
 
 
 def test_migrate_gives_andes_rows_one_modification_entry_and_snake_case_scores(tmp_path):
