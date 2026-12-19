@@ -2,7 +2,7 @@
 
 Tests cover:
 - MaxQuantPgAdapter._extract_protein_names / _extract_gene_names
-- MaxQuantFeatureAdapter._detect_pg_columns / _build_pg_lookup / _lookup_pg_metadata
+- MaxQuantFeatureAdapter._detect_pg_columns / _build_pg_lookup / _lookup_pg_entry
 """
 
 import pandas as pd
@@ -10,7 +10,7 @@ import pytest
 
 from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
-from qpx.converters.utils import canonical_accession, parse_uniprot_id
+from qpx.converters.utils import canonical_accession, group_unique, parse_uniprot_id, protein_groups_of
 from qpx.core.files import run_file_stem
 
 
@@ -22,6 +22,7 @@ from qpx.core.files import run_file_stem
         ("file:///data/run.part.1.mzXML", "run.part.1"),
         (r"C:\data\run.part.1.wiff", "run.part.1"),
         ("run.part.1.dia", "run.part.1"),
+        ("/data/run.part.1.mgf.gz", "run.part.1"),
         ("run.part.1", "run.part.1"),
         ("A549_R1_S2-A1_1_10090.d", "A549_R1_S2-A1_1_10090"),
         ("A549_R1_S2-A1_1_10090.d.zip", "A549_R1_S2-A1_1_10090"),
@@ -89,8 +90,9 @@ class TestDetectPgColumns:
     def test_alternative_columns(self):
         df = pd.DataFrame({"Majority protein IDs": ["P1"], "q-value": [0.01], "Gene Names": ["TP53"]})
         acc, qval, gene = MaxQuantFeatureAdapter._detect_pg_columns(df)
-        if acc != "Majority protein IDs":
-            raise AssertionError(f"Expected 'Majority protein IDs', got {acc!r}")
+        # Majority protein IDs is a subset of the members, so it does not stand in for Protein IDs
+        if acc is not None:
+            raise AssertionError(f"Expected None, got {acc!r}")
         if qval != "q-value":
             raise AssertionError(f"Expected 'q-value', got {qval!r}")
         if gene != "Gene Names":
@@ -108,7 +110,7 @@ class TestDetectPgColumns:
 
 
 # ---------------------------------------------------------------------------
-# MaxQuantFeatureAdapter._build_pg_lookup / _lookup_pg_metadata
+# MaxQuantFeatureAdapter._build_pg_lookup / _lookup_pg_entry
 # ---------------------------------------------------------------------------
 
 
@@ -190,7 +192,8 @@ class TestLookupPgMetadata:
         )
         with MaxQuantFeatureAdapter() as adapter:
             maps = adapter._build_pg_lookup(df, "Protein IDs", "Q-value", "Gene names")
-            qvalue, genes = adapter._lookup_pg_metadata(maps, ["P1", "P3"], "P1")
+            entry = adapter._lookup_pg_entry(maps, ["P1", "P3"], "P1")
+        qvalue, genes = entry["qvalue"], entry["genes"]
         if qvalue != 0.20:
             raise AssertionError(f"Expected 0.20 for the {{P1,P3}} membership, got {qvalue!r}")
         if genes != ["GENEB"]:
@@ -207,7 +210,8 @@ class TestLookupPgMetadata:
         with MaxQuantFeatureAdapter() as adapter:
             maps = adapter._build_pg_lookup(df, "Protein IDs", "Q-value", "Gene names")
             # Membership doesn't match any group, but leader P3 is unambiguous.
-            qvalue, genes = adapter._lookup_pg_metadata(maps, ["P3"], "P3")
+            entry = adapter._lookup_pg_entry(maps, ["P3"], "P3")
+        qvalue, genes = entry["qvalue"], entry["genes"]
         if qvalue != 0.05 or genes != ["GENEB"]:
             raise AssertionError(f"Expected unambiguous leader fallback, got {(qvalue, genes)!r}")
 
@@ -247,8 +251,10 @@ class TestStripUniprotPrefix:
             ("P55011", "P55011"),  # bare accession untouched
             ("CON__P1", "CON__P1"),  # contaminant prefix, no sp|/tr| -> verbatim
             ("REV__sp|P55011|N", "REV__P55011"),  # the decoy marker stays on the bare accession
+            ("XXX_sp|P04066|FUCO_HUMAN", "XXX_P04066"),  # the MS-GF+ and andes decoy marker
             ("CONTAM_sp|CONTAM_P02768|N", "CONTAM_P02768"),  # the marker is not doubled
             ("sp|Cont_Q7SIH1|A2MG_BOVIN", "Cont_Q7SIH1"),  # the quantms contaminant marker
+            ("contam_sp|P60712|ACTB_BOVIN", "contam_P60712"),  # the FragPipe contaminant marker
             ("sp|MYPROT1|X_HUMAN", "sp|MYPROT1|X_HUMAN"),  # not a UniProtKB accession -> verbatim
             ("tr|A9ET61|A9ET61_SORC5_rev", "tr|A9ET61|A9ET61_SORC5_rev"),  # a decoy suffix keeps it apart from the target
             ("CONTAM_sp|CONTAM_P1|N", "CONTAM_sp|CONTAM_P1|N"),
@@ -302,3 +308,20 @@ def test_is_contaminant_accession(accession, expected):
     from qpx.converters.utils import is_contaminant_accession
 
     assert is_contaminant_accession(accession) is expected
+
+
+@pytest.mark.parametrize(
+    ("mapped", "members", "expected"),
+    [
+        (["P1", "P2"], ["P1", "P2"], False),  # its proteins are exactly its group, but P2 is also in [P2, P3]
+        (["P1"], ["P1", "P2"], True),
+        (["P1", "P9"], ["P1", "P2"], True),  # P9 is in no group
+        (["P4"], ["P4"], False),  # a one-protein group that shares P4 with [P4, P5]
+        (None, ["P1", "P2"], None),
+        (["P1"], [], None),
+    ],
+)
+def test_group_unique_keeps_groups_that_share_a_protein_apart(mapped, members, expected):
+    """A protein in the peptide's group and in another group makes the peptide not specific to its group."""
+    groups_of = protein_groups_of([["P1", "P2"], ["P2", "P3"], ["P4"], ["P4", "P5"]])
+    assert group_unique(mapped, members, groups_of) is expected

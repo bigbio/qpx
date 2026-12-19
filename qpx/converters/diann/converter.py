@@ -11,7 +11,8 @@ from qpx._version import __version__
 from qpx.converters.base import resolve_columns
 from qpx.converters.diann.base_adapter import copy_report, fit_to_limit, report_batch_rows
 from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
-from qpx.converters.diann.pg_adapter import DiannPgAdapter
+from qpx.converters.diann.feature_sql import SCORE_SOURCE_COLUMNS
+from qpx.converters.diann.pg_adapter import PG_SOURCE_COLUMNS, DiannPgAdapter
 from qpx.converters.mappings import get_field_mappings, get_tool_meta
 from qpx.converters.orchestrator import BaseOrchestrator
 from qpx.converters.sdrf import convert_sdrf_views
@@ -90,7 +91,8 @@ class DiaNNConverter(BaseOrchestrator):
             )
             self._ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=FEATURE))
             cols = adapter.get_table_columns("report")
-            self._resolved_mappings_by_view[FEATURE] = resolve_columns(get_field_mappings("diann", "feature"), cols)
+            mappings = {**get_field_mappings("diann", "feature"), **SCORE_SOURCE_COLUMNS}
+            self._resolved_mappings_by_view[FEATURE] = resolve_columns(mappings, cols)
             self._written_views.append(FEATURE)
             if adapter.write_pepmap(str(output_folder / f"{prefix}.pepmap.parquet")):
                 self._written_views.append(PEPMAP)
@@ -125,7 +127,9 @@ class DiaNNConverter(BaseOrchestrator):
             )
             self._ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=PG))
             cols = adapter.get_table_columns("report")
-            self._resolved_mappings_by_view[PG] = resolve_columns(get_field_mappings("diann", "pg"), cols)
+            self._resolved_mappings_by_view[PG] = resolve_columns(
+                {**get_field_mappings("diann", "pg"), **PG_SOURCE_COLUMNS}, cols
+            )
         if earlier is not None and pg_path.stat().st_ino == earlier:
             pg_path.unlink()
         # The adapter writes a few dozen runs at a time, fewer rows than a row group: a

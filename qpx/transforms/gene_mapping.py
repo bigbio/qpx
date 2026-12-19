@@ -37,6 +37,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from qpx.converters.utils import accession_key
 from qpx.core.lazy_pandas import pd
 from qpx.core.protein_annotation import NO_GENE_NAME
 from qpx.core.struct_lists import file_layouts
@@ -63,12 +64,9 @@ def _parse_fasta_header(header: str) -> tuple[str, str, Optional[str]]:
     identifier = header.split(None, 1)[0] if header else ""
     parts = identifier.split("|")
 
-    if len(parts) >= 3:
-        accession, name = parts[1], parts[2]
-    elif len(parts) == 2:
-        accession = name = parts[1]
-    else:
-        accession = name = identifier
+    # A marked entry is written with its marker (CONTAM_sp|P05787|.. -> CONTAM_P05787), not as its target
+    accession = accession_key(identifier)
+    name = parts[2] if len(parts) >= 3 else accession
 
     match = _GENE_NAME_RE.search(header)
     gene = match.group(1) if match else None
@@ -172,11 +170,9 @@ def _resolve_gene_names(
         accession = _extract_accession_from_raw(raw)
         if accession is None:
             continue
-        # Try full accession first, then extract short UniProt ID (sp|P12345|NAME → P12345)
+        # Try full accession first, then its short one (sp|P12345|NAME → P12345, CONTAM_sp|P12345|.. → CONTAM_P12345)
         if accession not in gene_map:
-            parts = accession.split("|")
-            if len(parts) >= 2:
-                accession = parts[1]
+            accession = accession_key(accession)
         if accession in gene_map:
             names = gene_map[accession]
             for name in names:

@@ -82,11 +82,15 @@ def _mod_key(mod: dict) -> str:
 def _modification_candidates(
     tag: str, probabilities: dict[int, float], occupied: set[int], sequence: str, group: Optional[int]
 ) -> list[dict]:
-    """The candidates of one modification; a site with no chance and no placement is left out."""
+    """The candidates of one modification; a site with no chance and no placement is left out.
+
+    Each placed site is a candidate, so that the assigned candidates count the modification's
+    placements; one the producer gave no probability, as andes a site it does not move, has none.
+    """
     return [
-        site_candidate(tag, position, sequence, probability, position in occupied, group)
-        for position, probability in sorted(probabilities.items())
-        if probability > 0 or position in occupied
+        site_candidate(tag, position, sequence, probabilities.get(position), position in occupied, group)
+        for position in sorted(probabilities.keys() | occupied)
+        if probabilities.get(position, 0) > 0 or position in occupied
     ]
 
 

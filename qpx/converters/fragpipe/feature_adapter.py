@@ -11,6 +11,7 @@ from typing import NamedTuple, Optional
 
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.fragpipe.constants import (
+    DECOY_PREFIXES,
     is_decoy_accession,
     protein_accessions,
     to_modifications,
@@ -22,7 +23,7 @@ from qpx.converters.fragpipe.isobaric import channel_intensities, ms1_additional
 from qpx.converters.fragpipe.pg_adapter import normalize_run_name, require_label_free, resolve_experiment_runs
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.ptm import compute_precursor_mz
-from qpx.converters.utils import safe_float
+from qpx.converters.utils import peptide_specificity, protein_groups_of, safe_float
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build
 from qpx.writers.feature import FeatureWriter
@@ -55,6 +56,17 @@ _FEATURE_IDENTITY_COMPOSITE = (
     "charge",
     "compensation_voltage",
 )
+
+
+def _mapped_proteins(protein: object, mapped: object) -> list[str]:
+    """Every protein a peptide maps to: its ``Protein`` and ``Mapped Proteins``, without the decoys of a target peptide.
+
+    A decoy protein holding a target peptide's sequence is not a protein it comes from.
+    """
+    accessions = protein_accessions(protein, mapped)
+    if is_decoy_accession(protein):
+        return accessions
+    return [accession for accession in accessions if not accession.startswith(DECOY_PREFIXES)]
 
 
 class _PsmInfo(NamedTuple):
@@ -93,6 +105,7 @@ class FragPipeFeatureAdapter(BaseConverter):
 
     # Members of each protein group by lead accession, from combined_protein.tsv.
     _protein_groups: dict[str, list[str]] = {}
+    _groups_of: dict[str, set[frozenset[str]]] = {}
     # Sequence and every mapped protein of each converted peptidoform.
     _pepmap: dict[str, tuple[str, list[str]]] = {}
     # Channel column -> label of a one-plex ion.tsv; empty for label-free input.
@@ -108,12 +121,14 @@ class FragPipeFeatureAdapter(BaseConverter):
         An ion names its group by the lead ``Protein``; the group also holds the
         lead's ``Indistinguishable Proteins``. Features then carry the full
         membership that the pg view writes, so the two join; without this call a
-        feature lists only its lead protein.
+        feature lists only its lead protein. Without ``Indistinguishable Proteins`` the
+        groups are unknown, so the file must have it.
         """
         columns = ["Protein", "Indistinguishable Proteins"]
-        proteins = pd.read_csv(protein_path, sep="\t", dtype=str, usecols=lambda col: col in columns)
-        groups = (protein_accessions(lead, others) for lead, others in proteins.reindex(columns=columns).itertuples(index=False))
+        proteins = pd.read_csv(protein_path, sep="\t", dtype=str, usecols=columns)[columns]
+        groups = (protein_accessions(lead, others) for lead, others in proteins.itertuples(index=False))
         self._protein_groups = {members[0]: members for members in groups if members}
+        self._groups_of = protein_groups_of(self._protein_groups.values())
 
     def convert(
         self,
@@ -507,12 +522,14 @@ class FragPipeFeatureAdapter(BaseConverter):
             assigned_mods_str = with_sequence_mods(assigned_mods_str, modified_sequence)
         peptidoform = to_proforma(assigned_mods_str, sequence)
 
-        # Protein group: the lead protein's group members; every protein the
-        # peptide maps to (null without Mapped Proteins) decides uniqueness.
+        # Protein group: the lead protein's group members; with every protein the
+        # peptide maps to (null without Mapped Proteins), they decide uniqueness.
         protein_raw = row.get(r.get("pg_accessions", "Protein"))
         leads = protein_accessions(protein_raw)
         anchor_protein = leads[0] if leads else ""
-        mapped = protein_accessions(protein_raw, row.get("Mapped Proteins")) if "Mapped Proteins" in row else None
+        members = self._protein_groups.get(anchor_protein) or leads
+        mapped = _mapped_proteins(protein_raw, row["Mapped Proteins"]) if "Mapped Proteins" in row else None
+        unique, specific = peptide_specificity(mapped, members, self._groups_of)
 
         # Gene
         gene_raw = row.get(r.get("gg_names", "Gene"), "")
@@ -535,9 +552,10 @@ class FragPipeFeatureAdapter(BaseConverter):
                 "modifications": modifications,
                 "charge": charge,
                 "compensation_voltage": compensation_voltage,
-                "pg_accessions": _pg_proteins(self._protein_groups.get(anchor_protein) or leads),
+                "pg_accessions": _pg_proteins(members),
                 "anchor_protein": anchor_protein,
-                "unique": len(mapped) == 1 if mapped is not None else None,
+                "unique": unique,
+                "is_group_unique": specific,
                 "gg_names": gg_names,
             },
             mz,

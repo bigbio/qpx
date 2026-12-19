@@ -90,6 +90,15 @@ _PG_EXTRA_COLS = [
     ('"Protein.Q.Value"', "protein_qvalue"),
 ]
 
+# The report column of each name the pg view writes in additional_intensities and additional_scores,
+# the source column of its ontology row.
+_ALIAS_COLUMNS = {alias: column.strip('"') for column, alias in _PG_EXTRA_COLS} | {
+    "lfq": get_field_mappings("diann", "pg")["lfq"][0]
+}
+PG_SOURCE_COLUMNS = {name: [_ALIAS_COLUMNS[alias]] for alias, name in _ADDITIONAL_QUANTITIES} | {
+    name: [_ALIAS_COLUMNS[name]] for name in _ADDITIONAL_SCORES
+}
+
 # Precursor q-value column filtered by ``qvalue_threshold``, as in the feature view.
 _PRECURSOR_QVALUE_COL = "Q.Value"
 

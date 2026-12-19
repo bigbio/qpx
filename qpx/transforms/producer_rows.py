@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
 import numpy as np
 
-from qpx.converters.ptm import _add_nterm_dash
+from qpx.converters.ptm import _add_nterm_dash, from_proforma
+from qpx.core.scan import scan_from_native_id
+from qpx.core.scores import normalize_score_name
 from qpx.version import parse_spec_version
 
 # The cv_params entries in which DIA-NN and Spectronaut files kept the indexed retention time before its column.
@@ -28,6 +31,17 @@ _DIANN_ION_MOBILITY_PARAMS = ("iim", "predicted_im", "predicted_iim")
 _DIANN_PG_QVALUE_SCORES = ("pg_qvalue", "qvalue")
 # The first specification whose migration rescales the coverage of the quantms converter (removed in 1.1).
 _PERCENT_QUANTMS_COVERAGE = (1, 3)
+# How andes identified a feature (``evidence_type``, written with --mbr), as identification_type.
+_ANDES_IDENTIFICATION_TYPES = {"identified": "direct", "transfer_ms1": "transferred", "transfer_ms2": "transferred"}
+_ANDES_QUANT_PARAMS = ("quant_scan", "quant_ms_level")
+_ANDES_PURITY = "precursor_purity"
+# The other --mbr columns of andes, which have no field of their own: the q-value of a transferred feature's
+# quantity and its standard error become scores, the ion whose isotope peak claims the feature's trace and
+# whether its apex coincides become cv parameters.
+_ANDES_MBR_SCORES = ("quant_q", "quantity_se")
+_ANDES_MBR_PARAMS = ("claimed_by", "claim_co_apex")
+Specificity = Callable[[dict], tuple[bool | None, bool | None]]
+RowFix = Callable[[dict], dict]
 
 
 def _msnet_row(row: dict) -> dict:
@@ -174,9 +188,91 @@ def _quantms_pg_row(row: dict) -> dict:
     return {**row, "sequence_coverage": coverage, "additional_scores": kept or None}
 
 
-def _pg_row_fix(footer: dict[bytes, bytes]) -> Callable[[dict], dict] | None:
-    """The producer fix of the pg rows of a file, or None."""
+def _andes_quant_fields(row: dict) -> dict:
+    """The reporter scan and its MS level, which andes writes as cv_params, and its isolation purity score, in their fields.
+
+    A label-free feature has none of them.
+    """
+    cv_params, scores = row.get("cv_params") or [], row.get("additional_scores") or []
+    params = {entry["cv_name"]: entry["cv_value"] for entry in cv_params}
+    return {
+        "quant_scan": scan_from_native_id(params["quant_scan"]) if "quant_scan" in params else None,
+        "quant_ms_level": int(params["quant_ms_level"]) if "quant_ms_level" in params else None,
+        "parent_ion_fraction": next((score["score_value"] for score in scores if score["score_name"] == _ANDES_PURITY), None),
+        "cv_params": [entry for entry in cv_params if entry["cv_name"] not in _ANDES_QUANT_PARAMS] or None,
+        "additional_scores": [score for score in scores if score["score_name"] != _ANDES_PURITY] or None,
+    }
+
+
+def _andes_mbr_entries(row: dict) -> tuple[list[dict], list[dict]]:
+    """The scores and cv parameters of the --mbr columns of *row* that hold a value, taken out of it."""
+    values = {name: row.pop(name, None) for name in (*_ANDES_MBR_SCORES, *_ANDES_MBR_PARAMS)}
+    scores = [
+        {"score_name": name, "score_value": values[name], "higher_better": False}
+        for name in _ANDES_MBR_SCORES
+        if values[name] is not None
+    ]
+    params = [
+        {"cv_name": name, "cv_value": str(values[name]).lower() if isinstance(values[name], bool) else values[name]}
+        for name in _ANDES_MBR_PARAMS
+        if values[name] is not None
+    ]
+    return scores, params
+
+
+def _andes_specificity(row: dict, specificity: Specificity | None) -> None:
+    """Keep andes' group flag separately and use the conversion's PSM evidence for grouped targets."""
+    row["is_group_unique"] = None
+    if row.get("pg_global_qvalue") is None:
+        # Without a group, andes' unique already means the peptide maps to one protein.
+        return
+    if (original := row.get("unique")) is not None:
+        row["cv_params"] = [*(row.get("cv_params") or []), {"cv_name": "andes_group_unique", "cv_value": str(original).lower()}]
+    row["unique"], row["is_group_unique"] = specificity(row) if specificity is not None and not row["is_decoy"] else (None, None)
+
+
+def _andes_feature_row(row: dict, specificity: Specificity | None) -> dict:
+    """An andes feature row in the fields of the current specification.
+
+    andes writes one modification entry per site, its own group specificity as ``unique`` and,
+    with --mbr, how it identified the feature, the q-value of a transfer and the other columns of
+    _andes_mbr_entries of its own.
+    """
+    fixed = dict(row)
+    scores, params = _andes_mbr_entries(fixed)
+    fixed.update(
+        additional_scores=[*(row.get("additional_scores") or []), *scores],
+        cv_params=[*(row.get("cv_params") or []), *params],
+    )
+    fixed.update(
+        modifications=from_proforma(row["peptidoform"], row["sequence"])[1],
+        identification_type=_ANDES_IDENTIFICATION_TYPES.get(fixed.pop("evidence_type", None)),
+        match_qvalue=fixed.pop("transfer_q", None),
+        **_andes_quant_fields(fixed),
+    )
+    _andes_specificity(fixed, specificity)
+    return fixed
+
+
+def _andes_pg_row(row: dict) -> dict:
+    """An andes pg row whose scores take snake_case names: ``andes:best_peptide_score`` is ``andes_best_peptide_score``."""
+    scores = row.get("additional_scores")
+    if not scores:
+        return row
+    return {**row, "additional_scores": [{**score, "score_name": normalize_score_name(score["score_name"])} for score in scores]}
+
+
+def _row_fix(view: str, footer: dict[bytes, bytes], specificity: Specificity | None) -> RowFix | None:
+    """The producer fix of the *view* rows of a file, or None.
+
+    The andes fixes apply to the files andes wrote; a file ``qpxc convert andes`` wrote, whose
+    ``software_provider`` is qpx, holds the fields of the specification already.
+    """
     creator = footer.get(b"creator")
+    if creator == b"andes" and footer.get(b"software_provider") != b"qpx":
+        return {"feature": partial(_andes_feature_row, specificity=specificity), "pg": _andes_pg_row}.get(view)
+    if view != "pg":
+        return None
     if creator == b"diann":
         return _diann_pg_row
     version = parse_spec_version(footer.get(b"qpx_version", b"").decode()) or (0, 0)

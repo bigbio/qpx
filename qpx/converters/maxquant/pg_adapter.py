@@ -229,10 +229,11 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
                 "SELECT column_name FROM information_schema.columns WHERE table_name='protein_groups'"
             ).fetchall()
         }
+        self._require_protein_ids(actual_cols, protein_groups_path)
         self._resolved = resolve_columns(_PG_MAP, actual_cols)
 
         # Step 3: Load SDRF mapping and the SILAC labels
-        self._run_labels, experiment_type, channels = self._load_sdrf(sdrf_path, actual_cols)
+        self._run_labels, experiment_type, channels = self.load_sdrf(sdrf_path, actual_cols)
         self._multiplet = multiplet_labels(ratio_letters(actual_cols), self._run_labels, experiment_type)
 
         # Step 4: Detect intensity columns in the data, and require every
@@ -282,7 +283,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         if not experiment_runs:
             raise ValueError("Sites.txt names experiments, not runs: convert it with --evidence-file or --sdrf-file")
         for path in sites_files:
-            convert_sites_file(Path(path), experiment_runs, lambda columns: self._load_sdrf(sdrf, columns), writer)
+            convert_sites_file(Path(path), experiment_runs, lambda columns: self.load_sdrf(sdrf, columns), writer)
 
     def _build_experiment_to_runs(self, evidence_path: Optional[str]) -> dict[str, list[str]]:
         """Each MaxQuant *Experiment* of the evidence.txt at *evidence_path* and its raw files; empty without one.
@@ -432,10 +433,11 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         keep = units.keep[pairs]
         entry = schema.field("intensities").type.value_type
         labels = np.array(units.labels, dtype=object)
-        group = self._group_columns(batch, schema).take(rows)
+        group, leaders_kept = self._group_columns(batch, schema)
+        group = group.take(rows)
         columns = {
             **{name: group.column(name) for name in group.column_names},
-            **self._experiment_columns(batch, units.experiments, schema, pairs),
+            **self._experiment_columns(batch, units.experiments, schema, pairs, leaders_kept[rows]),
             "grouped_runs": pa.array(
                 [self._runs_for(experiment) for experiment in units.experiments], schema.field("grouped_runs").type
             ).take(experiments),
@@ -457,17 +459,22 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
             schema=schema,
         )
 
-    def _group_columns(self, batch: pa.RecordBatch, schema: pa.Schema) -> pa.Table:
-        """The fields the records of each row share, a row per protein group, on the fields of *schema*."""
+    def _group_columns(self, batch: pa.RecordBatch, schema: pa.Schema) -> tuple[pa.Table, np.ndarray]:
+        """The fields the records of each row share, a row per protein group, on the fields of *schema*,
+        and whether each group keeps MaxQuant's leader (:meth:`_leader_kept`)."""
         columns = {name: values.to_numpy() for name, values in batch.to_pandas().items()}
         records = [self._pg_common_fields(_Row(columns, row)) for row in range(batch.num_rows)]
-        return pa.Table.from_pylist(records, schema=pa.schema([schema.field(name) for name in records[0]]))
+        kept = np.array([self._leader_kept(_Row(columns, row), record["pg_accessions"]) for row, record in enumerate(records)])
+        return pa.Table.from_pylist(records, schema=pa.schema([schema.field(name) for name in records[0]])), kept
 
     @staticmethod
-    def _experiment_columns(batch: pa.RecordBatch, experiments: list[str], schema: pa.Schema, pairs: np.ndarray) -> dict:
+    def _experiment_columns(
+        batch: pa.RecordBatch, experiments: list[str], schema: pa.Schema, pairs: np.ndarray, leaders_kept: np.ndarray
+    ) -> dict:
         """Peptide counts, coverage and identification type of each (row, experiment) of *pairs*.
 
-        MaxQuant does not report feature (peptide-charge) counts, so ``feature_counts`` stays null.
+        MaxQuant does not report feature (peptide-charge) counts, so ``feature_counts`` stays null. The coverage is
+        that of MaxQuant's leader, null for a pair whose group leaves it out (*leaders_kept*).
         """
 
         def values(name: str, suffix: str = "") -> np.ndarray:
@@ -482,7 +489,9 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         return {
             "peptide_counts": _counts(schema.field("peptide_counts").type, [unique, total], counted),
             "feature_counts": _counts(schema.field("feature_counts").type, [unique, total], np.zeros(len(pairs), dtype=bool)),
-            "sequence_coverage": float_array(values("Sequence coverage", " [%]"), schema.field("sequence_coverage").type),
+            "sequence_coverage": float_array(
+                np.where(leaders_kept, values("Sequence coverage", " [%]"), np.nan), schema.field("sequence_coverage").type
+            ),
             "cv_params": entry_lists(
                 schema.field("cv_params").type,
                 np.column_stack([pd.notna(identification), by_site]),
@@ -621,11 +630,17 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         # Anchor protein (first in Majority protein IDs, or first PG accession)
         return self._group_anchor(row.get(self._resolved.get("anchor_protein", "Majority protein IDs")), pg_accessions)
 
+    def _leader_kept(self, row: dict, pg_accessions: list[str]) -> bool:
+        """Whether the group keeps MaxQuant's leader, the first ``Majority protein IDs`` entry, whose sequence
+        ``Mol. weight [kDa]`` and ``Sequence coverage [%]`` describe; a target group leaves it out when it is a ``REV__`` decoy."""
+        leader = next(iter(self._protein_list(row.get(self._resolved.get("anchor_protein", "Majority protein IDs")))), None)
+        return leader is None or leader in pg_accessions
+
     def _pg_identity_fields(self, row: dict) -> tuple:
         """Resolve protein membership, names, genes, and representative."""
         r = self._resolved
         # Protein group identity
-        pg_accessions = self._protein_list(row.get(r.get("pg_accessions", "Protein IDs")))
+        pg_accessions = self._group_members(row.get(r.get("pg_accessions", "Protein IDs")), row.get(r.get("is_decoy", "Reverse")))
 
         pg_names_raw = row.get(r.get("pg_names", "Protein names"))
         pg_names = str(pg_names_raw).split(";") if pd.notna(pg_names_raw) and pg_names_raw else None
@@ -648,7 +663,9 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         is_decoy = mq_flag_to_bool(row.get(r.get("is_decoy", "Reverse"), ""))
         contaminant_val = mq_flag_to_bool(row.get(r.get("contaminant", "Potential contaminant"), ""))
 
-        mol_weight = safe_float(row.get(r.get("molecular_weight", "Mol. weight [kDa]")))
+        mol_weight = (
+            safe_float(row.get(r.get("molecular_weight", "Mol. weight [kDa]"))) if self._leader_kept(row, pg_accessions) else None
+        )
 
         # Additional scores
         andromeda = safe_float(row.get(r.get("andromeda_score", "Score")))
@@ -680,8 +697,10 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
 
     def _peptides_per_protein(self, row: dict, pg_accessions: list[str]) -> list[dict]:
         """Per-protein peptide counts from ``Peptide counts (all)``, aligned with ``Protein IDs``."""
+        proteins = self._protein_list(row.get(self._resolved.get("pg_accessions", "Protein IDs")))
         counts = str(row.get("Peptide counts (all)") or "").split(";")
-        if len(counts) != len(pg_accessions) or not all(count.strip().isdigit() for count in counts):
+        if len(counts) != len(proteins) or not all(count.strip().isdigit() for count in counts):
             total = self._count(row, self._resolved.get("peptide_count_total", "Peptides")) or 0
-            counts = [str(total)] * len(pg_accessions)
-        return [{"protein_name": acc, "peptide_count": int(count)} for acc, count in zip(pg_accessions, counts)]
+            counts = [str(total)] * len(proteins)
+        by_protein = dict(zip(proteins, counts))
+        return [{"protein_name": acc, "peptide_count": int(by_protein[acc])} for acc in pg_accessions]

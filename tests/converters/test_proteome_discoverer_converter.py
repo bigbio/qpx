@@ -7,6 +7,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from qpx.converters.proteome_discoverer import ProteomeDiscovererConverter
+from qpx.converters.proteome_discoverer.converter import _check_sdrf
 from qpx.converters.proteome_discoverer.pg_adapter import _abundance_columns
 from qpx.converters.proteome_discoverer.reports import peptide_identity
 from tests.conftest import read_view_table
@@ -237,6 +238,112 @@ def test_pepmap_lists_the_proteins_of_every_converted_precursor(tmp_path):
     assert pepmap[0]["is_unique"] is False
 
 
+def test_feature_group_unique_against_the_proteins_groups(tmp_path):
+    """A precursor is specific to its group unless one of its proteins leads or joins another group."""
+    rows = [
+        _psm_row(**{"Protein Accessions": "P12345;P99999"}),
+        _psm_row(**{"Annotated Sequence": "[K].mOTHERk.[A]", "First Scan": "101", "Protein Accessions": "P12345;P77777"}),
+        _psm_row(**{"Annotated Sequence": "[K].mSHAREDk.[A]", "First Scan": "102", "Protein Accessions": "P12345;P55555"}),
+    ]
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    other = pd.DataFrame([{"Master": "IsMasterProtein", "Protein Group IDs": "2", "Accession": "P55555"}])
+    pd.concat([proteins, other]).to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame(rows).to_csv(psms, sep="\t", index=False)
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+
+    features = pq.read_table(out / "pd.feature.parquet").to_pylist()
+    # P99999 is in P12345's group and P77777 in no group; P55555 leads another group.
+    assert {row["sequence"]: row["is_group_unique"] for row in features} == {
+        "MPEPTIDEK": True,
+        "MOTHERK": True,
+        "MSHAREDK": False,
+    }
+
+
+def test_a_protein_in_two_groups_makes_its_precursors_shared(tmp_path):
+    """P99999 is in P12345's group and in P55555's: a precursor mapping to it is neither group unique nor unique."""
+    rows = [
+        _psm_row(**{"Protein Accessions": "P12345;P99999"}),
+        _psm_row(**{"Annotated Sequence": "[K].mONLYk.[A]", "First Scan": "101", "Protein Accessions": "P99999"}),
+    ]
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    proteins.loc[proteins["Accession"] == "P99999", "Protein Group IDs"] = "1;2"
+    other = pd.DataFrame([{"Master": "IsMasterProtein", "Protein Group IDs": "2", "Accession": "P55555"}])
+    pd.concat([proteins, other]).to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame(rows).to_csv(psms, sep="\t", index=False)
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+
+    features = pq.read_table(out / "pd.feature.parquet", columns=["sequence", "unique", "is_group_unique"]).to_pylist()
+    assert {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in features} == {
+        "MPEPTIDEK": (False, False),
+        "MONLYK": (False, False),
+    }
+
+
+def test_without_protein_accessions_a_group_of_several_proteins_is_not_unique(tmp_path):
+    """The proteins the precursor maps to are unknown, but P12345's group also holds P99999."""
+    out = _convert(tmp_path, [_psm_row(**{"Protein Accessions": ""})])
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (
+        ["P12345", "P99999"],
+        False,
+        None,
+    )
+
+
+def test_without_protein_accessions_masters_of_two_groups_make_a_precursor_shared(tmp_path):
+    """The master proteins of the precursor's groups are proteins it maps to: one of another group makes it shared."""
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    proteins = proteins[proteins["Accession"] == "P12345"]
+    other = pd.DataFrame([{"Master": "IsMasterProtein", "Protein Group IDs": "2", "Accession": "P55555"}])
+    pd.concat([proteins, other]).to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame([_psm_row(**{"Master Protein Accessions": "P12345; P55555", "Protein Accessions": ""})]).to_csv(
+        psms, sep="\t", index=False
+    )
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (["P12345"], False, False)
+
+
+def test_the_proteins_of_every_psm_of_a_precursor_decide_its_specificity(tmp_path):
+    """A precursor summed over two spectra maps to the proteins of both PSMs, not those of the representative alone."""
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    proteins[proteins["Accession"] == "P12345"].to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    rows = [
+        _psm_row(),  # the representative, by its q-value
+        _psm_row(**{"First Scan": "101", "q-Value": "0.01", "Protein Accessions": "Cont_P55555; P12345"}),
+    ]
+    pd.DataFrame(rows).to_csv(psms, sep="\t", index=False)
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (["P12345"], False, True)
+    (mapping,) = pq.read_table(out / "pd.pepmap.parquet").to_pylist()
+    assert sorted(p["accession"] for p in mapping["pg_accessions"]) == ["Cont_P55555", "P12345"]
+
+
+def test_a_precursor_without_a_master_protein_has_no_specificity(tmp_path):
+    """Without a master protein its group is unresolved, so neither flag is known."""
+    out = _convert(tmp_path, [_psm_row(**{"Master Protein Accessions": ""})])
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=["pg_accessions", "unique", "is_group_unique"]).to_pylist()
+    assert (row["pg_accessions"], row["unique"], row["is_group_unique"]) == (None, None, None)
+
+
 def test_feature_sums_the_reporters_of_the_used_psms(tmp_path):
     rows = [
         _psm_row(),
@@ -253,7 +360,8 @@ def test_feature_sums_the_reporters_of_the_used_psms(tmp_path):
     assert feature["intensities"] == [{"label": "TMT126", "intensity": 15.0}, {"label": "TMT127N", "intensity": 7.0}]
     assert feature["additional_intensities"][0]["intensities"][0]["intensity_name"] == "ms1_intensity"
     assert feature["scan"] == [100]
-    assert feature["unique"] is True
+    # It maps to P12345 alone, which leads a group of two: specific to the group, not unique.
+    assert (feature["unique"], feature["is_group_unique"]) == (False, True)
     assert feature["anchor_protein"] == "P12345"
     assert [protein["accession"] for protein in feature["pg_accessions"]] == ["P12345", "P99999"]
     assert feature["gg_names"] == ["GENE1"]
@@ -321,6 +429,45 @@ def test_ms1_label_abundances_stop_the_conversion(tmp_path):
     row = {k: v for k, v in _psm_row().items() if not k.startswith("Abundance")}
     with pytest.raises(ValueError, match="MS1-label"):
         _convert(tmp_path, [{**row, "Abundance Light": "10"}])
+
+
+def _sdrf(tmp_path, labels, run=_RUN):
+    """An SDRF of one sample per label of *run*, or per (label, run) pair."""
+    path = tmp_path / "study.sdrf.tsv"
+    pairs = [label if isinstance(label, tuple) else (label, run) for label in labels]
+    rows = [
+        {"source name": f"s{index}", "comment[label]": label, "comment[data file]": f"{raw}.raw"}
+        for index, (label, raw) in enumerate(pairs)
+    ]
+    pd.DataFrame(rows).to_csv(path, sep="\t", index=False)
+    return path
+
+
+def test_sdrf_labels_the_reporter_columns_do_not_report_stop_the_conversion(tmp_path):
+    """A TMT export with an SDRF of label-free samples writes no file."""
+    with pytest.raises(ValueError, match="SDRF labels LFQ are not reporter channels"):
+        _convert(tmp_path, [_psm_row()], sdrf_file=_sdrf(tmp_path, ["label free sample"]))
+    assert not (tmp_path / "out").exists() or not any((tmp_path / "out").iterdir())
+
+
+def test_sdrf_labels_of_some_reporter_channels_pass_the_check(tmp_path):
+    """An SDRF may name fewer channels than the export reports, in any label spelling, and label runs it lacks otherwise."""
+    sdrf = _sdrf(tmp_path, ["TMT126", "NT=TMT127N;AC=MS:1002763", ("label free sample", "other_run")])
+    _check_sdrf(sdrf, ["Abundance 126", "Abundance 127N", "Abundance 127C"], {_RUN})
+
+
+def test_a_run_the_sdrf_does_not_list_is_warned_about(tmp_path, caplog):
+    """A run of the export that the SDRF lacks gets no run or sample row; the runs it lists are still checked."""
+    _check_sdrf(_sdrf(tmp_path, ["TMT126"]), ["Abundance 126"], {_RUN, "unlisted_run"})
+    assert "1 run(s) of the PSM export are not in the SDRF, so no run or sample row describes them: unlisted_run" in caplog.text
+
+
+def test_an_sdrf_that_lists_none_of_the_runs_of_a_reporter_export_stops_the_conversion(tmp_path):
+    """Its samples cannot be the channels; a label-free export only warns."""
+    sdrf = _sdrf(tmp_path, ["TMT126"], run="other_run")
+    with pytest.raises(ValueError, match=f"The SDRF lists none of the runs of the PSM export \\({_RUN}\\)"):
+        _check_sdrf(sdrf, ["Abundance 126"], {_RUN})
+    _check_sdrf(sdrf, ["Precursor Abundance"], {_RUN})
 
 
 def test_export_without_runs_is_refused(tmp_path):

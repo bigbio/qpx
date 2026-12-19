@@ -291,12 +291,12 @@ This section shows how output columns from common search engines and pipelines m
 
     | MaxQuant column | QPX field | Notes |
     |---|---|---|
-    | `Protein IDs` | `pg_accessions` | Semicolon-separated → array |
-    | `Majority protein IDs` | `anchor_protein` | First accession of majority IDs |
+    | `Protein IDs` | `pg_accessions` | Semicolon-separated → array; a target group's `REV__` decoys are left out |
+    | `Majority protein IDs` | `anchor_protein` | First accession of majority IDs that is a member of the group |
     | `Protein names` | `pg_names` | Semicolon-separated → array |
     | `Gene names` | `gg_names` | Semicolon-separated → array |
-    | `Sequence coverage [exp] [%]` | `sequence_coverage` | Coverage in the experiment |
-    | `Mol. weight [kDa]` | `molecular_weight` | |
+    | `Sequence coverage [exp] [%]` | `sequence_coverage` | Coverage in the experiment, of MaxQuant's leader; null when a target group leaves that leader out as a `REV__` decoy |
+    | `Mol. weight [kDa]` | `molecular_weight` | Of MaxQuant's leader; null when a target group leaves it out as a `REV__` decoy |
     | `Reverse` | `is_decoy` | `"+"` → `true`, else `false` |
     | `Potential contaminant` | `contaminant` | `"+"` → `true`, else `false` |
     | `Only identified by site` | `cv_params` | `{cv_name: "only_identified_by_site", cv_value: "true"}` |

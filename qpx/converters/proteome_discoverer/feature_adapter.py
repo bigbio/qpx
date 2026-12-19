@@ -7,7 +7,7 @@ import re
 from qpx.converters.channel_labels import normalize_label
 from qpx.converters.proteome_discoverer.reports import PdPsmTable, peptide_identity, split_accessions
 from qpx.converters.ptm import compute_precursor_mz
-from qpx.converters.utils import safe_float
+from qpx.converters.utils import peptide_specificity, protein_groups_of, safe_float
 from qpx.core.sql import sql_build
 from qpx.writers.feature import FeatureWriter
 
@@ -38,17 +38,24 @@ def _feature_scores(scores: list[dict] | None) -> tuple[list[dict] | None, float
     return kept or None, fraction
 
 
+def reporter_channels(columns) -> dict[str, str]:
+    """Reporter abundance column of a PSM export -> canonical label of its channel."""
+    return {column: normalize_label(match.group(1)) for column in columns if (match := _REPORTER_COLUMN.match(column))}
+
+
 class ProteomeDiscovererFeatureAdapter(PdPsmTable):
     """Sum the reporter abundances of a precursor's spectra, or take their largest MS1 abundance."""
 
     _pepmap: dict[str, tuple[str, set[str]]] = {}
     _protein_groups: dict[str, list[str]] = {}
+    _groups_of: dict[str, set[frozenset[str]]] = {}
     _genes: dict[str, str] = {}
     _channels: dict[str, str] = {}
 
     def load_protein_groups(self, groups: dict[str, list[str]], genes: dict[str, str]) -> None:
         """The members and gene of each master protein, from the Proteins export."""
         self._protein_groups, self._genes = groups, genes
+        self._groups_of = protein_groups_of(groups.values())
 
     def convert(self, output_path: str, *, chunksize: int = 20_000) -> bool:
         """Write the features; returns whether the export held any quantity."""
@@ -74,7 +81,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
     def _reporter_columns(self) -> dict[str, str]:
         """Reporter column -> canonical label; other abundance columns (SILAC) stop the conversion."""
         columns = sorted(self.get_table_columns("pd_psms"))
-        channels = {column: normalize_label(match.group(1)) for column in columns if (match := _REPORTER_COLUMN.match(column))}
+        channels = reporter_channels(columns)
         other = [column for column in columns if _ABUNDANCE_COLUMN.match(column) and column not in channels]
         if other:
             raise ValueError(f"Proteome Discoverer MS1-label abundance columns are not converted: {', '.join(other)}")
@@ -93,7 +100,10 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
             for position, column in enumerate(self._channels)
         ]
         ms1_sql = f'MAX(TRY_CAST("{ms1}" AS DOUBLE)) OVER g' if ms1 else "CAST(NULL AS DOUBLE)"
-        aggregates = [*sums, f"{ms1_sql} AS _ms1", "COUNT(*) OVER g AS _psm_count"]
+        # Every protein a PSM of the precursor maps to, as one PSM may map to more than another.
+        mapped = self._resolved.get("protein_accessions")
+        mapped_sql = f'list("{mapped}") OVER g' if mapped else "CAST(NULL AS VARCHAR[])"
+        aggregates = [*sums, f"{ms1_sql} AS _ms1", "COUNT(*) OVER g AS _psm_count", f"{mapped_sql} AS _mapped"]
         ambiguity = self._resolved.get("psm_ambiguity")
         used = [f"COALESCE(\"{ambiguity}\", '') <> 'Rejected'"] if ambiguity else []
         quan_info = self._resolved.get("quan_info")
@@ -134,7 +144,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
         sequence, charge = row["_sequence"], row["_charge"]
         peptidoform, modifications = peptide_identity(sequence, row["_modifications"])
         masters = split_accessions(row.get(self._resolved.get("anchor_protein")))
-        mapped = split_accessions(row.get(self._resolved.get("protein_accessions")))
+        mapped = sorted({accession for accessions in row["_mapped"] or () for accession in split_accessions(accessions)})
         anchor = masters[0] if masters else None
         if mapped:
             self._pepmap.setdefault(peptidoform, (sequence, set()))[1].update(mapped)
@@ -143,6 +153,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
         if apex_minutes is not None:
             spectrum["rt"] = apex_minutes * 60
         members = self._protein_groups.get(anchor) or masters
+        unique, specific = peptide_specificity(mapped, members, self._groups_of, known=masters)
         gene = self._genes.get(anchor)
         scores, interference = _feature_scores(self.search_scores(row))
         return {
@@ -164,7 +175,8 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
             ]
             or None,
             "anchor_protein": anchor,
-            "unique": len(mapped) == 1 if mapped else None,
+            "unique": unique,
+            "is_group_unique": specific,
             "gg_names": [gene] if gene else None,
             "id_run_file_name": row["_run"],
             "identification_type": "direct",

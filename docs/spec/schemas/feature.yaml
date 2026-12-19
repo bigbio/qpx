@@ -163,7 +163,12 @@ fields:
     doc: "Representative protein of the peptide's protein group. Null when no protein mapping was performed, or when the peptide's protein evidence spans more than one inferred protein group (a shared peptide the producer did not assign); the feature's intensities are kept either way."
   unique:
     type: bool
-    doc: "True when the peptide resolves to a protein group of exactly one protein, False when that group has several members. A shared peptide the producer assigns to one of its groups (MaxQuant's razor group) carries that group and is False. Null when the group is unresolved, including a shared peptide whose evidence spans more than one inferred group and that the producer did not assign."
+    doc: "Protein specificity. True when the peptide maps to exactly one protein, that protein alone forms the peptide's protein group, and no other reported group holds it; False when the peptide maps to more than one protein, its group has several members, or another group holds its protein, as for a shared peptide the producer assigned to one of its groups (MaxQuant's razor group). Null when the group is unresolved, including a shared peptide whose evidence spans more than one inferred group and that the producer did not assign, or when the producer's output does not show which proteins the peptide maps to and what it does show (its group, the other groups, any proteins it is known to map to) does not make it False. Proteins are distinct accessions; decoy accessions do not count for a target peptide."
+  is_group_unique:
+    type: bool
+    nullable: true
+    optional: true
+    doc: "True when the peptide maps to no protein of another protein group of the dataset, so it is specific to its own group; False when a protein it maps to belongs to another group, as for a shared peptide the producer assigned to one of its groups (MaxQuant's razor group). Null when the producer's output shows neither every protein the peptide maps to nor that the peptide belongs to its group alone (as MaxQuant's Protein group IDs do), unless a protein it is known to map to belongs to another group (as Proteome Discoverer's master proteins of several groups show), or when the group is unresolved. Never False for a unique peptide. Specification 1.5."
   pg_group_id:
     type: int64
     nullable: true

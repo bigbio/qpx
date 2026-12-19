@@ -29,12 +29,14 @@ from qpx.dataset import Dataset
 from qpx.transforms.accession_normalizer import _LIST_ACCESSION_COLUMNS, _SCALAR_ACCESSION_COLUMNS, ACCESSION_VIEWS, _entry_names
 from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
 from qpx.transforms.producer_rows import (
+    RowFix,
+    Specificity,
     _compensation_voltage_row,
     _diann_feature_row,
     _irt_row,
     _msnet_row,
-    _pg_row_fix,
     _raw_msnet_row,
+    _row_fix,
 )
 from qpx.transforms.protein_properties import _rewrite_view
 from qpx.transforms.relayout import ID_REFERENCES, ORDINAL_IDS, _quoted
@@ -78,6 +80,11 @@ _MODIFICATION_MARKS = re.compile(rf"{_TAGS}|[-?]")
 _IDXML_RUN_SUFFIX = "_consensus_fdr_filter.idXML"
 _SPLIT_RUN_SUFFIXES = ("_CID", "_HCD")
 _RUN_NAMES_SQL = "SELECT DISTINCT $column FROM read_parquet($source)"
+_LINKED_FEATURES_SQL = "SELECT count(*) FROM read_parquet($source) WHERE len(psm_ids) > 0"
+_UNKEPT_PSM_LINKS = (
+    "%d features of %s name their PSMs in psm_ids, which a dataset without a psm view cannot keep: "
+    "convert the producer's output instead, as qpxc convert andes does an andes directory"
+)
 # openms-consensus spelled the PSM q-value score `q-value`; score names are snake_case (ontology.md).
 _PSM_SCORE_NAMES = {"q-value": "qvalue"}
 # The DIA-NN scores of QPX 1.0.2 that a migration moves to the column they repeat (producer_rows.py).
@@ -357,7 +364,7 @@ def _holds_each_label_once(row: dict) -> bool:
     return len(labels) == len(set(labels))
 
 
-def _migrated_pairs(view: str, footer: dict[bytes, bytes], records: list[dict]) -> list[tuple[dict, dict]]:
+def _migrated_pairs(view: str, footer: dict[bytes, bytes], records: list[dict], fix: RowFix | None) -> list[tuple[dict, dict]]:
     """Keep each source row beside its migrated rows, including producer-specific identities.
 
     A feature holding a label twice is two features merged into one row, which cannot be told apart: it is left out.
@@ -368,9 +375,8 @@ def _migrated_pairs(view: str, footer: dict[bytes, bytes], records: list[dict]) 
     else:
         migrate_row = _ROW_MIGRATIONS.get(view, lambda record: [record])
         pairs = [(record, row) for record in records for row in migrate_row(record)]
-    pg_fix = _pg_row_fix(footer) if view == "pg" else None
-    if pg_fix is not None:
-        pairs = [(record, pg_fix(row)) for record, row in pairs]
+    if fix is not None:
+        pairs = [(record, fix(row)) for record, row in pairs]
     if view in ACCESSION_VIEWS:
         pairs = [(record, _canonical_accessions(row)) for record, row in pairs]
     if view == "feature":
@@ -504,6 +510,16 @@ def _run_spellings(view: str, source: Path) -> dict[str, str]:
     return spellings
 
 
+def _warn_unkept_psm_links(files: dict[str, list[Path]]) -> None:
+    """Say which features lose the PSMs their psm_ids name: without a psm view, no psm.feature_id can keep them."""
+    for path in [] if files["psm"] else files["feature"]:
+        if "psm_ids" in pq.read_schema(path).names:
+            with create_connection() as con:
+                ((linked,),) = con.sql(sql_build(_LINKED_FEATURES_SQL, source=_quoted(path))).fetchall()
+            if linked:
+                logger.warning(_UNKEPT_PSM_LINKS, linked, path.name)
+
+
 def _respell_runs(pairs: list[tuple[dict, dict]], spellings: dict[str, str]) -> None:
     if not spellings:
         return
@@ -511,29 +527,32 @@ def _respell_runs(pairs: list[tuple[dict, dict]], spellings: dict[str, str]) -> 
         row["run_file_name"] = spellings.get(row["run_file_name"], row["run_file_name"])
 
 
-def _migrate_view(view: str, source: Path, target: Path, ids: dict[str, dict[int, int]], *, track: bool) -> int:
+def _migrate_view(
+    view: str, source: Path, target: Path, ids: dict[str, dict[int, int]], *, track: bool, specificity: Specificity | None = None
+) -> int:
     """Migrate the rows of *source* to *target*, following the views already in *ids*.
 
     With *track*, the view's old ids are added to *ids* with their new ones, matched
     by row position: the writer keeps the order of its rows.
+    Only an andes bundle conversion supplies *specificity*, since it reads the source PSMs.
     """
     if view == "ontology":
         return _migrate_ontology(source, target)
     writer_class, _ = Dataset.writer_for(view)
     footer = _footer(source)
+    fix = _row_fix(view, footer, specificity)
     keep_ids = view == "psm" and footer.get(b"creator", b"").decode() in _PRODUCER_PSM_IDS
     references = {column: ids.get(referenced, {}) for column, referenced in _ID_REFERENCES.get(view, {}).items()}
     spellings = _run_spellings(view, source)
     old_ids = []
     rows = source_rows = 0
-    options = {**_writer_options(view, footer), **_extra_column_options(writer_class, source)}
     dropped: set[str] = set()
-    with writer_class(target, **options) as writer:
+    with writer_class(target, **_writer_options(view, footer), **_extra_column_options(writer_class, source)) as writer:
         # Added before the rows, the keys are in the Arrow schema too.
         if kept := _kept_footer(footer):
             writer.add_footer_metadata(kept)
         for records in _batches(source):
-            pairs = _migrated_pairs(view, footer, records)
+            pairs = _migrated_pairs(view, footer, records, fix)
             _respell_runs(pairs, spellings)
             _follow_ids(pairs, references, keep_ids)
             if track:
@@ -544,9 +563,17 @@ def _migrate_view(view: str, source: Path, target: Path, ids: dict[str, dict[int
     if view == "feature" and source_rows > rows:
         logger.warning("Dropped %d features of %s that hold a label twice", source_rows - rows, source.name)
     if track:
-        new_ids = pq.read_table(target, columns=[ORDINAL_IDS[view]]).column(0).to_pylist()
-        ids.setdefault(view, {}).update((old, new) for old, new in zip(old_ids, new_ids) if old is not None)
+        _track_ids(view, target, old_ids, ids)
     return rows
+
+
+def _track_ids(view: str, target: Path, old_ids: list, ids: dict[str, dict[int, int]]) -> None:
+    """Add the new id of each of *old_ids* to *ids*, read back from the rows of *target* in the same order."""
+    # A writer given no rows writes no file.
+    if not old_ids:
+        return
+    new_ids = pq.read_table(target, columns=[ORDINAL_IDS[view]]).column(0).to_pylist()
+    ids.setdefault(view, {}).update((old, new) for old, new in zip(old_ids, new_ids) if old is not None)
 
 
 def _repeated_rows(target: Path, id_field: str) -> list[int]:
@@ -597,7 +624,7 @@ def _without_repeated_ids(output: Path, files: dict[str, list[Path]], written: d
     copy shares its id with the kept one, which the references follow.
     """
     dropped = {
-        view: sum(_drop_repeated_ids(output / path.name) for path in files[view])
+        view: sum(_drop_repeated_ids(output / path.name) for path in files[view] if (output / path.name).is_file())
         for view in ("feature", "psm")
         if view in written
     }
@@ -652,6 +679,7 @@ def migrate_dataset(source: Path, output: Path) -> dict[str, int]:
     files = {view: sorted(source.glob(f"*{Dataset.writer_for(view)[1]}")) for view in order}
     # Only the ids some view of this dataset refers to are kept, old to new.
     tracked = {referenced for view in order if files[view] for referenced in _ID_REFERENCES.get(view, {}).values()}
+    _warn_unkept_psm_links(files)
     written: dict[str, int] = {}
     ids: dict[str, dict[int, int]] = {}
     migrated_files = set()

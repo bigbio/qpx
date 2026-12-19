@@ -33,6 +33,7 @@ qpxc convert openms-consensus --consensusxml results.consensusXML --sdrf-file me
 qpxc convert mzidentml --mzid-path results.mzid --output-folder qpx_output
 qpxc convert mzidentml --mzid-path top_down.mzid --top-down --output-folder qpx_output
 qpxc convert toppic --prsm-path results_prsm.xml --proteoform-path results_proteoform.xml --output-folder qpx_output
+qpxc convert andes --andes-dir results.idparquet --sdrf-file metadata.sdrf.tsv --output-folder qpx_output
 qpxc convert quantms-msstats --msstats-file msstats_in.csv --sdrf-file metadata.sdrf.tsv --output-folder qpx_output
 qpxc convert cdap --psm-dir cdap_psm/ --output-folder qpx_output
 qpxc convert mz --mzml-dir mzml/ --output qpx_output/PXD014414.mz.parquet

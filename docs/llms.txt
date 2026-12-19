@@ -1,6 +1,6 @@
 # qpx
 
-> Python toolkit and standardized Parquet-based format for quantitative proteomics data. Convert mass spectrometry results (MaxQuant, DIA-NN, FragPipe, Spectronaut, Proteome Discoverer, OpenMS, mzIdentML, TopPIC, quantms and CPTAC CDAP) to QPX format. Query, transform, validate and migrate datasets.
+> Python toolkit and standardized Parquet-based format for quantitative proteomics data. Convert mass spectrometry results (MaxQuant, DIA-NN, FragPipe, Spectronaut, Proteome Discoverer, OpenMS, mzIdentML, andes, TopPIC, quantms and CPTAC CDAP) to QPX format. Query, transform, validate and migrate datasets.
 
 ## Install
 

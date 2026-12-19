@@ -13,7 +13,7 @@ dependencies:
   - duckdb>=1.5.0
   - pyyaml>=6.0
   - defusedxml>=0.7.1
-  - sdrf-pipelines>=0.1.6
+  - sdrf-pipelines>=2.0.0
   # Core MuData stack (also declared in pyproject.toml)
   - anndata>=0.9.0
   - mudata>=0.3.1

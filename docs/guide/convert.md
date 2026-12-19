@@ -102,7 +102,7 @@ def generate_example(command, default_text=""):
 
 The `convert` command group provides converters for multiple proteomics software outputs, enabling standardization of data formats for downstream analysis. All commands generate parquet-format output files following the QPX specification.
 
-**Shared metadata options.** The commands `diann`, `maxquant`, `fragpipe`, `mzidentml`, `toppic`, `openms-consensus`, `quantms-msstats`, `spectronaut` and `cdap` accept `--software-name`, `--software-version`, `--software-config`, `--enrich-pride` and `--compute-integrity`. `--software-version` and `--software-config` require `--software-name`. `--enrich-pride` needs `--project-accession`. Without it, or when PRIDE cannot be reached, the command prints a warning and continues. `--compute-integrity` covers the Parquet and h5ad files, not the `.h5mu` file. The steps run in this order: conversion, `--fasta`, `--software-name`, `--enrich-pride`, MuData, `--compute-integrity`. The `--fasta` option and MuData exist only on `diann` and `openms-consensus`.
+**Shared metadata options.** The commands `diann`, `maxquant`, `fragpipe`, `mzidentml`, `toppic`, `andes`, `openms-consensus`, `quantms-msstats`, `spectronaut` and `cdap` accept `--software-name`, `--software-version`, `--software-config`, `--enrich-pride` and `--compute-integrity`. `--software-version` and `--software-config` require `--software-name`. `--enrich-pride` needs `--project-accession`. Without it, or when PRIDE cannot be reached, the command prints a warning and continues. `--compute-integrity` covers the Parquet and h5ad files, not the `.h5mu` file. The steps run in this order: conversion, `--fasta`, `--software-name`, `--enrich-pride`, MuData, `--compute-integrity`. The `--fasta` option and MuData exist only on `diann`, `openms-consensus` and `andes`.
 
 **Modifications.** The converters write `peptidoform` in ProForma with Unimod accessions (`PEPTM[UNIMOD:35]K`). Modification names (`maxquant`, `spectronaut`) and delta masses (`fragpipe`, `cdap`) are resolved with the Unimod release that ships with pyopenms (`ModificationsDB`). A name is looked up among Unimod names and synonyms, with or without the vendor site suffix (`Phospho (STY)`, `Deamidation (NQ)`, `Pyro-glu from E`), plus a few vendor names Unimod lacks (`GlyGly`, `TMT10plex`, `TMT16plex`); a name Unimod does not know stays a name in the peptidoform, with square brackets replaced by parentheses, and is logged. A name for a terminus (`Acetyl (Protein N-term)`, `Amidated (Protein C-term)`) is placed on that terminus. A mass gets the closest Unimod entry within 0.01 Da that Unimod defines at that residue or terminus. Entries of equal mass at the same site resolve only to the modification search engines are configured with (iTRAQ4plex `UNIMOD:214`, not mTRAQ:13C(3)15N(1) `UNIMOD:889`; Butyryl `UNIMOD:1289`, not Crotonaldehyde `UNIMOD:253`). Any other tie (Isovaleryl, 2-methylbutyryl and Pentanoyl on K) and a mass without an entry at that site, such as TMT6plex on Y, are kept as the signed mass (`[+999.1234]`). OpenMS' own `ModificationsDB` entries (record ids from 99900) are not used. `calculated_mz` uses the same Unimod masses.
 
@@ -116,6 +116,7 @@ The `convert` command group provides converters for multiple proteomics software
 - [fragpipe](#fragpipe) - Convert FragPipe output to QPX format
 - [proteome-discoverer](#proteome-discoverer) - Convert Proteome Discoverer text exports to QPX format
 - [mzidentml](#mzidentml) - Convert mzIdentML to the PSM view or use `--top-down` for the top-down views
+- [andes](#andes) - Convert the bundle of the andes search engine (`--output-parquet`) to QPX
 - [toppic](#toppic) - Convert TopPIC top-down PrSM and proteoform XML to QPX
 - [cdap](#cdap) - Convert CPTAC CDAP `.psm` files to QPX format
 - [mz](#mz) - Convert an mzML spectra directory to a QPX `<prefix>.mz.parquet` (full spectra)
@@ -126,9 +127,9 @@ The `convert` command group provides converters for multiple proteomics software
 
 ## Memory {#memory}
 
-`--max-memory` limits the whole command. DuckDB gets a share of it and spills what does not fit to `--temp-dir`; the Python side of the converter holds the rest. On Linux the command stops once the process holds more than the limit, which it checks every 50 ms, with the memory it held by then: `--max-memory 1GB is too low: the process held 1068MB, and this input needs more than the limit`. With `--max-memory`, `spectronaut`, `diann-xic` and `mzidentml --top-down` run without a peak estimate. The other converters that take this option estimate their peak from the input and reject a limit below the estimate before writing a view. For example, `--max-memory 1GB is too low: this input needs about 2010MB, or 1560MB with --no-mudata`. `diann` estimates it from the report's runs and precursors and the size of `--pg-matrix-path`, which the pg view loads whole, `cdap` and `quantms-msstats` from the size and lines of their input (decompressed, for a gzipped MSstats table), and the others from its size. A DIA-NN TSV report is estimated on its Parquet copy, so a limit too low to copy it stops with the memory it held, or with DuckDB running out of its share. Under a larger limit DuckDB gets what the estimate leaves of it; `spectronaut` gives DuckDB half of the limit beside what the process holds at the start, about 170 MB. `maxquant` converts the protein groups, the SDRF views and the PSMs on threads beside the features, each on its own DuckDB connection; with `--max-cpus`, or under a `--max-memory` without room for a connection per table, it converts one view after another, a lower peak in more time.
+`--max-memory` limits the whole command. DuckDB gets a share of it and spills what does not fit to `--temp-dir`; the Python side of the converter holds the rest. On Linux the command stops once the process holds more than the limit, which it checks every 50 ms, with the memory it held by then: `--max-memory 1GB is too low: the process held 1068MB, and this input needs more than the limit`. With `--max-memory`, `spectronaut`, `diann-xic`, `mzidentml --top-down` and `andes` run without a peak estimate. The other converters that take this option estimate their peak from the input and reject a limit below the estimate before writing a view. For example, `--max-memory 1GB is too low: this input needs about 2010MB, or 1560MB with --no-mudata`. `diann` estimates it from the report's runs and precursors and the size of `--pg-matrix-path`, which the pg view loads whole, `cdap` and `quantms-msstats` from the size and lines of their input (decompressed, for a gzipped MSstats table), and the others from its size. A DIA-NN TSV report is estimated on its Parquet copy, so a limit too low to copy it stops with the memory it held, or with DuckDB running out of its share. Under a larger limit DuckDB gets what the estimate leaves of it; `spectronaut` gives DuckDB half of the limit beside what the process holds at the start, about 170 MB. `maxquant` converts the protein groups, the SDRF views and the PSMs on threads beside the features, each on its own DuckDB connection; with `--max-cpus`, or under a `--max-memory` without room for a connection per table, it converts one view after another, a lower peak in more time.
 
-On Linux, a command run with `--max-memory` also keeps glibc to two malloc arenas instead of up to eight per CPU, so that more of the memory it frees goes back to the system, for up to 20% more time. A converter that estimates its peak keeps to them only under a limit below about three times what its input needs, where its peak could pass the limit without them, and then to a third, that of the thread watching the limit: under `--max-memory 26100MB`, three times what PDC000615 needs, `cdap` converted it in 132–133 s instead of 157 s, peaking at 17.8–18.6 GiB instead of 17.8 GiB. `spectronaut`, `diann-xic`, `mzidentml --top-down` and the other commands that do not estimate a peak always keep to two arenas with `--max-memory`, as does `diann` with a TSV report, whose estimate comes after its copy. Arrow keeps a heap of its own per thread: `ARROW_DEFAULT_MEMORY_POOL=system` in the environment makes it allocate from those arenas too, which lowered `diann` peaks by another 0.2–0.5 GiB.
+On Linux, a command run with `--max-memory` also keeps glibc to two malloc arenas instead of up to eight per CPU, so that more of the memory it frees goes back to the system, for up to 20% more time. A converter that estimates its peak keeps to them only under a limit below about three times what its input needs, where its peak could pass the limit without them, and then to a third, that of the thread watching the limit: under `--max-memory 26100MB`, three times what PDC000615 needs, `cdap` converted it in 132–133 s instead of 157 s, peaking at 17.8–18.6 GiB instead of 17.8 GiB. `spectronaut`, `diann-xic`, `mzidentml --top-down`, `andes` and the other commands that do not estimate a peak always keep to two arenas with `--max-memory`, as does `diann` with a TSV report, whose estimate comes after its copy. Arrow keeps a heap of its own per thread: `ARROW_DEFAULT_MEMORY_POOL=system` in the environment makes it allocate from those arenas too, which lowered `diann` peaks by another 0.2–0.5 GiB.
 
 | Converter | Options | What sets the peak | If it runs out of memory |
 | --- | --- | --- | --- |
@@ -140,6 +141,7 @@ On Linux, a command run with `--max-memory` also keeps glibc to two malloc arena
 | `maxquant` | `--max-memory`, `--max-cpus` | Batches of 100,000 rows and the deduplicated tables; `proteinGroups.txt`, the SDRF views and `msms.txt` are converted beside the features, each on its own DuckDB connection, unless `--max-cpus` is given or `--max-memory` has no room for a connection per table. PXD001819 (gzipped evidence) peaked at 0.8 GiB by default; it needs about 880MB, at which it peaked at 0.7 GiB. PXD014145 (TMT, with PSMs) needs about 920MB, or 1580MB with `--include-spectra` | Set `--max-memory`, then use a machine with more RAM |
 | `mzidentml` | `--max-memory` | The parsed document and the spectra index, which a limit does not lower. A 1.06 GB file of PXD058551 peaked at 4.4 GiB and needs about 5570MB | Use a machine with more RAM |
 | `toppic` | `--max-memory` | The representative PrSM of each proteoform cluster, read before the PrSMs are written, and one batch of rows. The estimate, 145 MB plus 5.5 times the size of the XML files beside what the process holds at the start, leaves out the peaks of `--mzml-dir`. Synthetic PrSM files of 38 and 137 MB peaked at 0.41 and 0.82 GiB by default; the 137 MB one needs about 1130MB, at which it peaked at 0.80 GiB | Set `--max-memory`, then use a machine with more RAM |
+| `andes` | `--max-memory` | The features and protein groups are brought to the current specification 50,000 rows at a time as Python rows, about 20 KB each with 18 TMT channels, and the process keeps most of the memory they took; the hits are then written 20,000 at a time with their peaks. The 24 runs of PDC000734 (1,012,746 hits in a 6.8 GB `psms.parquet`, 315,918 features) peaked at 7.0 GiB without MuData, which includes some 300 MB for the protein mapping of every target hit, and at 6.7 GiB under `--max-memory 8GB`; under `7GB` the command stops once the features and protein groups are written, and under `4GB` while it migrates the features. Two of its runs (82,539 hits) peaked at 2.9 GiB | Use a machine with more RAM |
 | `openms-consensus` | `--streaming`, `--max-memory` | The in-memory reader peaks near 7× the file size, the streaming one at 1.8–2.6×. Streaming is the default above 1 GB, or under a `--max-memory` too low for the in-memory reader. A 769 MB file of PXD007683 peaked at 4.8 GiB with the in-memory reader, which needs about 5490MB; the streaming reader needs about 2090MB, at which it peaked at 1.8 GiB | Set `--max-memory`, or force `--streaming` |
 
 Writing the output as Hive partitions does not lower the conversion's peak: partition afterwards ([Hive partitioning](../spec/serialization.md#hive-partitioning)).
@@ -531,6 +533,10 @@ Depending on `--view`:
 
 - **Solution**: Each `Reporter intensity N` column is read as the channel at that position of the TMT or iTRAQ plex (TMT6 to TMTpro 18, iTRAQ 4 and 8; partial plexes too) that holds all SDRF `comment[label]` values, so labels from different plexes cannot be mapped. When MaxQuant was set up with only the SDRF's channels, so that the table has one reporter column per label and no plex has that many channels (TMT128N to TMT131C of TMT11 in eight columns), the columns are those channels in plex order. Every conversion given `--sdrf-file`, a PSM-only one too, resolves the plex first and stops before writing any file.
 
+**Issue**: `The table has N reporter columns, but the SDRF labels [...] are neither one per column nor channels of a N-channel ... plex`
+
+- **Solution**: The reporter columns are the channels MaxQuant was set up with, and these SDRF labels do not say which column is which: the eleven TMT11 labels for a run set up with eight of them, say. List in the SDRF only the channels of the MaxQuant setup. A table of a larger plex than the SDRF's is read by reporter mass: TMT6 labels in ten columns read the TMT10 channels of their mass (`TMT128` is `TMT128C`, column 5), and TMT10 labels in eleven columns read columns 1 to 10. The conversion stops before writing any file.
+
 **Issue**: `proteinGroups.txt has no per-experiment intensity columns`
 
 - **Solution**: MaxQuant set up without experiment names writes only the total columns (`Intensity`, `Reporter intensity N`), the quantities of one experiment of all its raw files. Give `--evidence-file`: its raw files are the `grouped_runs` of the protein groups
@@ -539,6 +545,7 @@ Depending on `--view`:
 
 - Use `--view` to choose which views are written
 - Always provide `--protein-groups-file` when available: features then take the protein group their `Protein group IDs` name, the membership the pg view carries
+- Provide `--peptides-file` with the feature conversion: peptides.txt's `Unique (Proteins)` finds peptides that evidence.txt's `Proteins` maps to one protein but the FASTA holds in several, which are then not `unique` ([MaxQuant mapping](../spec/tool-mappings.md))
 - Ensure SDRF sample names match MaxQuant experiment names
 - Provide `--sdrf-file` with the PSM and feature conversions: MaxQuant leaves fixed modifications out of `Modified sequence`, so the SDRF's `MT=fixed` modifications, else those of the `parameters.txt` or `summary.txt` next to the input, are added to the peptidoforms to match `calculated_mz`. TMT, iTRAQ and SILAC labels among the SDRF's are skipped: the isobaric label comes from the SDRF channel labels, a SILAC label from `Labeling state`. A warning is logged for each fixed modification that cannot be placed, and when no source declares one
 - Use compressed files (.gz) to save disk space
@@ -744,6 +751,53 @@ The converter supports multiple native ID formats for scan number extraction:
 **Issue**: Scan numbers not extracted correctly
 
 - **Solution**: Check if your native ID format is supported; the converter auto-detects common formats
+
+---
+
+## andes
+
+### Description {#andes-description}
+
+Converts the directory [andes](https://github.com/bigbio/andes) writes with `--output-parquet`. andes searches the spectra, rescores the hits with Percolator (`--rescore`), localizes modification sites (`--localize ipf`) and quantifies TMT, iTRAQ or label-free precursors. The directory holds `psms.parquet` in the OpenMS idparquet layout and `search_params.parquet`, and, under QPX 1.1, `quantms.feature.parquet` when andes quantifies and `quantms.pg.parquet` when it also infers protein groups.
+
+- `psm` takes one row per hit of `psms.parquet`. With `--rescore`, that is the hit Percolator keeps for each spectrum; without it, each ranked hit. The run is the hit's spectrum file, as `reference_file_name` names it, not `run_identifier`, which names the whole search. The scan is the spectrum's native id encoded as [scan numbers](../spec/scan.md) describe (`frame=120 scan=475` is `[120, 475]`, a default Thermo id its scan number), and andes' own scan number for an MGF title. `hit_index` + 1 is the `rank` score, the hit's position among the hits andes writes for its spectrum: with `--rescore` it need not be 1, and a hit in second position can pass the FDR. andes gives hits of equal `RankScore` the same rank but writes only their positions, so these take consecutive ranks; `rankscore` keeps the score. `q-value` gives `qvalue`, the other scores keep their values under snake_case names (`RawScore` is `rawscore`, the main score `andes:RawScore` is `andes_rawscore`), `predicted_rt` is converted from minutes to seconds, and the spectrum's peaks become `mz_array` and `intensity_array`. `andes:ipf_site_probabilities` gives `modification_candidates`, and each placed site takes the probability andes gives it as its `localization_probability`. andes keeps the placement of the search, which need not be the most likely site. When the N-terminus carries a fixed modification, such as TMT, andes does not move a modification on the first residue or to it: a site placed there is an assigned candidate without a probability, the first residue is no alternative site of the others, and a modification placed only there has no candidates. `missed_cleavages` counts the sites andes' enzyme cleaves, with andes' rules: its trypsin and chymotrypsin cleave before proline, and its Glu-C after E only. A protein andes matches at several places is one accession of `protein_accessions`.
+- `feature` and `pg` are brought to the current specification, as `qpxc migrate` does. A feature names its PSMs by row number in `psms.parquet` (`psm_ids`); the converter writes each link as the PSM's `feature_id` instead. `qpxc migrate` cannot keep these links, because the directory has no `psm` view, and it warns that it drops them. With `--mbr`, a feature andes transferred from another run names no PSM; its `evidence_type` gives `identification_type` (`identified` is `direct`, `transfer_ms1` and `transfer_ms2` are `transferred`) and `transfer_q` gives `match_qvalue`. Its other `--mbr` columns have no field: `quant_q` and `quantity_se` become scores of `additional_scores`, `claimed_by` and `claim_co_apex` entries of `cv_params`. The reporter scan and its MS level, which andes writes as cv_params, become `quant_scan` and `quant_ms_level`, and its `precursor_purity` score `parent_ion_fraction`. For a feature in a protein group andes inferred, `unique` and `is_group_unique` are judged on the proteins that the target hits of its sequence, I and L alike as andes infers them, map to in `psms.parquet`, against the groups of the pg view; decoys marked with andes' default `XXX_` prefix do not count, while those of a search run with another `--decoy-prefix` or `--decoy-suffix` do, as the directory does not record them. andes' own group specificity, its `unique`, also counts the groups it inferred above its protein FDR, which the pg view leaves out, and is kept as the `andes_group_unique` entry of `cv_params`. On PDC000734, 6,085 features andes called shared are specific to their reported group, and 4,288 features of one-protein groups are not unique, as their peptide maps to other proteins too. A grouped feature whose sequence has no target hit, and a decoy feature, have null `unique` and `is_group_unique`; so do grouped features migrated by `qpxc migrate`, which does not read `psms.parquet`. Without protein groups, `unique` is andes' own, true when the peptide maps to one protein, and `is_group_unique` is null. andes quantifies each protein group per run, so a quantified pg row names one run in `grouped_runs`, as in `cdap` and `spectronaut`; the groups it identifies without quantifying have no label and name the runs its features come from.
+- `sample` and `run` come from `--sdrf-file`. Without it, neither is written: TMT labels need the SDRF channels.
+
+### Parameters {#andes-parameters}
+
+| Parameter | Description | Default |
+| --- | --- | --- |
+| `--andes-dir` | Directory written by `andes --output-parquet` (required) | --- |
+| `--output-folder` | Output directory (required) | --- |
+| `--output-prefix` | Prefix of the QPX files | `andes` |
+| `--sdrf-file` | SDRF of the runs: writes the sample and run views | No sample or run view |
+| `--project-accession` | PRIDE/ProteomeXchange accession | --- |
+| `--fasta` | FASTA for the protein properties of the pg view | --- |
+| `--mudata` / `--no-mudata` | Write the MuData view | On |
+| `--max-memory` | Memory limit of the whole command; see [Memory](#memory) | No limit |
+| `--max-cpus` | Maximum number of threads | All CPUs |
+| `--temp-dir` | Directory for DuckDB spill files | `.tmp` in the output folder |
+| `--verbose` | Enable verbose logging | Off |
+
+Run `qpxc convert andes --help` for the full option list.
+
+### Usage Example {#andes-example}
+
+```bash
+# A TMTpro run of andes --rescore --localize ipf, with its SDRF
+qpxc convert andes \
+    --andes-dir PDC000734.idparquet \
+    --sdrf-file PDC000734.sdrf.tsv \
+    --output-folder ./qpx_output
+```
+
+### Output Files {#andes-output}
+
+- `{PREFIX}.psm.parquet` — the hits, linked to their features
+- `{PREFIX}.feature.parquet`, `{PREFIX}.pg.parquet` — when the directory holds rows of them; a conversion into the folder of another removes the views it does not write
+- `{PREFIX}.sample.parquet`, `{PREFIX}.run.parquet` — with `--sdrf-file`
+- `{PREFIX}.ontology.parquet`, `{PREFIX}.dataset.parquet`, `{PREFIX}.provenance.parquet` — metadata
 
 ---
 

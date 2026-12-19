@@ -9,6 +9,7 @@ from typing import Callable, Optional
 
 from qpx._version import __version__
 from qpx.converters.mappings import get_tool_meta
+from qpx.converters.maxquant.base_adapter import MaxQuantBaseAdapter
 from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
 from qpx.converters.maxquant.protein_fields import write_protein_view
@@ -16,6 +17,7 @@ from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
 from qpx.converters.orchestrator import BaseOrchestrator, newly_written_views, view_inodes
 from qpx.converters.sdrf import convert_sdrf_views
 from qpx.core.constants import FEATURE, PEPMAP, PG, PSM
+from qpx.core.files import open_decompressed
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 from qpx.core.sdrf import SDRFHandler
 from qpx.writers import SiteWriter
@@ -85,6 +87,7 @@ class MaxQuantConverter(BaseOrchestrator):
         spectral_data=False,
         project_accession=None,
         sites_files=(),
+        peptides_file=None,
     ):
         output_folder = Path(output_folder)
         output_folder.mkdir(parents=True, exist_ok=True)
@@ -98,6 +101,7 @@ class MaxQuantConverter(BaseOrchestrator):
         pg = _wants(structures, PG, protein_groups_file)
         features = _wants(structures, FEATURE, evidence_file)
         psms = _wants(structures, PSM, msms_file)
+        self._place_channels(sdrf_file, features and evidence_file, pg and protein_groups_file, *sites_files)
         pg_view = partial(self._convert_pg, protein_groups_file, evidence_file, sdrf_file, output_folder / f"{prefix}.pg.parquet")
         psm_view = partial(
             self._convert_psms,
@@ -134,6 +138,7 @@ class MaxQuantConverter(BaseOrchestrator):
                     protein_groups_file,
                     sdrf_file,
                     output_folder / f"{prefix}.feature.parquet",
+                    peptides_path=peptides_file,
                     link_evidence=psms,
                     loaded=loaded if pg or sites_files or sdrf_written is not None else None,
                     converted=converted if beside_psms else None,
@@ -156,6 +161,19 @@ class MaxQuantConverter(BaseOrchestrator):
             self._convert_sites(sites_files, evidence_file, sdrf_file, output_folder / f"{prefix}.site.parquet", evidence.runs)
 
         self._write_conversion_metadata(output_folder, prefix, earlier, project_accession, ontology_entries)
+
+    @staticmethod
+    def _place_channels(sdrf_file, *tables) -> None:
+        """Place the SDRF channels in the reporter columns of each of the *tables* to be read, so one none places fails first.
+
+        Called before any view is written; the adapters place them again in the tables they read. A falsy table is skipped.
+        """
+        if not sdrf_file:
+            return
+        for path in filter(None, tables):
+            with open_decompressed(path) as table:
+                columns = table.readline().decode(errors="replace").rstrip("\r\n").split("\t")
+            MaxQuantBaseAdapter.load_sdrf(str(sdrf_file), columns)
 
     def _beside(self, pool, features: bool):
         """*pool*, to load the protein groups, SDRF views and msms.txt beside the features, or None.
@@ -258,7 +276,7 @@ class MaxQuantConverter(BaseOrchestrator):
 
         Returns the features' ontology entries and the evidence id -> feature_id map.
         *converted*, when given, is called with the map before the feature file closes.
-        *options*, ``link_evidence``, ``loaded`` and ``pool``, go to :meth:`MaxQuantFeatureAdapter.convert`.
+        *options*, ``peptides_path``, ``link_evidence``, ``loaded`` and ``pool``, go to :meth:`MaxQuantFeatureAdapter.convert`.
         """
         pepmap_path = str(output_path).replace(".feature.parquet", ".pepmap.parquet")
 

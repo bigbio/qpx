@@ -11,6 +11,7 @@ from qpx.transforms.gene_mapping import (
     _annotate_table,
     _parse_fasta_header,
     _parse_gene_names_from_fasta,
+    _resolve_gene_names,
 )
 from qpx.writers.feature import FeatureWriter
 from tests.conftest import make_feature_record
@@ -86,12 +87,22 @@ def test_parse_fasta_header_handles_each_identifier_shape():
     assert _parse_fasta_header(">sp|P12345|PROT_HUMAN d GN=BRCA1 PE=1") == ("P12345", "PROT_HUMAN", "BRCA1")
     assert _parse_fasta_header(">sp|P12345 description") == ("P12345", "P12345", None)
     assert _parse_fasta_header(">CONTAM_ALBU Albumin GN=ALB") == ("CONTAM_ALBU", "CONTAM_ALBU", "ALB")
+    assert _parse_fasta_header(">CONTAM_sp|P05787|K2C8_HUMAN Keratin GN=KRT8") == ("CONTAM_P05787", "K2C8_HUMAN", "KRT8")
     # quantms contaminant databases mark a protein without a gene GN=unknown
     assert _parse_fasta_header(">sp|CONTAM_P00761|CONTAM_TRYP_PIG Trypsin GN=unknown PE=1") == (
         "CONTAM_P00761",
         "CONTAM_TRYP_PIG",
         None,
     )
+
+
+def test_a_contaminant_header_resolves_to_the_contaminants_gene(tmp_path):
+    """An unknown contaminant header falls back to its marked accession, never to its target's."""
+    fasta = tmp_path / "db.fasta"
+    fasta.write_text(">sp|P05787|K2C8_HUMAN Keratin GN=KRT8\nMPEP\n>CONTAM_sp|P05787|K2C8_HUMAN Keratin GN=KRT8C\nMKKK\n")
+    gene_map = _parse_gene_names_from_fasta(str(fasta), map_by="accession")
+    assert _resolve_gene_names(["CONTAM_sp|P05787|OLD_ENTRY"], gene_map) == ["KRT8C"]
+    assert _resolve_gene_names(["sp|P05787|OLD_ENTRY"], gene_map) == ["KRT8"]
 
 
 def test_annotate_dataframe_maps_genes_and_keeps_existing_accessions(tmp_path):

@@ -146,8 +146,8 @@ def test_unique_is_a_one_protein_group_of_a_peptide_mapping_nowhere_else(tmp_pat
                 "Modified.Sequence": "PEPTIDEH",
                 "Stripped.Sequence": "PEPTIDEH",
                 "Precursor.Id": "PEPTIDEH2",
-                "Protein.Group": "P1;P2",
-                "Protein.Ids": "P1;P2",
+                "Protein.Group": "P3;P4",
+                "Protein.Ids": "P3;P4",
             }
         ),
     ]

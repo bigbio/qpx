@@ -167,7 +167,7 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
         SILAC ``msms.txt`` has a ``Labeling state`` column; the labels of each
         state are in the ``summary.txt`` MaxQuant writes beside it.
         """
-        run_labels, experiment_type, _ = self._load_sdrf(sdrf_path)
+        run_labels, experiment_type, _ = self.load_sdrf(sdrf_path)
         if "Labeling state" not in columns:
             if experiment_type == "SILAC":
                 raise ValueError("The SDRF declares SILAC labels, but msms.txt has no Labeling state column")

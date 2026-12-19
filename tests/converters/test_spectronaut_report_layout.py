@@ -221,3 +221,20 @@ def test_unique_needs_a_one_protein_group_even_for_a_proteotypic_peptide(tmp_pat
         results[name] = _features(out, path)[0]["unique"]
 
     assert results == {"single": True, "several": False}
+
+
+@pytest.mark.parametrize("flag", ["dropped", "empty"])
+def test_without_the_proteotypic_flag_a_one_protein_group_leaves_unique_unknown(tmp_path, flag):
+    """The report does not list the proteins a peptide maps to; only a group of several proteins decides it."""
+    report = pd.read_csv(_REPORT, sep="\t", nrows=1, low_memory=False, decimal=",")
+    report = report.drop(columns="PEP.IsProteotypic") if flag == "dropped" else report.assign(**{"PEP.IsProteotypic": None})
+    results = {}
+    for name, group in (("single", "P12345"), ("several", "P12345;P67890")):
+        report["PG.ProteinAccessions"] = report["PG.ProteinGroups"] = group
+        path = tmp_path / f"{name}.tsv"
+        report.to_csv(path, sep="\t", index=False)
+        out = tmp_path / name
+        out.mkdir()
+        results[name] = _features(out, path)[0]["unique"]
+
+    assert results == {"single": None, "several": False}
