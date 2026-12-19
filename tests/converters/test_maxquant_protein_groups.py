@@ -67,6 +67,10 @@ def test_feature_pg_softlink_shared_leader_and_no_pg_row(tmp_path):
     assert ids_by_seq["PEPTIDEB"] == [pg_id_by_membership[("P1", "P3")]]
     assert set(ids_by_seq["PEPTIDEA"]).isdisjoint(ids_by_seq["PEPTIDEB"])
     assert ids_by_seq["PEPTIDEC"] == []  # group P9 absent from pg -> no link
+    # Without an ``id`` column the groups still come from proteinGroups.txt, which ontology.parquet names.
+    ontology = pq.read_table(out / "mq.ontology.parquet").to_pylist()
+    sources = {e["field_name"]: e["source_column_name"] for e in ontology if e["view"] == "feature"}
+    assert (sources["pg_accessions"], sources["anchor_protein"]) == ("Protein IDs", "Majority protein IDs")
 
 
 @pytest.mark.integration
@@ -376,7 +380,8 @@ _MAPPING_HEADER = (
 
 
 def _write_mapping_inputs(tmp_path, rows, groups="Protein group IDs"):
-    """evidence rows (sequence, Proteins, Leading proteins, Protein group IDs, Peptide ID) and proteinGroups.txt.
+    """evidence rows (sequence, Proteins, Leading proteins, Protein group IDs, Peptide ID[, Leading razor protein]) and
+    proteinGroups.txt; the razor protein is the first leading protein unless given.
 
     Group 0 is P3 with the reversed protein REV__Q9 MaxQuant puts in it, first in its Majority protein IDs (as in
     PXD014145 and PXD047966); group 1 is a decoy group that also holds P8 (as one of PXD016836); group 2 is P4.
@@ -386,10 +391,10 @@ def _write_mapping_inputs(tmp_path, rows, groups="Protein group IDs"):
         (_MAPPING_HEADER if groups else _MAPPING_HEADER.replace("\tProtein group IDs", ""))
         + "".join(
             f"{sequence}\t_{sequence}_\t2\trun1\texp1\tMULTI-MSMS\t{100 + index}\t450.25\t30.0\t29.5\t30.5\t0.01\t"
-            f"{proteins}\t{leading.split(';')[0]}\t{leading}\t"
+            f"{proteins}\t{razor[0] if razor else leading.split(';')[0]}\t{leading}\t"
             + (f"{group_ids}\t" if groups else "")
             + f"{peptide_id}\t1000\t898.5\t{index}\n"
-            for index, (sequence, proteins, leading, group_ids, peptide_id) in enumerate(rows)
+            for index, (sequence, proteins, leading, group_ids, peptide_id, *razor) in enumerate(rows)
         )
     )
     protein_groups = tmp_path / "proteinGroups.txt"
@@ -500,7 +505,12 @@ def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path)
     from qpx.converters.maxquant.converter import MaxQuantConverter
     from qpx.core.constants import FEATURE, PG
 
-    rows = [("REVK", "P3", "REV__Q9", "", 10), ("EIGHTK", "P8", "P8", "", 11), ("SHAREK", "P3;P4", "P4;P3", "", 12)]
+    rows = [
+        ("REVK", "P3", "REV__Q9", "", 10),
+        ("EIGHTK", "P8", "P8", "", 11),
+        ("SHAREK", "P3;P4", "P3;P4", "", 12, "P4"),  # the razor protein is not the first leader
+        ("NORAZORK", "P3;P4", "P4;P3", "", 13, ""),  # no razor: the first leader names no group of its own
+    ]
     evidence, protein_groups = _write_mapping_inputs(tmp_path, rows, groups=None)
     out = tmp_path / "out"
     MaxQuantConverter().convert(
@@ -523,6 +533,7 @@ def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path)
         "REVK": (["P3"], "P3", True, True, pytest.approx(0.002)),
         "EIGHTK": (["REV__Q8", "P8"], "REV__Q8", False, True, pytest.approx(0.5)),
         "SHAREK": (["P4"], "P4", False, False, pytest.approx(0.003)),
+        "NORAZORK": (["P4", "P3"], "P4", False, False, None),
     }
     with open_converted(out, prefix="mq") as ds:
         feat, pg, link = assert_softlink_valid(ds)
@@ -531,8 +542,20 @@ def test_without_protein_group_ids_one_leader_takes_the_group_it_names(tmp_path)
         "REVK": [pg_id_by_membership[("P3",)]],
         "EIGHTK": [pg_id_by_membership[("P8", "REV__Q8")]],
         "SHAREK": [pg_id_by_membership[("P4",)]],
+        "NORAZORK": [],
     }
     ontology = pq.read_table(out / "mq.ontology.parquet").to_pylist()
-    assert {e["field_name"]: e["source_column_name"] for e in ontology if e["view"] == "feature"}["pg_accessions"] == (
-        "Protein IDs"
-    )
+    sources = {e["field_name"]: e["source_column_name"] for e in ontology if e["view"] == "feature"}
+    assert (sources["pg_accessions"], sources["anchor_protein"]) == ("Protein IDs", "Majority protein IDs")
+
+
+def test_a_razor_protein_without_leading_proteins_is_no_shared_peptide(tmp_path):
+    """Without ``Leading proteins`` the peptide's groups are unknown, so its razor protein does not make it shared."""
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+
+    evidence, protein_groups = _write_mapping_inputs(tmp_path, [("FOURK", "P4", "", "", 10, "P4")], groups=None)
+    output = tmp_path / "feature.parquet"
+    with MaxQuantFeatureAdapter() as adapter:
+        adapter.convert(str(evidence), str(output), protein_groups_path=str(protein_groups))
+    (row,) = pq.read_table(output, columns=["anchor_protein", "unique", "is_group_unique"]).to_pylist()
+    assert (row["anchor_protein"], row["unique"], row["is_group_unique"]) == ("P4", True, None)

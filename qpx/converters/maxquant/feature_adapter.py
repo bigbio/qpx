@@ -224,7 +224,8 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
 
         # Step 3b: Build lookup maps from proteinGroups.txt
         pg_maps = maps_built.result() if maps_built else self._build_protein_group_maps(protein_groups_path)
-        self._group_columns = self._group_source_columns(pg_maps)
+        # With proteinGroups.txt the groups come from it, through Protein group IDs or a leader it resolves.
+        self._group_columns = pg_maps.get("columns", {})
 
         # Step 4: Stream and transform
         self.logger.info("Transforming MaxQuant features ...")
@@ -417,11 +418,6 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
     # Transform
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _group_source_columns(pg_maps: dict) -> dict[str, str]:
-        """The proteinGroups.txt columns of the group fields, when proteinGroups.txt gives the groups."""
-        return pg_maps.get("columns", {}) if pg_maps.get("by_id") else {}
-
     def _group_from_ids(self, row: dict, pg_maps: Optional[dict]) -> Optional[tuple]:
         """Resolve the row's protein group from ``Protein group IDs``, MaxQuant's own key.
 
@@ -474,17 +470,17 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         of several leaders takes the group its ``Leading razor protein`` names, and is neither unique nor
         specific to it. Otherwise ``Leading proteins``, which holds one leader per group, is the group and
         its size is unknown: ``unique`` is whether the peptide maps to a single protein
-        (:meth:`_maps_to_one`), else false for several leaders and unknown for one.
+        (:meth:`_maps_to_one`), else false for several leaders and unknown for one. The first of several
+        leaders names no group of its own.
         """
         r = self._resolved
-        pg_acc_raw = str(row.get(r.get("pg_accessions", "Leading proteins"), ""))
-        pg_acc_list = [self._norm_uniprot_id(a) for a in pg_acc_raw.split(";")] if pg_acc_raw else []
-        razor = self._norm_uniprot_id(str(row.get(r.get("anchor_protein", "Leading razor protein"), "")))
-        anchor_protein = razor or (pg_acc_list[0] if pg_acc_list else "")
-        entry = self._lookup_pg_entry(pg_maps, pg_acc_list, anchor_protein)
+        pg_acc_list = self._protein_list(row.get(r.get("pg_accessions", "Leading proteins")))
+        razor = next(iter(self._protein_list(row.get(r.get("anchor_protein", "Leading razor protein")))), "")
+        anchor_protein = razor or next(iter(pg_acc_list), "")
+        entry = self._lookup_pg_entry(pg_maps, pg_acc_list, razor or (anchor_protein if len(pg_acc_list) == 1 else ""))
         if entry is not None and len(pg_acc_list) == 1:
             return entry, len(entry["accessions"]) == 1 and self._maps_to_one(row), True
-        if entry is not None and razor:
+        if entry is not None and razor and len(pg_acc_list) > 1:
             return entry, False, False
         entry = entry or {}
         group = {"accessions": pg_acc_list, "anchor": anchor_protein, "qvalue": entry.get("qvalue"), "genes": entry.get("genes")}
