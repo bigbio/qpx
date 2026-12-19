@@ -540,7 +540,9 @@ def test_experiments_without_a_mapping_are_their_own_runs(tmp_path, caplog):
 
     ion, _ = _write_feature_inputs(tmp_path, experiment="sampleA", spectrum_source="run_01")
     protein = tmp_path / "combined_protein.tsv"
-    protein.write_text("Protein\tProtein ID\tsampleA Total Intensity\nsp|P12345|PROT_HUMAN\tP12345\t5000\n")
+    protein.write_text(
+        "Protein\tProtein ID\tIndistinguishable Proteins\tsampleA Total Intensity\nsp|P12345|PROT_HUMAN\tP12345\t\t5000\n"
+    )
     out = tmp_path / "out"
     FragPipeConverter(output_directory=out).convert(ion_file=ion, pg_file=protein, output_prefix="fp")
 
@@ -991,3 +993,11 @@ def test_ptmprophet_site_probabilities_in_scores_and_candidates():
     assert [c["position"] for c in candidates if c["assigned"]] == [4]
     assert {c["alternative_group"] for c in candidates} == {1}
     assert localized[0]["positions"][0]["scores"][0]["score_value"] == 0.85
+
+
+def test_a_protein_file_without_indistinguishable_proteins_stops(tmp_path):
+    """Without ``Indistinguishable Proteins`` each lead would pass for a group of its own, hiding the proteins it shares."""
+    protein = tmp_path / "combined_protein.tsv"
+    protein.write_text("Protein\tProtein ID\texpA Total Intensity\nsp|P4|D_HUMAN\tP4\t800\n")
+    with FragPipeFeatureAdapter() as adapter, pytest.raises(ValueError, match="Indistinguishable Proteins"):
+        adapter.load_protein_groups(str(protein))
