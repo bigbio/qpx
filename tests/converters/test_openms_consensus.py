@@ -888,6 +888,8 @@ def test_a_peptide_of_a_one_protein_group_that_also_maps_to_an_ungrouped_protein
     ],
 )
 def test_target_specificity_counts_distinct_canonical_targets(extra, other_group, expected):
+    """A target+decoy hit resolves its group and specificity without its decoy proteins, also when the run reports
+    the decoy's group."""
     from qpx.converters.openms_consensus.feature_adapter import _protein_group_fields
     from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex
 
@@ -897,8 +899,9 @@ def test_target_specificity_counts_distinct_canonical_targets(extra, other_group
         getPeptideEvidences=lambda: evidences, metaValueExists=lambda _: True, getMetaValue=lambda _: "target+decoy"
     )
     identification = SimpleNamespace(identifier="run", getHits=lambda: [hit])
-    index = ProteinGroupIndex.from_groups([group, other_group] if other_group else [group])
-    index.by_identification["run"] = ProteinGroupIndex.from_groups([group])
+    groups = [group, other_group] if other_group else [group]
+    index = ProteinGroupIndex.from_groups(groups)
+    index.by_identification["run"] = ProteinGroupIndex.from_groups(groups)
     fields = _protein_group_fields(identification, index, None)
 
     assert [protein["accession"] for protein in fields["pg_accessions"]] == group

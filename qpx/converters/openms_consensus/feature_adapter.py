@@ -428,30 +428,35 @@ def feature_map_info(cm) -> dict[int, tuple[str, str]]:
     return {idx: (runs[idx], label) for idx, label in column_labels(cm).items()}
 
 
-def _group_specificity(accessions, group, group_map, hit) -> tuple[bool | None, bool | None]:
+def _group_specificity(accessions, group, group_map) -> tuple[bool | None, bool | None]:
     """``unique`` and ``is_group_unique`` of evidence on *accessions* in its resolved *group*.
 
     It is specific to the group when none of its proteins is in another group of the whole consensusXML; a run's
-    own inference resolves the group but may place an evidence protein in no group of its own. A target hit
-    (``target+decoy`` included) does not count its decoy proteins, and proteins count as distinct accessions.
+    own inference resolves the group but may place an evidence protein in no group of its own. Proteins count
+    as distinct accessions.
     """
-    if not is_decoy_hit(hit):
-        accessions = {acc for acc in accessions if not is_decoy_accession(acc) and not DECOY_SUFFIX.search(acc)}
-    if not group or not accessions:
+    if not group:
         return None, None
     specific = group_unique(accessions, group, group_map.by_accession)
     one_protein = len(group) == 1 and len({canonical_accession(acc) for acc in accessions}) == 1
     return one_protein and specific is not False, specific
 
 
-def _protein_group_fields(pid, group_map, group_meta) -> dict:
-    """Attach metadata only after resolving the identification's protein group."""
-    hit = pid.getHits()[0]
+def _evidence_accessions(hit) -> set[str]:
+    """The proteins of *hit*'s evidence; a target hit (``target+decoy`` included) does not come from its decoys."""
     accessions = {ev.getProteinAccession() for ev in hit.getPeptideEvidences()}
     accessions = {acc.decode() if isinstance(acc, bytes) else acc for acc in accessions if acc}
+    if is_decoy_hit(hit):
+        return accessions
+    return {acc for acc in accessions if not is_decoy_accession(acc) and not DECOY_SUFFIX.search(acc)}
+
+
+def _protein_group_fields(pid, group_map, group_meta) -> dict:
+    """Attach metadata only after resolving the identification's protein group."""
+    accessions = _evidence_accessions(pid.getHits()[0])
     group = group_map.resolve(accessions, identification_identifier(pid)) if group_map is not None else None
     qvalue, genes = (group_meta or {}).get(group, (None, None)) if group else (None, None)
-    unique, specific = _group_specificity(accessions, group, group_map, hit)
+    unique, specific = _group_specificity(accessions, group, group_map)
     return {
         "anchor_protein": canonical_accession(group[0] if group else (next(iter(accessions)) if len(accessions) == 1 else None)),
         "pg_accessions": [
