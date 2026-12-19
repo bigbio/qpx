@@ -129,11 +129,12 @@ def normalize_label(label: str) -> str:
     return _canonical_labels().get(normalized.casefold(), normalized)
 
 
-def read_sdrf_labels(sdrf_path: Optional[str]) -> Optional[set[str]]:
+def read_sdrf_labels(sdrf_path: Optional[str], runs: Optional[set[str]] = None) -> Optional[set[str]]:
     """
     Return the distinct ``comment[label]`` values declared in the SDRF.
 
-    This is the experiment's ground-truth channel set. Returns ``None`` when no
+    This is the experiment's ground-truth channel set; with *runs*, that of the rows
+    whose ``comment[data file]`` is one of those runs. Returns ``None`` when no
     SDRF is available or it has no label column.
     """
     if not sdrf_path:
@@ -147,6 +148,9 @@ def read_sdrf_labels(sdrf_path: Optional[str]) -> Optional[set[str]]:
     col = next((c for c in df.columns if c.strip().lower() == "comment[label]"), None)
     if col is None:
         return None
+    if runs is not None:
+        file_col = next((c for c in df.columns if c.strip().lower() == "comment[data file]"), None)
+        df = df[df[file_col].map(lambda value: run_file_stem(str(value)) in runs)] if file_col else df.iloc[:0]
     labels = {str(v).strip() for v in df[col].dropna() if str(v).strip()}
     return labels or None
 

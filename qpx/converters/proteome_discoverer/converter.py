@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from qpx._version import __version__
-from qpx.converters.channel_labels import normalize_label, read_sdrf_labels
+from qpx.converters.channel_labels import experiment_runs_from_sdrf, normalize_label, read_sdrf_labels
 from qpx.converters.mappings import get_tool_meta
 from qpx.converters.orchestrator import BaseOrchestrator
 from qpx.converters.proteome_discoverer.feature_adapter import ProteomeDiscovererFeatureAdapter, reporter_channels
@@ -68,7 +68,7 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
 
         with ProteomeDiscovererPsmAdapter(**self._adapter_options) as psm_adapter:
             psm_adapter.load_psms(str(psm_file), runs)
-            _check_sdrf_labels(sdrf_file, psm_adapter.get_table_columns("pd_psms"))
+            _check_sdrf(sdrf_file, psm_adapter.get_table_columns("pd_psms"), set(psm_adapter.runs_by_file_id().values()))
             psm_adapter.convert(str(out / f"{prefix}.psm.parquet"), rank1_only=options.get("rank1_only", False))
             ontology_entries.extend(score_ontology_entries(psm_adapter.get_discovered_scores(), view=PSM))
             self._resolved_mappings_by_view[PSM] = psm_adapter.get_resolved_columns()
@@ -162,12 +162,26 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
         ]
 
 
-def _check_sdrf_labels(sdrf_file, columns) -> None:
-    """Stop before a view is written when the SDRF names labels that the reporter columns of a PSM export do not report."""
-    channels = set(reporter_channels(columns).values())
-    if not sdrf_file or not channels:
+def _check_sdrf(sdrf_file, columns, runs) -> None:
+    """Check an SDRF against the *runs* of a PSM export and its *columns* before a view is written.
+
+    A run the SDRF does not list is warned about, as no run or sample row describes it. When the export
+    has reporter columns, a label the SDRF names for one of its runs that none of them reports stops the
+    conversion; the rows of runs the export lacks are not its channels.
+    """
+    if not sdrf_file:
         return
-    missing = {normalize_label(label) for label in read_sdrf_labels(str(sdrf_file)) or ()} - channels
+    listed = {run for files in (experiment_runs_from_sdrf(str(sdrf_file)) or {}).values() for run in files}
+    if absent := sorted(runs - listed):
+        logger.warning(
+            "%d run(s) of the PSM export are not in the SDRF, so no run or sample row describes them: %s",
+            len(absent),
+            ", ".join(absent),
+        )
+    channels = set(reporter_channels(columns).values())
+    if not channels:
+        return
+    missing = {normalize_label(label) for label in read_sdrf_labels(str(sdrf_file), runs) or ()} - channels
     if missing:
         raise ValueError(
             f"SDRF labels {', '.join(sorted(missing))} are not reporter channels of the PSM export ({', '.join(sorted(channels))})"

@@ -370,7 +370,7 @@ dataset. With the search FASTA they fill null `pg.sequence_coverage`,
 | `pg` | One row per quantified file group and channel of the `IsMasterProtein` rows of `Proteins.txt`. The members of `pg_accessions` are the rows sharing its `Protein Group IDs`. `Abundance: F1: 126, Sample` is the intensity, or `Abundances (Grouped): F1, 126` when PD did not write the per-file column, and that value is normalized and scaled if the consensus step was set so. `grouped_runs` holds the fractions of the file group (`F16.1`, `F16.2`) in fraction order. An identification-only export has one `LFQ` row per protein with a null intensity. |
 | `pepmap` | The `Protein Accessions` of every feature of the peptidoform, sorted; `is_unique` when they name one protein. A feature's `is_group_unique` is true when none of its `Protein Accessions` belongs to another group of `Proteins.txt`; null without `Proteins.txt`. |
 
-Reporter labels come from the column (`127N` is `TMT127N`), and must match the SDRF `comment[label]` values, which `--sdrf-file` converts to the sample and run views: when `PSMs.txt` has reporter columns, an SDRF label that none of them reports stops the conversion before any file is written.
+Reporter labels come from the column (`127N` is `TMT127N`), and must match the SDRF `comment[label]` values, which `--sdrf-file` converts to the sample and run views: when `PSMs.txt` has reporter columns, a label the SDRF names for one of its runs that none of them reports stops the conversion before any file is written. The SDRF may name fewer channels than the columns report, and label runs the export lacks; a run of the export that it does not list is warned about, as no run or sample row describes it.
 
 ## CLI commands
 
