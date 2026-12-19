@@ -195,6 +195,7 @@ def test_unique_is_unknown_without_a_resolved_group(tmp_path):
         assert record["pg_accessions"] is None
         assert record["anchor_protein"] is None, "an anchor needs the group it represents"
         assert record["unique"] is None, "unique must be unknown when no group resolved"
+        assert record["is_group_unique"] is None
 
     resolved = feature_records_for_cf(consensus_feature, map_info, group_map=ProteinGroupIndex.from_groups([["P12345"]]))
     assert all(record["unique"] is True for record in resolved), "a resolved group of one is unique"
@@ -300,7 +301,15 @@ def test_ambiguous_feature_group_keeps_quantification(tmp_path, streaming, refer
     assert len(features) == 2
     assert sorted(row["intensities"][0]["intensity"] for row in features) == [1000.0, 3000.0]
     for row in features:
-        for field in ("pg_accessions", "anchor_protein", "pg_global_qvalue", "gg_accessions", "gg_names", "unique"):
+        for field in (
+            "pg_accessions",
+            "anchor_protein",
+            "pg_global_qvalue",
+            "gg_accessions",
+            "gg_names",
+            "unique",
+            "is_group_unique",
+        ):
             assert row[field] is None, field
 
 
