@@ -1727,6 +1727,13 @@ def test_diann_spellings_of_one_group_are_one_group(tmp_path):
     assert flags == {"AAAK": (False, True), "CCCK": (False, True), "DDDK": (True, True)}
 
 
+def test_diann_a_protein_protein_ids_lists_twice_counts_once(tmp_path):
+    """PXD041421 lists a keratin twice in Protein.Ids of 198 rows; it is one protein the peptide maps to."""
+    rows = _precursor_rows([("AAAK", "A", "A;A", 0)])
+    flags = {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"AAAK": (True, True)}
+
+
 def test_diann_target_groups_do_not_decide_a_decoys_unique(tmp_path):
     """Target A is shared with A;C; a decoy of group A maps to its parent's proteins, so its unique is its own."""
     rows = _precursor_rows([("AAAK", "A", "A", 0), ("CCCK", "A;C", "A;C", 0), ("XXXK", "A", "A", 1)])

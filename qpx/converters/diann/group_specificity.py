@@ -74,7 +74,7 @@ def specificity_selects(resolved: dict, report_cols: set[str], members: str, dec
     if ids_col is None:
         shared = f"len({members}) > 1 OR NOT ({decoy} OR coalesce(gs.is_group_unique, true))"
         return [f'CASE WHEN len({members}) > 0 AND ({shared}) THEN false END AS "unique"', "NULL::BOOLEAN AS is_group_unique"]
-    ids = f"list_filter(string_split(r.\"{ids_col}\", ';'), lambda x: trim(x) <> '')"
+    ids = f"list_distinct(list_filter(list_transform(string_split(r.\"{ids_col}\", ';'), lambda x: trim(x)), lambda x: x <> ''))"
     single += f" AND len({ids}) = 1"
     return [
         f'CASE WHEN len({members}) > 0 THEN {single} END AS "unique"',
