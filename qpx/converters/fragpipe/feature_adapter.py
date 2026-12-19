@@ -11,6 +11,7 @@ from typing import NamedTuple, Optional
 
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.fragpipe.constants import (
+    DECOY_PREFIXES,
     is_decoy_accession,
     protein_accessions,
     to_modifications,
@@ -516,6 +517,9 @@ class FragPipeFeatureAdapter(BaseConverter):
         anchor_protein = leads[0] if leads else ""
         members = self._protein_groups.get(anchor_protein) or leads
         mapped = protein_accessions(protein_raw, row.get("Mapped Proteins")) if "Mapped Proteins" in row else None
+        if mapped is not None and not is_decoy_accession(protein_raw):
+            # A decoy protein holding a target peptide's sequence is not a protein it comes from.
+            mapped = [accession for accession in mapped if not accession.startswith(DECOY_PREFIXES)]
         specific = group_unique(mapped, members, self._groups_of)
 
         # Gene
