@@ -216,6 +216,9 @@ class AndesConverter(BaseOrchestrator):
             source, target = andes_dir / name, output_folder / f"{output_prefix}.{view}.parquet"
             if not source.is_file():
                 continue
+            # andes names these files as the views of prefix "quantms"; the PSM links are read from the source afterwards.
+            if target.resolve() == source.resolve():
+                raise ValueError(f"The {view} view would replace andes' {source}: choose another output folder or prefix")
             rows = _migrate_view(view, source, target, ids, track=track)
             logger.info("Wrote %d %s rows from %s", rows, view, name)
             # andes writes the file of a quantification that kept no row, and no rows give no file.

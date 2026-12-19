@@ -75,13 +75,16 @@ def convert_andes_cmd(**kwargs):
     from qpx.transforms.accession_normalizer import written_bare
 
     with written_bare(output_folder, output_prefix):
-        AndesConverter().convert(
-            andes_dir=kwargs["andes_dir"],
-            output_folder=output_folder,
-            output_prefix=output_prefix,
-            sdrf_path=kwargs["sdrf_file"],
-            project_accession=project_accession,
-        )
+        try:
+            AndesConverter().convert(
+                andes_dir=kwargs["andes_dir"],
+                output_folder=output_folder,
+                output_prefix=output_prefix,
+                sdrf_path=kwargs["sdrf_file"],
+                project_accession=project_accession,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
         _finish_conversion(
             output_folder, output_prefix, project_accession, kwargs["metadata"], fasta=kwargs["fasta"], mudata=kwargs["mudata"]
         )
