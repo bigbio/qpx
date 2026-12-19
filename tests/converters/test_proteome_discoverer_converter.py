@@ -7,6 +7,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from qpx.converters.proteome_discoverer import ProteomeDiscovererConverter
+from qpx.converters.proteome_discoverer.converter import _check_sdrf_labels
 from qpx.converters.proteome_discoverer.pg_adapter import _abundance_columns
 from qpx.converters.proteome_discoverer.reports import peptide_identity
 from tests.conftest import read_view_table
@@ -379,6 +380,30 @@ def test_ms1_label_abundances_stop_the_conversion(tmp_path):
     row = {k: v for k, v in _psm_row().items() if not k.startswith("Abundance")}
     with pytest.raises(ValueError, match="MS1-label"):
         _convert(tmp_path, [{**row, "Abundance Light": "10"}])
+
+
+def _sdrf(tmp_path, labels):
+    path = tmp_path / "study.sdrf.tsv"
+    rows = [
+        {"source name": f"s{index}", "comment[label]": label, "comment[data file]": f"{_RUN}.raw"}
+        for index, label in enumerate(labels)
+    ]
+    pd.DataFrame(rows).to_csv(path, sep="\t", index=False)
+    return path
+
+
+def test_sdrf_labels_the_reporter_columns_do_not_report_stop_the_conversion(tmp_path):
+    """A TMT export with an SDRF of label-free samples writes no file."""
+    with pytest.raises(ValueError, match="SDRF labels LFQ are not reporter channels"):
+        _convert(tmp_path, [_psm_row()], sdrf_file=_sdrf(tmp_path, ["label free sample"]))
+    assert not (tmp_path / "out").exists() or not any((tmp_path / "out").iterdir())
+
+
+def test_sdrf_labels_of_some_reporter_channels_pass_the_check(tmp_path):
+    """An SDRF may name fewer channels than the export reports, in any label spelling."""
+    _check_sdrf_labels(
+        _sdrf(tmp_path, ["TMT126", "NT=TMT127N;AC=MS:1002763"]), ["Abundance 126", "Abundance 127N", "Abundance 127C"]
+    )
 
 
 def test_export_without_runs_is_refused(tmp_path):

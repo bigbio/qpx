@@ -38,6 +38,11 @@ def _feature_scores(scores: list[dict] | None) -> tuple[list[dict] | None, float
     return kept or None, fraction
 
 
+def reporter_channels(columns) -> dict[str, str]:
+    """Reporter abundance column of a PSM export -> canonical label of its channel."""
+    return {column: normalize_label(match.group(1)) for column in columns if (match := _REPORTER_COLUMN.match(column))}
+
+
 class ProteomeDiscovererFeatureAdapter(PdPsmTable):
     """Sum the reporter abundances of a precursor's spectra, or take their largest MS1 abundance."""
 
@@ -76,7 +81,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
     def _reporter_columns(self) -> dict[str, str]:
         """Reporter column -> canonical label; other abundance columns (SILAC) stop the conversion."""
         columns = sorted(self.get_table_columns("pd_psms"))
-        channels = {column: normalize_label(match.group(1)) for column in columns if (match := _REPORTER_COLUMN.match(column))}
+        channels = reporter_channels(columns)
         other = [column for column in columns if _ABUNDANCE_COLUMN.match(column) and column not in channels]
         if other:
             raise ValueError(f"Proteome Discoverer MS1-label abundance columns are not converted: {', '.join(other)}")
