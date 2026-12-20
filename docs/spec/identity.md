@@ -50,7 +50,7 @@ OpenMS `-out_qpx` files declare their own composite in the footer, which `qpxc m
 
 ## JSON and URLs
 
-Ids are signed 64-bit integers, and almost all of them lie beyond ±2^53, where a JavaScript number can no longer hold them exactly. Rounded ids do not collide; lookups simply fail. In JSON and in URLs an id is therefore a decimal string. `qpxc query --output-format json` writes every `*_id` and `*_ids` column this way; an alias in your own SQL (`SELECT feature_id AS f`) is an ordinary integer column, so cast it with `CAST(feature_id AS VARCHAR)`.
+Ids are signed 64-bit integers, and almost all of them lie beyond ±2^53, where a JavaScript number can no longer hold them exactly. Rounded ids do not collide; lookups simply fail. In JSON and in URLs an id is therefore a decimal string. `qpxc query --output-format json` writes every `*_id` and `*_ids` column and nested field this way, also a repeated column it numbers `feature_id_1`; an alias in your own SQL (`SELECT feature_id AS f`) is an ordinary integer column, so cast it with `CAST(feature_id AS VARCHAR)`.
 
 ## How an id is derived
 

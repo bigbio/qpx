@@ -4,6 +4,8 @@ import json
 import re
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
@@ -254,7 +256,6 @@ class TestTransformQuantifyCLI:
 
     def test_quantify_maps_tmt_channels_to_sdrf_samples(self, tmp_path):
         """SDRF run/channel pairs restore biological samples and conditions."""
-        import pandas as pd
 
         from qpx.cli.transform.quantify import _qpx_feature_to_peptide_df
 
@@ -295,7 +296,6 @@ class TestTransformQuantifyCLI:
 
     def test_quantify_marks_condition_unavailable_without_sdrf(self, tmp_path):
         """Standalone Feature input supplies an explicit missing condition."""
-        import pandas as pd
 
         from qpx.cli.transform.quantify import _qpx_feature_to_peptide_df
 
@@ -316,7 +316,6 @@ class TestTransformQuantifyCLI:
 
     def test_quantify_flattens_quantified_target_entries(self, tmp_path):
         """Every positive target intensity becomes one row keyed by run and label."""
-        import pandas as pd
 
         from qpx.cli.transform.quantify import _qpx_feature_to_peptide_df
 
@@ -751,14 +750,8 @@ def test_query_json_writes_ids_as_decimal_strings():
     """A JavaScript number rounds a 64-bit id, so JSON carries it as a string."""
     from qpx.cli.query import _json_records
 
-    frame = pd.DataFrame(
-        {
-            "feature_id": pd.array([9007199254740993, None], dtype="Int64"),
-            "psm_ids": pd.Series([[9007199254740995], pd.NA], dtype=object),
-            "charge": [2, 3],
-        }
-    )
-    records = json.loads(_json_records(frame))
+    rows = [(9007199254740993, [9007199254740995], 2), (None, None, 3)]
+    records = json.loads(_json_records(["feature_id", "psm_ids", "charge"], rows))
     assert records[0] == {"feature_id": "9007199254740993", "psm_ids": ["9007199254740995"], "charge": 2}
     assert records[1]["feature_id"] is None
     assert records[1]["psm_ids"] is None
@@ -768,7 +761,139 @@ def test_query_json_keeps_a_count_named_like_an_id_list():
     """Only a list column is an id list: a count aliased n_psm_ids stays a number."""
     from qpx.cli.query import _json_records
 
-    assert json.loads(_json_records(pd.DataFrame({"n_psm_ids": [3]}))) == [{"n_psm_ids": 3}]
+    assert json.loads(_json_records(["n_psm_ids"], [(3,)])) == [{"n_psm_ids": 3}]
+
+
+def test_query_json_keeps_every_digit_of_a_float_and_writes_nan_as_null():
+    """A PEP of 1e-15 is not 0, and a JSON reader cannot read NaN."""
+    from qpx.cli.query import _json_records
+
+    rows = [(value,) for value in (1.0148e-15, 4.9432e-11, 0.123456789012345678, float("nan"), None)]
+    assert [row["posterior_error_probability"] for row in json.loads(_json_records(["posterior_error_probability"], rows))] == [
+        1.0148e-15,
+        4.9432e-11,
+        0.123456789012345678,
+        None,
+        None,
+    ]
+
+
+def test_query_parquet_keeps_the_arrow_types_of_the_result(tmp_path):
+    """Written without pandas, an empty list column stays a typed list and an integer list stays int64."""
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    pq.write_table(
+        pa.table({"psm_id": pa.array([1, 2], pa.int64()), "scan": pa.array([[7], None], pa.list_(pa.int64()))}),
+        dataset / "x.psm.parquet",
+    )
+    out = tmp_path / "out.parquet"
+    sql = "SELECT psm_id, scan, CAST(NULL AS INTEGER[]) AS empty FROM psm ORDER BY psm_id"
+    result = CliRunner().invoke(
+        qpx_main, ["query", "sql", "--dataset", str(dataset), "--sql", sql, "--output-format", "parquet", "--output", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    schema = pq.read_schema(out)
+    assert schema.field("scan").type == pa.list_(pa.int64())
+    assert schema.field("empty").type == pa.list_(pa.int32())
+
+
+def _query_json(tmp_path, sql):
+    """The JSON that qpxc query sql writes for *sql* on a one-PSM dataset."""
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    pq.write_table(pa.table({"psm_id": pa.array([1], pa.int64())}), dataset / "x.psm.parquet")
+    out = tmp_path / "out.json"
+    result = CliRunner().invoke(
+        qpx_main, ["query", "sql", "--dataset", str(dataset), "--sql", sql, "--output-format", "json", "--output", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    return json.loads(out.read_text())
+
+
+def test_query_json_writes_a_map_as_an_object_and_its_nan_as_null(tmp_path):
+    """dataset.file_row_counts is a map; a NaN nested in it is not JSON either, and a decimal is a number."""
+    sql = "SELECT map(['x.psm.parquet'], [10]) AS counts, map(['m'], ['NaN'::DOUBLE]) AS m, 0.01 AS t"
+    assert _query_json(tmp_path, sql) == [{"counts": {"x.psm.parquet": 10}, "m": {"m": None}, "t": 0.01}]
+
+
+def test_query_json_writes_maps_unions_and_id_arrays_as_a_dataframe_did(tmp_path):
+    """Map keys become text as in a DataFrame, a TIMETZ key with its offset; list keys, or keys that repeat as text,
+    keep keys and values.
+
+    A union is its member, so a NaN in a map in it is null too; ids in an array or a HUGEINT are strings, and
+    integers keep every digit, as a HUGEINT sum above 2**53 or the extremes of HUGEINT and UHUGEINT, and a BLOB
+    is its UTF-8 text.
+    """
+    sql = (
+        "SELECT map([0.01], [1]) AS d, map(['NaN'::DOUBLE], ['x']) AS n, map([TIMESTAMP '2026-12-20 13:00:56'], [2]) AS t, "
+        "map([TIMETZ '10:00:00+03', TIMETZ '10:00:00+04'], [1, 2]) AS tz, "
+        "map([[1, 2]], [5]) AS l, union_value(m := map(['x'], ['NaN'::DOUBLE])) AS u, [2::BIGINT ** 60]::BIGINT[1] AS psm_ids, "
+        "map([union_value(k := 1)::UNION(k INTEGER, s VARCHAR), union_value(s := '1')], [10, 20]) AS k, "
+        "(2::BIGINT ** 60)::HUGEINT AS feature_id, [(2::BIGINT ** 60)::HUGEINT] AS pg_ids, sum(x) AS total, "
+        "'-170141183460469231731687303715884105728'::HUGEINT AS low, "
+        "340282366920938463463374607431768211455::UHUGEINT AS high, map(['a'::BLOB], ['\\xFF'::BLOB]) AS b "
+        "FROM (VALUES (9007199254740992::BIGINT), (1)) t(x)"
+    )
+    assert _query_json(tmp_path, sql) == [
+        {
+            "d": {"0.01": 1},
+            "n": {"nan": "x"},
+            "t": {"2026-12-20 13:00:56": 2},
+            "tz": {"10:00:00+03:00": 1, "10:00:00+04:00": 2},
+            "l": {"key": [[1, 2]], "value": [5]},
+            "u": {"x": None},
+            "psm_ids": [str(2**60)],
+            "k": {"key": [1, "1"], "value": [10, 20]},
+            "feature_id": str(2**60),
+            "pg_ids": [str(2**60)],
+            "total": 2**53 + 1,
+            "low": -(2**127),
+            "high": 2**128 - 1,
+            "b": {"a": "\\xff"},
+        }
+    ]
+
+
+def test_query_json_writes_repeated_and_nested_ids_as_strings(tmp_path):
+    """A repeated id column numbered psm_id_1 and the feature_id of an XIC feature score are ids too."""
+    sql = "SELECT psm_id, psm_id, [{'feature_id': 9007199254740993::BIGINT, 'score': 0.5}] AS feature_scores FROM psm"
+    assert _query_json(tmp_path, sql) == [
+        {"psm_id": "1", "psm_id_1": "1", "feature_scores": [{"feature_id": "9007199254740993", "score": 0.5}]}
+    ]
+
+
+def test_query_json_runs_the_statements_once(tmp_path):
+    """The statements before the query run once: the INSERT adds one row, not two."""
+    sql = "CREATE TABLE t (i INTEGER); INSERT INTO t VALUES (42); SELECT count(*) AS n FROM t"
+    assert _query_json(tmp_path, sql) == [{"n": 1}]
+
+
+def test_query_numbers_repeated_names_in_any_ascii_case_as_duckdb_does():
+    from qpx.cli.query import _unique_names
+
+    assert _unique_names(["a", "A", "a_1"]) == ["a", "A_1", "a_1_1"]
+
+
+@pytest.mark.parametrize("fmt", ["json", "parquet", "csv"])
+def test_query_numbers_the_repeated_column_names_of_a_join(tmp_path, fmt):
+    """Two views' run_file_name in one result keep both values, under run_file_name and run_file_name_1."""
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    pq.write_table(
+        pa.table({"psm_id": [1], "run_file_name": ["run_a"], "feature_id": pa.array([None], pa.int64())}),
+        dataset / "x.psm.parquet",
+    )
+    out = tmp_path / f"out.{fmt}"
+    sql = "SELECT p.run_file_name, f.run_file_name FROM psm p LEFT JOIN (SELECT NULL::BIGINT AS feature_id, NULL AS run_file_name) f USING (feature_id)"
+    result = CliRunner().invoke(
+        qpx_main, ["query", "sql", "--dataset", str(dataset), "--sql", sql, "--output-format", fmt, "--output", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    if fmt == "csv":
+        assert out.read_text().splitlines() == ["run_file_name,run_file_name_1", "run_a,"]
+    else:
+        rows = json.loads(out.read_text()) if fmt == "json" else pq.read_table(out).to_pylist()
+        assert rows == [{"run_file_name": "run_a", "run_file_name_1": None}]
 
 
 @pytest.mark.parametrize(
