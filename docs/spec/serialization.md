@@ -187,17 +187,19 @@ PXD004683/
 ├── exp.run.parquet
 ├── exp.dataset.parquet
 └── feature/                         # Partitioned structure (large)
-    ├── run_file_name=run_01.raw/
+    ├── run_file_name=run_01/
     │   └── part-1f3a9c2e-0.parquet
-    ├── run_file_name=run_02.raw/
+    ├── run_file_name=run_02/
     │   └── part-1f3a9c2e-0.parquet
-    └── run_file_name=run_03.raw/
+    └── run_file_name=run_03/
         └── part-1f3a9c2e-0.parquet
 ```
 
 ### Auto-Discovery
 
 When opening a dataset, QPX checks for single Parquet files first. If no single file is found for a structure, it falls back to checking for a Hive-partitioned directory with the same name (e.g., `feature/`).
+
+Reading, `qpxc validate`, `qpxc query` and `qpxc transform normalize-accessions` take partitioned views. `qpxc transform gene-map`, `protein-properties`, `site` and `relayout` need flat `feature` and `pg` views, and `relayout` also refuses a partitioned view that holds the ids it renumbers, such as a partitioned `psm` view with `feature_id`. `qpxc migrate` refuses partitioned views.
 
 ```python
 import qpx

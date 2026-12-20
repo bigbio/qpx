@@ -318,6 +318,39 @@ def _relayout(source, target, *arguments):
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.parametrize("partition_cols", [None, ["run_file_name", "feature_id"]], ids=["column", "partition-key"])
+def test_relayout_refuses_partitioned_references_to_the_ids_it_renumbers(tmp_path, partition_cols):
+    """A partitioned psm view would keep the old feature ids, in a column or in its folder names, so nothing is written."""
+    source = _linked_dataset(tmp_path / "ds")
+    PsmWriter.write_partitioned(pq.read_table(source / "ds.psm.parquet"), source / "psm", partition_cols=partition_cols)
+    (source / "ds.psm.parquet").unlink()
+
+    result = CliRunner().invoke(
+        qpx_main,
+        ["transform", "relayout", "--dataset", str(source), "--output-folder", str(tmp_path / "out"), "--view", "feature"],
+    )
+
+    assert result.exit_code != 0
+    assert "Partitioned psm" in result.output
+    assert not (tmp_path / "out").exists()
+
+
+def test_relayout_takes_a_partitioned_view_without_the_ids_it_renumbers(tmp_path):
+    """A partitioned psm view without feature_id holds no feature ids to keep."""
+    source = _linked_dataset(tmp_path / "ds")
+    table = pq.read_table(source / "ds.psm.parquet")
+    (source / "psm" / "run_file_name=run_01").mkdir(parents=True)
+    pq.write_table(table.drop_columns(["feature_id"]), source / "psm" / "run_file_name=run_01" / "part-0.parquet")
+    (source / "ds.psm.parquet").unlink()
+
+    result = CliRunner().invoke(
+        qpx_main,
+        ["transform", "relayout", "--dataset", str(source), "--output-folder", str(tmp_path / "out"), "--view", "feature"],
+    )
+
+    assert result.exit_code == 0, result.output
+
+
 def test_relayout_sorts_features_within_run_batches(tmp_path):
     """Relayout groups feature rows into batches by run_file_name."""
     source = tmp_path / "features"

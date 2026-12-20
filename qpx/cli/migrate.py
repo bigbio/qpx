@@ -31,10 +31,14 @@ def migrate_cmd(dataset_path: Path, output_folder: Path):
     Example:
         qpxc migrate --dataset ./PXD014414 --output-folder ./PXD014414_current
     """
+    from qpx.dataset import Dataset
     from qpx.transforms.migrate import migrate_dataset
 
     if output_folder.exists():
         raise click.ClickException(f"{output_folder} exists; give a new folder")
+    partitioned = [name for name in Dataset.structure_names() if any((dataset_path / name).rglob("*.parquet"))]
+    if partitioned:
+        raise click.ClickException(f"Partitioned {', '.join(partitioned)} data is not migrated: migrate reads flat Parquet views")
     for view, rows in migrate_dataset(dataset_path, output_folder).items():
         click.echo(f"{view}: {rows} rows")
     click.echo(f"Migrated to {output_folder}. Check it with: qpxc validate --dataset {output_folder}")
