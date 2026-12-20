@@ -1016,10 +1016,10 @@ def test_inputs_spelling_one_group_differently_give_one_group(tmp_path, streamin
     assert sorted(row["grouped_runs"] for row in pg) == [["run_01"], ["run_02"]]
     assert len({row["pg_id"] for row in pg}) == 2
     assert len({row["pg_group_id"] for row in pg}) == 1
+    assert {row["grouped_runs"][0]: row["intensity"] for row in pg} == {"run_01": 1000.0, "run_02": 3000.0}
     members = ["P02768", second] if second else ["P02768"]
     for row in pg:
         assert row["pg_accessions"] == members
-        assert row["intensity"] is not None
         assert row["peptide_counts"] == {"unique_sequences": 2, "total_sequences": 2}
         assert row["feature_counts"] == {"unique_features": 2, "total_features": 2}
 

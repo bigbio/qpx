@@ -167,7 +167,7 @@ class _RecordContext:
 
         map_info = feature_map_info(cm)
         wanted = "feature" in config.structures or "pg" in config.structures
-        protein_groups = protein_group_maps(cm, config.groups_of) if wanted else (None, None)
+        protein_groups = protein_group_maps(cm, config.dataset_proteins) if wanted else (None, None)
         ms1 = Ms1Channels(cm, column_runs(cm))
         return cls(map_info, protein_groups, _run_resolver(cm), seen, resolve_enzyme(cm, config.sdrf_path), dedup, ms1)
 

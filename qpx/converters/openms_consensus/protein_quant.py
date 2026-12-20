@@ -12,13 +12,12 @@ import re
 from typing import NamedTuple
 
 from qpx.converters.openms_consensus.channels import channels_by_column, list_value, ratio_name
-from qpx.converters.openms_consensus.streaming import _localname, _user_params
+from qpx.converters.openms_consensus.streaming import PROTEIN_HEADER_END, _localname, _user_params
 from qpx.converters.utils import canonical_accession
 from qpx.core.files import iterparse_xml
 
 _GROUP_PARAM = re.compile(r"^indistinguishable_proteins_(\d+)$")
 _PREFIX = "indistinguishable_proteins_{}_fraction_group_level_"
-_HEADER_END = ("UnassignedPeptideIdentification", "mapList", "consensusElementList")
 
 
 class ProteinQuant(NamedTuple):
@@ -57,7 +56,7 @@ def read_protein_quant(path: str) -> list[ProteinQuant]:
     quants: list[ProteinQuant] = []
     for event, el in iterparse_xml(path, events=("start", "end")):
         tag = _localname(el.tag)
-        if event == "start" and tag in _HEADER_END:
+        if event == "start" and tag in PROTEIN_HEADER_END:
             break
         if event == "end" and tag == "ProteinHit":
             protein_hits[el.attrib.get("id", "")] = canonical_accession(el.attrib.get("accession", ""))

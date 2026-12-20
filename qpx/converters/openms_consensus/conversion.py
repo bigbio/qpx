@@ -61,8 +61,8 @@ class _ConversionConfig:
     structures: tuple[str, ...]
     sdrf_path: Optional[str]
     include_unassigned_psms: bool
-    # The canonical memberships of every input's protein groups, when several inputs are converted together.
-    groups_of: Optional[dict] = None
+    # Every input's protein groups, q-values and genes, when several inputs are converted together.
+    dataset_proteins: Optional[tuple] = None
 
 
 def _patch_record_columns(table, patches, offset):

@@ -24,7 +24,7 @@ from qpx.converters.openms_consensus.conversion import (
     _convert_streaming,
     _OutputConfig,
 )
-from qpx.converters.openms_consensus.pg_adapter import dataset_groups_of
+from qpx.converters.openms_consensus.pg_adapter import dataset_proteins
 from qpx.converters.openms_consensus.provenance import _build_provenance
 from qpx.converters.orchestrator import BaseOrchestrator
 from qpx.core.constants import DATASET, FEATURE, ONTOLOGY, PG, PROVENANCE, PSM, RUN, SAMPLE
@@ -248,9 +248,9 @@ class OpenMSConsensusConverter(BaseOrchestrator):  # pylint: disable=too-few-pub
         out.mkdir(parents=True, exist_ok=True)
         written: dict[str, Path] = {}
 
-        groups_of = dataset_groups_of(consensusxml_paths) if "feature" in requested else None
+        dataset = dataset_proteins(consensusxml_paths) if "feature" in requested else None
         config = _ConversionConfig(
-            _OutputConfig(out, output_prefix, creator), structures, sdrf_path, include_unassigned_psms, groups_of
+            _OutputConfig(out, output_prefix, creator), structures, sdrf_path, include_unassigned_psms, dataset
         )
 
         if {"feature", "psm", "pg"}.intersection(structures):

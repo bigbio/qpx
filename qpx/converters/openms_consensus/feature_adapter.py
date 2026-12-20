@@ -385,14 +385,14 @@ def consensus_features_to_records(
     ``SearchParameters``.
 
     ``group_map`` accepts the index from ``pg_adapter.protein_group_maps`` or a
-    legacy accession -> membership dict. Resolved groups carry the pg view's
-    leader and full membership; unresolved groups and annotations stay null.
-    Without a group, a sole protein evidence may still supply the anchor.
+    legacy accession -> membership dict, whose memberships and ``group_meta`` keys
+    may spell proteins as the consensusXML does. Resolved groups carry the pg
+    view's leader and full membership; unresolved groups and annotations stay null.
     """
     cm = cm if cm is not None else load_consensus_map(consensusxml_path)
     map_info = feature_map_info(cm)
     if isinstance(group_map, dict):
-        group_map = ProteinGroupIndex.from_groups(group_map.values())
+        group_map, group_meta = ProteinGroupIndex.from_legacy(group_map, group_meta)
     # Resolve the enzyme once, as the converter does, so this public entry point
     # reports missed_cleavages too. Without it a caller of the library API got a
     # null column while the same data through the CLI got a value.

@@ -1101,7 +1101,9 @@ writes them) can be converted into one dataset by giving `--consensusxml` a
 comma-separated list.
 Each file is read with its own column-to-run mapping and identification
 metadata; feature, PSM and pg rows go into the same views, pg spans all inputs,
-and provenance lists every input file. No run may appear in more than one input.
+and provenance lists every input file. A feature takes its protein group from its
+own file's inference, and its `is_group_unique`, `pg_global_qvalue` and `gg_names`
+from all inputs, as pg does. No run may appear in more than one input.
 
 Runs are taken from the consensusXML column headers. A single-run map promoted
 by FileConverter has no column filename; when the identifications record

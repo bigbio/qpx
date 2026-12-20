@@ -269,8 +269,8 @@ def _entry_names(cm) -> dict[str, str]:
     return {acc: next(iter(found)) for acc, found in names.items() if len(found) == 1}
 
 
-def _merge_protein_ids(cm) -> tuple[dict[str, bool], dict[str, float], dict[str, str], list[list[str]]]:
-    """Merge every ProteinIdentification's metadata + groups from the inference graph.
+def _merge_protein_ids(protein_ids) -> tuple[dict[str, bool], dict[str, float], dict[str, str], list[list[str]]]:
+    """Merge the metadata + groups of every ProteinIdentification in *protein_ids* from the inference graph.
 
     A merged multi-run consensusXML carries one ProteinIdentification per run, so
     process them all: merge per-accession decoy/gene, keep the best (min) q-value,
@@ -281,7 +281,7 @@ def _merge_protein_ids(cm) -> tuple[dict[str, bool], dict[str, float], dict[str,
     acc_gene: dict[str, str] = {}
     groups: list[list[str]] = []
     seen_groups: set[frozenset] = set()
-    for prot in cm.getProteinIdentifications():
+    for prot in protein_ids:
         decoy, qvalue, gene = _protein_hit_meta(prot)
         acc_decoy.update(decoy)
         acc_gene.update(gene)
@@ -309,25 +309,32 @@ def _group_qvalue_and_genes(
     return (min(qvals) if qvals else None), genes
 
 
-def dataset_groups_of(consensusxml_paths) -> dict[str, set[frozenset[str]]] | None:
-    """The memberships of the protein groups of every input, read from their headers.
+def dataset_proteins(consensusxml_paths) -> tuple[dict, dict[str, float], dict[str, str]] | None:
+    """The memberships of every input's protein groups, and their proteins' q-values and genes as the pg view merges
+    them, read from the protein identifications of their headers.
 
-    None for a single input, whose own groups are all of them.
+    None for a single input, whose own are all of them.
     """
     if len(consensusxml_paths) < 2:
         return None
     from qpx.converters.openms_consensus.streaming import StreamingConsensusMap
 
-    return protein_groups_of(group for path in consensusxml_paths for group in _merge_protein_ids(StreamingConsensusMap(path))[3])
+    protein_ids = (
+        prot
+        for path in consensusxml_paths
+        for prot in StreamingConsensusMap(path, proteins_only=True).getProteinIdentifications()
+    )
+    _, acc_qvalue, acc_gene, groups = _merge_protein_ids(protein_ids)
+    return protein_groups_of(groups), acc_qvalue, acc_gene
 
 
 def protein_group_maps(
-    cm, groups_of=None
+    cm, dataset=None
 ) -> tuple[ProteinGroupIndex, dict[tuple[str, ...], tuple[float | None, list[str] | None]]]:
     """Group lookup by membership/source, plus group -> (global q-value, genes).
 
-    *groups_of*, from :func:`dataset_groups_of`, judges a peptide's specificity against the groups of every input
-    converted together rather than those of *cm* alone.
+    *dataset*, from :func:`dataset_proteins`, judges a peptide's specificity against the groups of every input
+    converted together, and takes a group's q-value and genes from all of them as pg does, rather than from *cm* alone.
 
     Both come from one ``_merge_protein_ids`` pass. The second map lets the
     feature view carry the group's confidence and gene names: they were computed
@@ -335,10 +342,10 @@ def protein_group_maps(
     ``feature.gg_names`` null on every OpenMS dataset while pg had them for every
     group (the DIA-NN converter fills both).
     """
-    _, acc_qvalue, acc_gene, groups = _merge_protein_ids(cm)
+    _, acc_qvalue, acc_gene, groups = _merge_protein_ids(cm.getProteinIdentifications())
     group_map = ProteinGroupIndex.from_groups(groups)
-    if groups_of is not None:
-        group_map.groups_of = groups_of
+    if dataset is not None:
+        group_map.groups_of, acc_qvalue, acc_gene = dataset
     groups_by_identification: dict[str, list[list[str]]] = defaultdict(list)
     for prot in cm.getProteinIdentifications():
         identifier = identification_identifier(prot)
@@ -479,7 +486,7 @@ def build_pg_records(
     units, labels = pg_units_and_labels(map_info, sdrf_path, fraction_units)
     protein_quant = protein_quant or {}
     reported_units = {key[1] for key in protein_quant}
-    acc_decoy, acc_qvalue, acc_gene, groups = _merge_protein_ids(cm)
+    acc_decoy, acc_qvalue, acc_gene, groups = _merge_protein_ids(cm.getProteinIdentifications())
     groups_of = protein_groups_of(groups)
     properties = _protein_properties(cm)
     names = _entry_names(cm)
