@@ -71,8 +71,6 @@ _PRODUCER_PSM_IDS = {"mzidentml"}
 _LABEL_ERRATA = {"raw": "LFQ", "precursor_area": "LFQ"}
 _FILE_LEVEL_DATASET_COLUMNS = ("file_checksums", "file_row_counts", "file_sizes_bytes", "total_structures", "packaged_at")
 _NOT_MIGRATED_SUFFIXES = (".h5mu", ".h5ad")
-# The accession lists of normalize-accessions, and feature.pg_positions, which names proteins too.
-_ACCESSION_LISTS = {**_LIST_ACCESSION_COLUMNS, "pg_positions": "protein_accession"}
 # What the semantic validator removes from a peptidoform to compare it with its sequence.
 _MODIFICATION_MARKS = re.compile(rf"{_TAGS}|[-?]")
 # Run names old converters spelled apart from run.parquet: with the suffix of a quantms idXML, without the
@@ -164,7 +162,7 @@ def _canonical_accessions(row: dict) -> dict:
     for column in _SCALAR_ACCESSION_COLUMNS:
         if row.get(column):
             row[column] = _accession(row[column])
-    for column, field in _ACCESSION_LISTS.items():
+    for column, field in _LIST_ACCESSION_COLUMNS.items():
         if row.get(column):
             row[column] = [_member(value, field) for value in row[column]]
     return row

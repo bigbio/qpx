@@ -311,3 +311,32 @@ def test_a_view_written_bare_is_the_file_its_normalization_writes(tmp_path, monk
     assert pq.read_table(written).column("anchor_protein").to_pylist() == ["P04637", "P01308", "P02768", "P05787", "Q15149"]
     assert pq.read_metadata(written).metadata[b"identity_source"] == b"provided"
     assert _unstamped(written) == _unstamped(two_pass / "x.pg.parquet")
+
+
+def test_feature_positions_and_cross_link_partners_are_normalized(tmp_path):
+    """transform site finds pg_positions by the anchor protein, so both take the same spelling."""
+    position = pa.struct([pa.field("protein_accession", pa.string()), pa.field("start", pa.int32()), pa.field("end", pa.int32())])
+    feature, psm = tmp_path / "x.feature.parquet", tmp_path / "x.psm.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "anchor_protein": ["sp|P12345|ABC_HUMAN"],
+                "pg_positions": pa.array(
+                    [[{"protein_accession": "sp|P12345|ABC_HUMAN", "start": 10, "end": 12}]], pa.list_(position)
+                ),
+            }
+        ),
+        feature,
+    )
+    pq.write_table(
+        pa.table({"protein_accessions": [["sp|P02768|ALBU_HUMAN"]], "partner_protein_accessions": [["sp|P02768|ALBU_HUMAN"]]}),
+        psm,
+    )
+
+    normalize_parquet(feature, feature)
+    normalize_parquet(psm, psm)
+
+    assert pq.read_table(feature).column("pg_positions").to_pylist() == [
+        [{"protein_accession": "P12345", "start": 10, "end": 12}]
+    ]
+    assert pq.read_table(psm).column("partner_protein_accessions").to_pylist() == [["P02768"]]
