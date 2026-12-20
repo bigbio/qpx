@@ -9,7 +9,7 @@ from pathlib import Path, PureWindowsPath
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.ptm import build_proforma, from_proforma, modification_tag, position_site
-from qpx.core.files import run_file_stem
+from qpx.core.files import RUN_FILE_SUFFIX_PATTERN, run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build, validate_identifier
 
@@ -124,13 +124,15 @@ class PdPsmTable(BaseConverter):
 
     def _run_expression(self, runs: dict[str, str] | None) -> str:
         if "run_file_name" in self._resolved:
-            return (
-                f"regexp_replace(regexp_replace({self._column('run_file_name')}, '^.*[\\\\/]', ''), '\\.(raw|mzML|mzml|d)$', '')"
-            )
+            return f"regexp_replace(regexp_replace({self._column('run_file_name')}, '^.*[\\\\/]', ''), '{RUN_FILE_SUFFIX_PATTERN}', '')"
         if not runs:
             raise ValueError("This PSM export has no Spectrum File column; pass its InputFiles export for the raw runs")
         cases = " ".join(f"WHEN {_literal(file_id)} THEN {_literal(run)}" for file_id, run in runs.items())
         return f"CASE {self._column('file_id')} {cases} END"
+
+    def runs(self) -> set[str]:
+        """The runs of the PSM export."""
+        return {run for (run,) in self._conn.execute("SELECT DISTINCT _run FROM pd_psms").fetchall()}
 
     def runs_by_file_id(self) -> dict[str, str]:
         """File ID -> run as the PSM export itself names them, for the file groups of the pg view."""

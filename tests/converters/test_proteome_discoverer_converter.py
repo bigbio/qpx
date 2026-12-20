@@ -470,6 +470,34 @@ def test_an_sdrf_that_lists_none_of_the_runs_of_a_reporter_export_stops_the_conv
     _check_sdrf(sdrf, ["Precursor Abundance"], {_RUN})
 
 
+@pytest.mark.parametrize("labels", [None, ["TMT126"]], ids=["no sdrf", "sdrf"])
+def test_runs_of_spectrum_file_need_no_file_id(tmp_path, labels):
+    """The runs come from Spectrum File; File ID only joins InputFiles, which the pg file groups are read from."""
+    row = {key: value for key, value in _psm_row().items() if key != "File ID"}
+    sdrf = _sdrf(tmp_path, labels) if labels else None
+    out = _convert(tmp_path, [{**row, "Spectrum File": f"{_RUN}.raw"}], sdrf_file=sdrf)
+    assert read_view_table(out / "pd.psm.parquet").column("run_file_name").to_pylist() == [_RUN]
+
+
+def test_file_id_is_needed_only_for_the_pg_file_groups(tmp_path):
+    """Without InputFiles, the pg file groups take their runs through File ID; the psm view needs it not."""
+    row = {key: value for key, value in _psm_row().items() if key != "File ID"}
+    psms = tmp_path / "PSMs.txt"
+    pd.DataFrame([{**row, "Spectrum File": f"{_RUN}.raw"}]).to_csv(psms, sep="\t", index=False)
+    ProteomeDiscovererConverter(tmp_path / "psm").convert(psms, output_prefix="pd")
+    assert read_view_table(tmp_path / "psm" / "pd.psm.parquet").column("run_file_name").to_pylist() == [_RUN]
+    with pytest.raises(ValueError, match="no column for file_id"):
+        ProteomeDiscovererConverter(tmp_path / "pg").convert(psms, _proteins(tmp_path), output_prefix="pd")
+    assert not any((tmp_path / "pg").iterdir())
+
+
+def test_spectrum_file_suffixes_are_stripped_in_any_case(tmp_path):
+    """A ``.RAW`` run is the run the SDRF lists as ``.raw``, in the psm and feature views as in the SDRF check."""
+    out = _convert(tmp_path, [_psm_row(**{"Spectrum File": rf"E:\PD\{_RUN}.RAW"})], sdrf_file=_sdrf(tmp_path, ["TMT126"]))
+    for view in ("psm", "feature"):
+        assert read_view_table(out / f"pd.{view}.parquet").column("run_file_name").to_pylist() == [_RUN]
+
+
 def test_export_without_runs_is_refused(tmp_path):
     psms = tmp_path / "PSMs.txt"
     pd.DataFrame([_psm_row()]).to_csv(psms, sep="\t", index=False)
