@@ -64,7 +64,8 @@ class QueryResult:
     def _stream_rows(self):
         # Rows stream in batches through a cursor of their own: reading part of them
         # neither loads the rest nor blocks the connection, on which DuckDB 2.0
-        # refuses relation work while a result is unread.
+        # refuses relation work while a result is unread. A cursor is a connection
+        # of its own, so it does not see TEMP objects; fetchall() does.
         cursor = self._connection.cursor()
         try:
             cursor.execute(self._sql)
@@ -78,7 +79,14 @@ class QueryResult:
         return next(self._row_iter(), None)
 
     def fetchall(self):
-        """Fetch all rows as a list of tuples."""
+        """Fetch all rows, or those left after fetchone() or an iteration, as a list of tuples.
+
+        Unlike row iteration it reads on the connection itself, which sees its TEMP views and tables.
+        """
+        if self._rows is None and self._relation is not None and self._relation.type == "QUERY_RELATION":
+            rows = self._relation.fetchall()
+            self._rows = iter([])
+            return rows
         return list(self._row_iter())
 
     def __iter__(self):

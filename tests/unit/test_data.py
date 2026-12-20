@@ -2,6 +2,7 @@
 
 import pandas as pd
 import pyarrow as pa
+import pytest
 
 from qpx.core.data.dataset import DatasetMeta
 from qpx.core.data.feature import Feature
@@ -614,3 +615,109 @@ def test_feature_pg_cross_refs_dangling_warn_and_fail_strict(tmp_path):
     assert len(strict_dangling) == 1
     assert strict_dangling[0].severity == "error"
     assert not strict_results["feature"].is_valid
+
+
+@pytest.fixture(scope="module")
+def andes_dataset(tmp_path_factory):
+    from pathlib import Path
+
+    from qpx.converters.andes import AndesConverter
+
+    out = tmp_path_factory.mktemp("andes")
+    AndesConverter().convert(Path(__file__).resolve().parent.parent / "examples" / "andes", out)
+    return out
+
+
+def test_auto_join_follows_the_foreign_key_and_the_pg_softlink(andes_dataset):
+    """psm and feature join on psm.feature_id, feature and pg on their group, run and label, not on a shared column."""
+    from qpx import Dataset
+
+    with Dataset(str(andes_dataset)) as ds:
+        linked = ds.link_feature_psm().to_arrow().num_rows
+        assert ds.psm.join(ds.feature).count() == ds.psm.join(ds.feature, on="feature_id").count() == linked
+        assert ds.feature.join(ds.psm).count() == linked
+        pg_links = set(ds.link_feature_pg().fetchall())
+        for joined in (ds.feature.join(ds.pg), ds.pg.join(ds.feature)):
+            rows = joined.select("feature_id", "pg_id", "label").to_arrow().to_pylist()
+            assert len(rows) == len(pg_links) == 108
+            assert {tuple(row.values()) for row in rows} == pg_links
+
+
+def test_auto_join_without_a_key_and_across_datasets_raises(andes_dataset, tmp_path):
+    import shutil
+
+    from qpx import Dataset
+
+    shutil.copytree(andes_dataset, tmp_path / "other")
+    with Dataset(str(andes_dataset)) as ds, Dataset(str(tmp_path / "other")) as other:
+        with pytest.raises(ValueError, match="on="):
+            ds.psm.join(ds.pg)
+        with pytest.raises(ValueError, match="DatasetCollection"):
+            ds.feature.join(other.psm, on="feature_id")
+
+
+@pytest.mark.parametrize("hashed", [(True, True), (False, False), (True, False)], ids=["both", "neither", "one"])
+def test_feature_shards_link_to_pg_whether_or_not_they_hold_the_group_hash(andes_dataset, tmp_path, hashed):
+    import shutil
+
+    import pyarrow.parquet as pq
+
+    from qpx import Dataset
+
+    with Dataset(str(andes_dataset)) as ds:
+        expected = sorted(ds.link_feature_pg().fetchall())
+    folder = tmp_path / "shards"
+    shutil.copytree(andes_dataset, folder)
+    table = pq.read_table(folder / "andes.feature.parquet")
+    (folder / "andes.feature.parquet").unlink()
+    half = table.num_rows // 2
+    for name, part, keep in (("a", table.slice(0, half), hashed[0]), ("b", table.slice(half), hashed[1])):
+        pq.write_table(part if keep else part.drop_columns(["pg_group_id"]), folder / f"{name}.feature.parquet")
+
+    with Dataset(str(folder)) as ds:
+        assert sorted(ds.link_feature_pg().fetchall()) == expected
+
+
+def test_queries_read_an_optional_column_a_file_leaves_out_as_null(andes_dataset, tmp_path):
+    """psm.qvalue, psm.feature_id and feature.precursor_qvalue are optional: a file without them is valid."""
+    import shutil
+
+    import pyarrow.parquet as pq
+
+    from qpx import Dataset
+
+    folder = tmp_path / "lean"
+    shutil.copytree(andes_dataset, folder)
+    for view, columns in (("psm", ["qvalue", "feature_id"]), ("feature", ["precursor_qvalue"])):
+        path = folder / f"andes.{view}.parquet"
+        table = pq.read_table(path)
+        pq.write_table(table.drop_columns(columns).replace_schema_metadata(table.schema.metadata), path)
+
+    with Dataset(str(folder)) as ds:
+        assert ds.psm.confident().count() == 0
+        assert ds.feature.confident().count() == ds.feature.filter("is_decoy = false AND peptide_qvalue <= 0.01").count()
+        assert ds.psm.with_feature().count() == 0
+        assert ds.psm.without_feature().count() == ds.psm.count()
+        assert ds.link_feature_psm().fetchall() == []
+        assert len(ds.psms_without_feature().fetchall()) == ds.psm.count()
+        assert ds.feature_link_diagnostics()["n_features_with_psm"] == 0
+        assert ds.psm.join(ds.feature).count() == ds.feature.join(ds.psm).count() == 0
+
+
+def test_iter_batches_keeps_the_rows_whose_partition_value_is_null(andes_dataset):
+    from qpx import Dataset
+
+    with Dataset(str(andes_dataset)) as ds:
+        batches = list(ds.feature.iter_batches("rt_start", 1))
+        assert sum(len(frame) for _, frame in batches) == ds.feature.count()
+
+
+def test_fetchall_reads_a_temporary_view_of_the_connection(andes_dataset):
+    from qpx import Dataset
+
+    with Dataset(str(andes_dataset)) as ds:
+        ds.sql("CREATE TEMP VIEW t_runs AS SELECT count(*) AS n FROM psm")
+        result = ds.sql("SELECT n FROM t_runs")
+        assert result.fetchall() == [(10,)]
+        # The rows are read: as after an iteration, nothing is left.
+        assert (result.fetchall(), result.fetchone()) == ([], None)

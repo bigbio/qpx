@@ -214,8 +214,8 @@ class _DatasetQueryMixin:
     _FEATURE_PSM_LINK_VIEW = "qpx_feature_psm_link"
 
     def _feature_pg_link_sql(self, group: list[str] | None = None) -> str:
-        """The softlink query, on ``pg_group_id`` when both views have it, optionally of one protein group."""
-        by_id = all("pg_group_id" in self._engine.view_columns(view) for view in ("feature", "pg"))
+        """The softlink query, on ``pg_group_id`` when every row of both views with members has it, optionally of one protein group."""
+        by_id = all(self._holds_group_ids(view) for view in ("feature", "pg"))
         feature_membership = "f.pg_group_id" if by_id else "list_sort(list_transform(f.pg_accessions, lambda x: x.accession))"
         pg_membership = "p.pg_group_id" if by_id else "list_sort(p.pg_accessions)"
         feature_filter = pg_filter = ""
@@ -232,13 +232,22 @@ class _DatasetQueryMixin:
             pg_filter=pg_filter,
         )
 
+    def _holds_group_ids(self, view: str) -> bool:
+        """Whether every row of *view* with members has its pg_group_id: a shard written without it reads as null."""
+        if "pg_group_id" not in self._engine.view_columns(view):
+            return False
+        sql = sql_build("SELECT 1 FROM $view WHERE pg_group_id IS NULL AND len(pg_accessions) > 0 LIMIT 1", view=view)
+        return not self._engine.execute(sql).fetchall()
+
     def _register_feature_pg_link_view(self) -> None:
         """Register the feature->pg softlink as the ``qpx_feature_pg_link`` view."""
         self._engine.register_view(self._FEATURE_PG_LINK_VIEW, self._feature_pg_link_sql())
 
     def _register_feature_psm_link_view(self) -> None:
         """Register the feature<->psm softlink as the ``qpx_feature_psm_link`` view."""
-        self._engine.register_view(self._FEATURE_PSM_LINK_VIEW, self._LINK_FEATURE_PSM_SQL)
+        self._engine.register_view(
+            self._FEATURE_PSM_LINK_VIEW, sql_build(self._LINK_FEATURE_PSM_SQL, psm=self._psm_feature_ids())
+        )
 
     def link_feature_pg(self, group: list[str] | None = None) -> QueryResult:
         """Compute the feature->pg softlink as ``(feature_id, pg_id, label)`` rows.
@@ -307,10 +316,15 @@ class _DatasetQueryMixin:
     # feature<->psm association, and grouping by feature_id gives feature.psm_ids.
     _LINK_FEATURE_PSM_SQL = """
         SELECT feature_id, psm_id
-        FROM psm
+        FROM $psm
         WHERE feature_id IS NOT NULL
         ORDER BY feature_id, psm_id
     """
+
+    def _psm_feature_ids(self) -> str:
+        """The psm view's ids and feature ids, as a subquery; a psm file may leave out its optional feature_id."""
+        feature_id = "feature_id" if "feature_id" in self._engine.view_columns("psm") else "CAST(NULL AS BIGINT) AS feature_id"
+        return f"(SELECT psm_id, {feature_id} FROM psm)"
 
     def link_feature_psm(self) -> QueryResult:
         """Compute the feature<->psm softlink as ``(feature_id, psm_id)`` rows.
@@ -329,7 +343,7 @@ class _DatasetQueryMixin:
             PSMs with no feature assignment (null ``feature_id``) produce no rows.
         """
         self._require_feature_psm("link_feature_psm")
-        return QueryResult(self._engine.connection, self._LINK_FEATURE_PSM_SQL)
+        return QueryResult(self._engine.connection, sql_build(self._LINK_FEATURE_PSM_SQL, psm=self._psm_feature_ids()))
 
     def psms_without_feature(self) -> QueryResult:
         """Return ``psm_id`` for PSMs not assigned to any feature.
@@ -339,7 +353,8 @@ class _DatasetQueryMixin:
         quantified consensus feature.
         """
         self._require_feature_psm("psms_without_feature")
-        return QueryResult(self._engine.connection, "SELECT psm_id FROM psm WHERE feature_id IS NULL ORDER BY psm_id")
+        sql = sql_build("SELECT psm_id FROM $psm WHERE feature_id IS NULL ORDER BY psm_id", psm=self._psm_feature_ids())
+        return QueryResult(self._engine.connection, sql)
 
     def _require_feature_psm(self, operation: str) -> None:
         """Raise if the feature or psm view is not available for the softlink."""
@@ -397,7 +412,9 @@ class _DatasetQueryMixin:
         if self.feature is not None and self.psm is not None:
             self._register_feature_psm_link_view()
             diagnostics["n_features_with_psm"] = self._link_scalar("SELECT COUNT(DISTINCT feature_id) FROM qpx_feature_psm_link")
-            diagnostics["n_psms_without_feature"] = self._link_scalar("SELECT COUNT(*) FROM psm WHERE feature_id IS NULL")
+            diagnostics["n_psms_without_feature"] = self._link_scalar(
+                sql_build("SELECT COUNT(*) FROM $psm WHERE feature_id IS NULL", psm=self._psm_feature_ids())
+            )
 
         return diagnostics
 
