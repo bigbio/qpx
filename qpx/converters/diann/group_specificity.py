@@ -1,4 +1,4 @@
-"""Whether a DIA-NN precursor is specific to its protein group, for feature.is_group_unique."""
+"""Whether a DIA-NN precursor is specific to its protein group."""
 
 from __future__ import annotations
 
@@ -59,6 +59,13 @@ def build_group_specificity_sql(resolved: dict, report_cols: set[str], row_filte
     )
 
 
+def group_unique_select(resolved: dict, report_cols: set[str], members: str, decoy: str) -> str:
+    """The group specificity of a target report row with a protein group and mapping evidence."""
+    if _ids_column(resolved, report_cols) is None:
+        return "NULL::BOOLEAN AS is_group_unique"
+    return f"CASE WHEN NOT {decoy} AND len({members}) > 0 THEN gs.is_group_unique END AS is_group_unique"
+
+
 def specificity_selects(resolved: dict, report_cols: set[str], members: str, decoy: str) -> list[str]:
     """The ``unique`` and ``is_group_unique`` selects of a report row ``r`` whose group members are *members*.
 
@@ -70,15 +77,16 @@ def specificity_selects(resolved: dict, report_cols: set[str], members: str, dec
     ``is_group_unique`` is null, as without ``Protein.Ids`` and for a blank group.
     """
     single = f"len({members}) = 1 AND ({decoy} OR coalesce(gs.is_group_unique, true))"
+    group_unique = group_unique_select(resolved, report_cols, members, decoy)
     ids_col = _ids_column(resolved, report_cols)
     if ids_col is None:
         shared = f"len({members}) > 1 OR NOT ({decoy} OR coalesce(gs.is_group_unique, true))"
-        return [f'CASE WHEN len({members}) > 0 AND ({shared}) THEN false END AS "unique"', "NULL::BOOLEAN AS is_group_unique"]
+        return [f'CASE WHEN len({members}) > 0 AND ({shared}) THEN false END AS "unique"', group_unique]
     ids = f"list_distinct(list_filter(list_transform(string_split(r.\"{ids_col}\", ';'), lambda x: trim(x)), lambda x: x <> ''))"
     single += f" AND len({ids}) = 1"
     return [
         f'CASE WHEN len({members}) > 0 THEN {single} END AS "unique"',
-        f"CASE WHEN NOT {decoy} AND len({members}) > 0 THEN gs.is_group_unique END AS is_group_unique",
+        group_unique,
     ]
 
 

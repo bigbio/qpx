@@ -1101,7 +1101,9 @@ writes them) can be converted into one dataset by giving `--consensusxml` a
 comma-separated list.
 Each file is read with its own column-to-run mapping and identification
 metadata; feature, PSM and pg rows go into the same views, pg spans all inputs,
-and provenance lists every input file. No run may appear in more than one input.
+and provenance lists every input file. A feature takes its protein group from its
+own file's inference, and its `is_group_unique`, `pg_global_qvalue` and `gg_names`
+from all inputs, as pg does. No run may appear in more than one input.
 
 Runs are taken from the consensusXML column headers. A single-run map promoted
 by FileConverter has no column filename; when the identifications record
@@ -1154,8 +1156,10 @@ peptide assignments keep this field null.
     `intensity` is that value (`quantification_method` = `openms_protein_abundance`);
     a zero is "not quantified" and becomes null. Files without one (quantms runs
     ProteinQuantifier separately) get a stopgap instead: the **unnormalized sum of
-    the group's unique peptides** for that channel (the quantms `unique_peptides`
-    policy, no normalization), marked `unnormalized_unique_peptide_sum`. Where
+    the peptides that map only to proteins of the group** for that channel (the
+    quantms `unique_peptides` policy, no normalization), marked
+    `unnormalized_unique_peptide_sum`. It is not the count of peptides specific to
+    the group: a peptide whose proteins two groups both hold is summed in both. Where
     OpenMS' abundance is present, the sum stays in `additional_intensities` under
     that name. The sum does not reproduce OpenMS' aggregation, which depends on its
     own settings.
@@ -1228,7 +1232,7 @@ qpxc convert openms-consensus \
 
 - `<prefix>.feature.parquet` — one row per `(peptidoform, charge, run, rt)` with per-run/channel intensities.
 - `<prefix>.psm.parquet` — one row per spectrum match (scan, PEP, q-value, decoy).
-- `<prefix>.pg.parquet` — protein groups (`pg_accessions`, `grouped_runs`, peptide/feature counts, `global_qvalue`, decoy, genes); one row per channel with a populated `label` and an `intensity` = unnormalized sum of the group's unique peptides (stamped with a `quantification_method` cv_param; null where a group has no unique-peptide signal).
+- `<prefix>.pg.parquet` — protein groups (`pg_accessions`, `grouped_runs`, peptide/feature counts, `global_qvalue`, decoy, genes); one row per channel with a populated `label` and an `intensity` = OpenMS' protein abundance when the file records one, else the unnormalized sum of the peptides that map only to the group's proteins (stamped with a `quantification_method` cv_param; null where a group has neither).
 - `<prefix>.run.parquet`, `<prefix>.sample.parquet` — from the SDRF (when provided).
 - `<prefix>.h5mu` — the dataset's MuData view, written by default; disable with `--no-mudata`. Best-effort: a view that cannot be built is reported and the conversion still succeeds, because the Parquet views are the dataset's source of truth. A build that runs out of memory stops the command instead, as the rest of the conversion would under `--max-memory`.
 

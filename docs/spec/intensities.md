@@ -202,6 +202,7 @@ Some values depend on the whole analysis they were computed in, not only on the 
 | `pg.intensity` and `maxlfq`, `lfq`, `ibaq` where the tool normalizes across runs | The runs quantified together |
 | `pg.sequence_coverage`, and `pg.peptide_counts` where the tool reports one experiment-wide count | The dataset, and the unit where the tool reports per experiment (MaxQuant) |
 | `pg.pg_accessions`, the group itself | The dataset: protein inference depends on the peptides seen |
+| `feature.is_group_unique`, and the peptides the DIA-NN, OpenMS and Spectronaut `pg.peptide_counts` and the DIA-NN and OpenMS `pg.feature_counts` count as specific to the group | The dataset: a peptide is specific when no other group of the runs converted together holds one of its proteins |
 
 So a dataset converted in batches and merged is not the dataset converted once: the same group can have other coverage, other members and a MaxLFQ value more than 7 % away. `merge()` warns when it merges pg views, and each source keeps its `source_dataset`; its origin is the `analysis_id` of its `dataset` view.
 

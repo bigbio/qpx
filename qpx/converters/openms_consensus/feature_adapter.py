@@ -385,14 +385,14 @@ def consensus_features_to_records(
     ``SearchParameters``.
 
     ``group_map`` accepts the index from ``pg_adapter.protein_group_maps`` or a
-    legacy accession -> membership dict. Resolved groups carry the pg view's
-    leader and full membership; unresolved groups and annotations stay null.
-    Without a group, a sole protein evidence may still supply the anchor.
+    legacy accession -> membership dict, whose memberships and ``group_meta`` keys
+    may spell proteins as the consensusXML does. Resolved groups carry the pg
+    view's leader and full membership; unresolved groups and annotations stay null.
     """
     cm = cm if cm is not None else load_consensus_map(consensusxml_path)
     map_info = feature_map_info(cm)
     if isinstance(group_map, dict):
-        group_map = ProteinGroupIndex.from_groups(group_map.values())
+        group_map, group_meta = ProteinGroupIndex.from_legacy(group_map, group_meta)
     # Resolve the enzyme once, as the converter does, so this public entry point
     # reports missed_cleavages too. Without it a caller of the library API got a
     # null column while the same data through the CLI got a value.
@@ -431,21 +431,21 @@ def feature_map_info(cm) -> dict[int, tuple[str, str]]:
 def _group_specificity(accessions, group, group_map) -> tuple[bool | None, bool | None]:
     """``unique`` and ``is_group_unique`` of evidence on *accessions* in its resolved *group*.
 
-    It is specific to the group when none of its proteins is in another group of the whole consensusXML; a run's
-    own inference resolves the group but may place an evidence protein in no group of its own. Proteins count
-    as distinct accessions.
+    It is specific to the group when none of its proteins is in another group of the inputs converted together; a
+    run's own inference resolves the group but may place an evidence protein in no group of its own. Proteins are
+    the distinct accessions the views write.
     """
     if not group:
         return None, None
-    specific = group_unique(accessions, group, group_map.by_accession)
-    one_protein = len(group) == 1 and len({canonical_accession(acc) for acc in accessions}) == 1
+    specific = group_unique(accessions, set(group), group_map.groups_of)
+    one_protein = len(group) == 1 and len(accessions) == 1
     return one_protein and specific is not False, specific
 
 
 def evidence_accessions(hit) -> set[str]:
     """The proteins of *hit*'s evidence; a target hit (``target+decoy`` included) does not come from its decoys."""
     accessions = {ev.getProteinAccession() for ev in hit.getPeptideEvidences()}
-    accessions = {acc.decode() if isinstance(acc, bytes) else acc for acc in accessions if acc}
+    accessions = {canonical_accession(acc.decode() if isinstance(acc, bytes) else acc) for acc in accessions if acc}
     if is_decoy_hit(hit):
         return accessions
     return {acc for acc in accessions if not is_decoy_accession(acc) and not DECOY_SUFFIX.search(acc)}

@@ -1,5 +1,6 @@
 """Confidence and feature-metadata regressions for the consensusXML converter."""
 
+import re
 from copy import deepcopy
 from unittest.mock import Mock
 from xml.etree import ElementTree as ET
@@ -460,3 +461,51 @@ def test_pg_names_stay_null_for_bare_accessions(tmp_path, streaming):
     )
 
     assert duckdb.connect().execute("SELECT count(pg_names) FROM read_parquet($1)", [str(written["pg"])]).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("swap", [False, True])
+def test_a_protein_written_two_ways_keeps_its_best_qvalue(tmp_path, streaming, swap):
+    """``P02768`` and ``sp|P02768|ALBU_HUMAN`` are one protein, with the best q-value of its two hits in either order."""
+    xml = _annotated_shared_leader_consensusxml().replace('accession="A"', 'accession="P02768"')
+    xml = xml.replace('accession="B"', 'accession="sp|P02768|ALBU_HUMAN"').replace("GN=GENEB", "GN=GENEA")
+    if swap:
+        first = re.search(r'<ProteinHit id="PH_0".*?</ProteinHit>', xml, re.S).group(0)
+        second = re.search(r'<ProteinHit id="PH_1".*?</ProteinHit>', xml, re.S).group(0)
+        xml = xml.replace(first, "\x00").replace(second, first).replace("\x00", second)
+    cx = tmp_path / "spellings.consensusXML"
+    cx.write_text(xml)
+    written = OpenMSConsensusConverter().convert(
+        str(cx), str(tmp_path / "out"), output_prefix="t", structures=("feature", "pg"), streaming=streaming
+    )
+    pg = pq.read_table(written["pg"], columns=["pg_accessions", "global_qvalue"]).to_pylist()
+    assert {tuple(row["pg_accessions"]): row["global_qvalue"] for row in pg}[("P02768",)] == pytest.approx(0.001)
+    feature = pq.read_table(written["feature"], columns=["sequence", "pg_global_qvalue"]).to_pylist()
+    assert {row["sequence"]: row["pg_global_qvalue"] for row in feature}["PEPTIDEK"] == pytest.approx(0.001)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("spelling", ["P02768", "sp|P02768|ALBU_HUMAN"])
+def test_inputs_converted_together_give_a_group_one_qvalue_and_genes_in_both_views(tmp_path, streaming, spelling):
+    """A group's global q-value and genes come from every input converted together, in the feature view as in pg."""
+    from tests.converters.test_openms_consensus import _TMT_CONSENSUSXML
+
+    gene = '<UserParam type="string" name="Description" value="Serum albumin OS=Homo sapiens GN=ALB PE=1"/>'
+    paths = []
+    for number, (accession, score, description) in enumerate((("P02768", "0.034", gene), (spelling, "0.001", ""))):
+        xml = _TMT_CONSENSUSXML.replace('<ProteinIdentification score_type=""', '<ProteinIdentification score_type="q-value"')
+        xml = xml.replace(
+            'accession="P12345" score="0" sequence="">', f'accession="{accession}" score="{score}" sequence="">{description}'
+        )
+        paths.append(tmp_path / f"input_{number}.consensusXML")
+        paths[-1].write_text(xml.replace('name="run_01.mzML"', f'name="run_0{number + 1}.mzML"'))
+    written = OpenMSConsensusConverter().convert(
+        [str(p) for p in paths], str(tmp_path / "out"), output_prefix="t", structures=("feature", "pg"), streaming=streaming
+    )
+    feature = pq.read_table(written["feature"], columns=["run_file_name", "pg_global_qvalue", "gg_names"]).to_pylist()
+    pg = pq.read_table(written["pg"], columns=["global_qvalue", "gg_names"]).to_pylist()
+    assert sorted((row["run_file_name"], row["gg_names"]) for row in feature) == [("run_01", ["ALB"]), ("run_02", ["ALB"])]
+    assert [row["gg_names"] for row in pg] == [["ALB"]] * len(pg)
+    qvalues = {row["pg_global_qvalue"] for row in feature} | {row["global_qvalue"] for row in pg}
+    assert len(qvalues) == 1
+    assert qvalues.pop() == pytest.approx(0.001)

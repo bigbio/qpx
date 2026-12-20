@@ -104,8 +104,8 @@ The Protein Group view captures protein-level quantification and inference resul
 | `pg_names` | Protein names | Protein.Names | Description |
 | `gg_accessions` | Gene names | Genes | Gene |
 | `grouped_runs` | Raw files of the experiment | Single run from Run | Raw files of the experiment or plex |
-| `peptide_counts` | Unique peptides [exp], Peptides [exp] | Unique.Stripped.Peptides | Unique Peptides [exp], Total Peptides [exp] |
-| `feature_counts` | --- | Distinct precursor counts, total and proteotypic | --- |
+| `peptide_counts` | Unique peptides [exp], Peptides [exp] | Distinct Stripped.Sequence of the run, total and specific to the group | Unique Peptides [exp], Total Peptides [exp] |
+| `feature_counts` | --- | Distinct precursors (peptidoform and charge) of the run, total and specific to the group | --- |
 | `global_qvalue` | Q-value | Global.PG.Q.Value | --- |
 | `label` | SDRF reporter channel, SILAC label or LFQ | Channel for plexDIA, LFQ otherwise | Reporter channel or LFQ |
 | `intensity` | Intensity [exp], Intensity L/M/H [exp] (SILAC), or Reporter intensity | PG.Quantity | `<exp> Intensity`, `<exp> Total Intensity`, or `<exp> MaxLFQ Intensity` for LFQ. Reporter intensity for isobaric data |
