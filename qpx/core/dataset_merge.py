@@ -105,6 +105,7 @@ class _Merge:
         self._prefix = prefix
         self._on_collision = on_collision
         self._labels = _source_labels(self._datasets)
+        self._types: dict[tuple[str, int], dict[str, str]] = {}
 
     # --- Selection ---
 
@@ -117,9 +118,11 @@ class _Merge:
         return list(self._column_types(name, index))
 
     def _column_types(self, name: str, index: int) -> dict[str, str]:
-        """The columns and DuckDB types of a source's view."""
-        rows = self._conn.execute(sql_build("DESCRIBE $view", view=_quoted(f"{name}_{index}"))).fetchall()
-        return {row[0]: row[1] for row in rows}
+        """The columns and DuckDB types of a source's view, described once: the views do not change in a merge."""
+        if (name, index) not in self._types:
+            rows = self._conn.execute(sql_build("DESCRIBE $view", view=_quoted(f"{name}_{index}"))).fetchall()
+            self._types[name, index] = {row[0]: row[1] for row in rows}
+        return self._types[name, index]
 
     def _writer_class(self, name: str):
         return self._datasets[0].writer_for(name)[0]
@@ -262,13 +265,13 @@ class _Merge:
             view=_quoted(f"{name}_{index}"),
         )
 
-    def _deduplicated_rows(self, name: str, index: int, first: bool) -> str:
-        """Rows of a source not already written; a key seen with different values raises."""
+    def _deduplicated_rows(self, name: str, index: int, written: list[int]) -> str:
+        """Rows of a source not already written by the sources *written*; a key seen with different values raises."""
         key = self._key_sql(name, index)
         seen = _quoted(f"merge_seen_{name}")
         source = _quoted(f"{name}_{index}")
         values = self._comparison_values(name, index)
-        if first:
+        if not written:
             create_seen = "CREATE OR REPLACE TEMP TABLE $seen AS SELECT $key, hash($values) AS row_hash FROM $source"
             self._conn.execute(sql_build(create_seen, seen=seen, key=key, values=values, source=source))
             return self._rows_sql(name, index)
@@ -310,7 +313,32 @@ class _Merge:
                     f"{shared} {name} row(s) or run(s) of {self._labels[index]} are in a run an earlier dataset also has, "
                     "and are not identical to its rows. Use on_collision='namespace'."
                 )
+            self._check_runs_held_whole(name, index, written)
         return rows
+
+    def _check_runs_held_whole(self, name: str, index: int, written: list[int]) -> None:
+        """Raise if an earlier source has rows of a run this one has that this one lacks: then it is not a copy."""
+        source = _quoted(f"{name}_{index}")
+        for earlier in written:
+            missing = self._conn.execute(
+                sql_build(
+                    "SELECT COUNT(*) FROM (SELECT DISTINCT e.* EXCLUDE (run_value) FROM "
+                    "(SELECT $earlier_key, $run AS run_value FROM $earlier) e "
+                    "ANTI JOIN (SELECT $key FROM $source) s ON $match "
+                    "WHERE e.run_value IN (SELECT $run FROM $source))",
+                    earlier_key=self._key_sql(name, earlier),
+                    key=self._key_sql(name, index),
+                    run=_RUN_VIEWS[name],
+                    earlier=_quoted(f"{name}_{earlier}"),
+                    source=source,
+                    match=self._key_match(name, "e", "s"),
+                )
+            ).fetchall()[0][0]
+            if missing:
+                raise ValueError(
+                    f"{missing} {name} row(s) of {self._labels[earlier]} are in a run {self._labels[index]} also has, "
+                    f"and {self._labels[index]} lacks them: two analyses of the run. Use on_collision='namespace'."
+                )
 
     def _comparison_columns(self, name: str) -> dict[str, str]:
         """The columns of every source of view *name*, with their types, in one order; not those the writers rebuild.
@@ -440,16 +468,16 @@ class _Merge:
             )
         groups = self._composite_groups(name, sources)
         suffix = self._suffix(name)
-        first_source = True
+        written: list[int] = []
         for number, (composite, members) in enumerate(groups.items()):
             file_prefix = self._prefix if len(groups) == 1 else f"{self._prefix}-{number + 1}"
             with self._writer(name, self._output_dir / f"{file_prefix}{suffix}", composite, extra) as writer:
                 self._keep_shared_footer(writer, name, members)
                 for index in members:
-                    sql = self._deduplicated_rows(name, index, first_source) if dedupe else self._rows_sql(name, index)
+                    sql = self._deduplicated_rows(name, index, written) if dedupe else self._rows_sql(name, index)
                     self._write_batches(writer, sql)
                     if dedupe:
-                        if not first_source:
+                        if written:
                             self._record_seen(name, index)
                         if run:
                             self._conn.execute(
@@ -460,7 +488,7 @@ class _Merge:
                                     source=_quoted(f"{name}_{index}"),
                                 )
                             )
-                    first_source = False
+                    written.append(index)
 
     # --- Metadata views ---
 

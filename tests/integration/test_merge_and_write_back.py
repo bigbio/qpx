@@ -292,6 +292,23 @@ class TestMergeCollisions:
             with pytest.raises(ValueError, match="not identical"):
                 collection.merge(tmp_path / "merged", on_collision="dedupe-identical")
 
+    @pytest.mark.parametrize("subset_first", [False, True])
+    def test_dedupe_identical_raises_on_a_shared_run_one_dataset_has_fewer_rows_of(self, dataset_dir, tmp_path, subset_first):
+        """A dataset with only some of another's rows of a run is not its copy, in either order."""
+        subset = _copy(dataset_dir, tmp_path, "subset", "PXD000002")
+        path = next(subset.glob("*.feature.parquet"))
+        table = pq.read_table(path)
+        runs = table.column("run_file_name").to_pylist()
+        shared = next(run for run in runs if runs.count(run) > 1)
+        pq.write_table(table.take([i for i, run in enumerate(runs) if i != runs.index(shared)]), path)
+        sources = [subset, dataset_dir] if subset_first else [dataset_dir, subset]
+        first, second = (qpx.open_dataset(str(source)) for source in sources)
+        with qpx.DatasetCollection([first, second]) as collection:
+            with pytest.raises(ValueError, match="not identical|lacks"):
+                collection.merge(tmp_path / "merged", structures=["feature"], on_collision="dedupe-identical")
+        first.close()
+        second.close()
+
     @pytest.mark.parametrize(
         "scores", [[{"score_name": "diann_cscore", "score_value": 0.5, "higher_better": True}], []], ids=["nonempty", "empty"]
     )
