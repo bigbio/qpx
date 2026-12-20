@@ -376,3 +376,32 @@ def test_unrecognised_map_by_is_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="map_by must be one of"):
         GeneMappingTransform(fasta, map_by="Accession")
+
+
+def test_gene_map_dataset_keeps_the_source_and_extension_columns(tmp_path):
+    """A merged dataset's source_dataset and a tool's x_ columns stay through the annotation."""
+    from click.testing import CliRunner
+
+    from qpx.cli.main import qpx_main
+
+    dataset_dir = tmp_path / "merged"
+    dataset_dir.mkdir()
+    records = [
+        {**make_feature_record(charge=charge), "source_dataset": source, "x_exp_code": "test"}
+        for charge, source in ((2, "d1"), (3, "d2"))
+    ]
+    with FeatureWriter(dataset_dir / "m.feature.parquet", extra_columns=["source_dataset", "x_exp_code"]) as writer:
+        writer.write_batch(records)
+    fasta = tmp_path / "db.fasta"
+    fasta.write_text(">sp|P12345|A_HUMAN a OS=Homo sapiens GN=BRCA1 PE=1 SV=2\nMKV\n")
+
+    result = CliRunner().invoke(
+        qpx_main,
+        ["transform", "gene-map", "--dataset", str(dataset_dir), "--fasta", str(fasta), "--output-folder", str(tmp_path / "out")],
+    )
+
+    assert result.exit_code == 0, result.output
+    table = pq.read_table(tmp_path / "out" / "m.feature.parquet")
+    assert table.column("source_dataset").to_pylist() == ["d1", "d2"]
+    assert table.column("x_exp_code").to_pylist() == ["test", "test"]
+    assert table.column("gg_names").to_pylist() == [["BRCA1"], ["BRCA1"]]

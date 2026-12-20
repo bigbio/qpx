@@ -390,9 +390,18 @@ class GeneMappingTransform:
         identity_composite = tuple(source_composite.split(",")) if source_composite else None
         file_paths = structure.file_paths
         struct_layouts = _shared_struct_layouts(file_paths)
+        # The columns outside the schema that the view allows: a merge's source_dataset, x_<namespace>_<name>.
+        schema = writer_class.view_schema()
+        known = set(schema.get_arrow_schema().names)
+        beyond = list(dict.fromkeys(name for path in file_paths for name in pq.read_schema(path).names if name not in known))
+        refused = schema.undeclared_columns(beyond)
         n_mapped = n_rows = 0
         with writer_class(
-            output_path, override_provided_ids=False, identity_composite=identity_composite, struct_layouts=struct_layouts
+            output_path,
+            override_provided_ids=False,
+            identity_composite=identity_composite,
+            struct_layouts=struct_layouts,
+            extra_columns=[name for name in beyond if name not in refused],
         ) as writer:
             names_type = writer.arrow_schema.field("gg_names").type
             for table in _view_batches(file_paths):
