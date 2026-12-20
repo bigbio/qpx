@@ -153,6 +153,22 @@ def test_a_native_id_keeps_all_its_numbers_in_the_scan():
     assert psm_row(record, None, "Trypsin")["scan"] == [record["scan"]]
 
 
+@pytest.mark.parametrize(
+    ("references", "source"),
+    [(None, "spectrum_reference"), (["title=spectrum"] * 10, "scan"), (["title=spectrum"] * 9 + ["scan=1"], None)],
+    ids=["native ids", "mgf titles", "both"],
+)
+def test_ontology_names_the_column_the_scans_come_from(tmp_path, references, source):
+    """A native id gives the scan, an MGF title andes' scan number; a mix of both has no one source column."""
+    psms = pq.read_table(ANDES / "psms.parquet")
+    if references is not None:
+        index = psms.schema.get_field_index("spectrum_reference")
+        psms = psms.set_column(index, "spectrum_reference", pa.array(references, pa.string()))
+    out = AndesConverter().convert(_bundle(tmp_path, {"psms.parquet": psms}), tmp_path / "out")
+    ontology = pq.read_table(out / "andes.ontology.parquet").to_pylist()
+    assert [row["source_column_name"] for row in ontology if (row["view"], row["field_name"]) == ("psm", "scan")] == [source]
+
+
 def test_a_protein_matched_at_several_places_is_one_accession():
     record = _record(3)
     record["protein_accessions"] = [{**protein, "start": start} for protein in record["protein_accessions"] for start in (1, 9)]

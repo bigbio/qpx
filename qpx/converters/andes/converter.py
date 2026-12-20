@@ -71,7 +71,6 @@ _PSM_SOURCE_COLUMNS = {
     "observed_mz": "observed_mz",
     "predicted_rt": "predicted_rt",
     "run_file_name": "reference_file_name",
-    "scan": "scan",
     "rt": "rt",
     "ion_mobility": "ion_mobility",
     "protein_accessions": "protein_accessions",
@@ -214,11 +213,12 @@ class AndesConverter(BaseOrchestrator):
         params = pq.read_table(andes_dir / SEARCH_PARAMS_FILE).to_pylist()[0]
         with pq.ParquetFile(andes_dir / PSMS_FILE) as psms:
             views, ontology_entries, row_features = self._migrate_quantification(andes_dir, output_folder, output_prefix, psms)
-            scores = self._write_psms(psms, output_folder / f"{output_prefix}.psm.parquet", row_features, params)
+            scores, scan_source = self._write_psms(psms, output_folder / f"{output_prefix}.psm.parquet", row_features, params)
         if scores:
             views.append(PSM)
             ontology_entries += score_ontology_entries(scores, view=PSM)
-            ontology_entries += field_ontology_entries(view=PSM, resolved_mappings=_PSM_SOURCE_COLUMNS, tool_name=TOOL_NAME)
+            sources = {**_PSM_SOURCE_COLUMNS, "scan": scan_source}
+            ontology_entries += field_ontology_entries(view=PSM, resolved_mappings=sources, tool_name=TOOL_NAME)
         if sdrf_path is None:
             logger.warning("No SDRF given: no sample or run view is written")
         elif convert_sdrf_views(str(sdrf_path), output_folder, output_prefix, ontology_entries):
@@ -304,8 +304,11 @@ class AndesConverter(BaseOrchestrator):
         return views, ontology_entries, row_features
 
     @staticmethod
-    def _write_psms(psms: pq.ParquetFile, target: Path, row_features: dict[int, int], params: dict) -> set[str]:
-        """Write the psm view; return its score names, none when ``psms.parquet`` has no rows."""
+    def _write_psms(
+        psms: pq.ParquetFile, target: Path, row_features: dict[int, int], params: dict
+    ) -> tuple[set[str], str | None]:
+        """Write the psm view; return its score names, none when ``psms.parquet`` has no rows, and the column its scans
+        come from: ``spectrum_reference`` when every hit has a native id, ``scan`` when none has, else None."""
         enzyme = params.get("digestion_enzyme")
         formats: set[str | None] = set()
         scores: set[str] = set()
@@ -322,4 +325,5 @@ class AndesConverter(BaseOrchestrator):
             if len(formats) == 1 and (scan_format := next(iter(formats))) is not None:
                 writer.set_scan_format(scan_format)
         logger.info("Wrote %d PSMs to %s, %d of them linked to features", written, target, linked)
-        return scores
+        scan_source = "scan" if formats == {None} else None if None in formats else "spectrum_reference"
+        return scores, scan_source
