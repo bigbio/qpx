@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from pathlib import Path
 
@@ -277,22 +278,36 @@ def test_a_pg_file_of_andes_in_the_output_folder_stops_the_conversion_before_any
     assert (output / "quantms.feature.parquet").read_bytes() == b"earlier"
 
 
-@pytest.mark.parametrize("linked", [False, True], ids=["folder", "link to the folder"])
-def test_a_conversion_into_the_andes_folder_does_not_replace_its_files(tmp_path, linked):
-    """With the prefix andes names its files by, the feature view would replace andes' feature file."""
+def _link_files(folder: Path, target: Path) -> Path:
+    """*folder* holding a relative link to each file of *target*, as a workflow stages its inputs."""
+    folder.mkdir()
+    for path in target.iterdir():
+        (folder / path.name).symlink_to(os.path.relpath(path, folder))
+    return folder
+
+
+@pytest.mark.parametrize("staged", ["folder", "link to the folder", "links to the files", "links to links"])
+def test_a_conversion_into_the_andes_folder_does_not_replace_its_files(tmp_path, staged):
+    """With the prefix andes names its files by, the feature view would replace andes' feature file, or a link that
+    andes' file is reached through, as a workflow stages it."""
     bundle = _bundle(tmp_path, {})
-    output = bundle
-    if linked:
+    andes_dir = output = bundle
+    if staged == "link to the folder":
         output = tmp_path / "link"
         output.symlink_to(bundle)
+    elif staged == "links to the files":
+        andes_dir = output = _link_files(tmp_path / "staged", bundle)
+    elif staged == "links to links":
+        output = _link_files(tmp_path / "middle", bundle)
+        andes_dir = _link_files(tmp_path / "staged", output)
     before = (bundle / "quantms.feature.parquet").read_bytes()
     result = CliRunner().invoke(
         qpx_main,
-        ["convert", "andes", "--andes-dir", str(bundle), "--output-folder", str(output), "--output-prefix", "quantms"],
+        ["convert", "andes", "--andes-dir", str(andes_dir), "--output-folder", str(output), "--output-prefix", "quantms"],
     )
     assert result.exit_code == 1
     assert "would replace andes'" in result.output
-    assert (bundle / "quantms.feature.parquet").read_bytes() == before
+    assert (andes_dir / "quantms.feature.parquet").read_bytes() == before
 
 
 def test_cli_converts(tmp_path):

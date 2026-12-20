@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import pyarrow as pa
@@ -95,6 +96,16 @@ def _score_names(path: Path) -> set[str]:
     sql = f"SELECT DISTINCT s.score_name FROM (SELECT unnest(additional_scores) AS s FROM read_parquet('{escape_path(path)}'))"
     with create_connection() as con:
         return {name for (name,) in con.sql(sql).fetchall()}
+
+
+def _entries(path: Path) -> Iterator[os.stat_result]:
+    """The directory entries *path* is reached through: its own, those of the links it follows, and its file's."""
+    while True:
+        entry = os.lstat(path)
+        yield entry
+        if not stat.S_ISLNK(entry.st_mode):
+            return
+        path = os.path.join(os.path.dirname(path), os.readlink(path))
 
 
 def _psm_features(feature_file: Path, feature_ids: dict[int, int]) -> dict[int, int]:
@@ -270,9 +281,10 @@ class AndesConverter(BaseOrchestrator):
             if (andes_dir / name).is_file()
         ]
         # andes names these files as the views of prefix "quantms", and a view replaces the directory entry of its
-        # name, which must not hold the file andes' entry leads to; the PSM links are read from the source afterwards.
+        # name, which must be none of the entries andes' file is reached through; the PSM links are read from the
+        # source afterwards.
         for view, source, target, _ in files:
-            if os.path.lexists(target) and os.path.samestat(os.lstat(target), os.stat(source)):
+            if os.path.lexists(target) and any(os.path.samestat(os.lstat(target), entry) for entry in _entries(source)):
                 raise ValueError(f"The {view} view would replace andes' {source}: choose another output folder or prefix")
         for view, source, target, track in files:
             rows = _migrate_view(
