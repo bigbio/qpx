@@ -7,6 +7,7 @@ SDRF's channels. Each synthetic input gives the channel at position ``p``
 label must come back with the intensity of its own position in its plex.
 """
 
+import csv
 import random
 
 import pyarrow.parquet as pq
@@ -231,8 +232,17 @@ def test_labels_no_column_count_places_fail(labels, n_columns):
         plex_for_columns("TMT", set(labels), n_columns)
 
 
+def _quote_all(path):
+    """Write the table *path* again with every field quoted, as a table saved with ``csv.QUOTE_ALL`` is."""
+    rows = list(csv.reader(path.read_text().splitlines(), delimiter="\t"))
+    with path.open("w", newline="") as handle:
+        csv.writer(handle, delimiter="\t", quoting=csv.QUOTE_ALL).writerows(rows)
+    return path
+
+
+@pytest.mark.parametrize("quoted", [False, True], ids=["plain", "quoted"])
 @pytest.mark.parametrize("eight_columns", ["feature", "pg", "pg_beside_feature", "sites_beside_feature"])
-def test_unplaceable_labels_fail_before_writing(tmp_path, eight_columns):
+def test_unplaceable_labels_fail_before_writing(tmp_path, eight_columns, quoted):
     """Eleven TMT11 labels and a table of eight reporter columns stop the conversion before any view is written.
 
     Every table to be read is checked first: protein groups or sites converted after valid features fail first too.
@@ -246,6 +256,9 @@ def test_unplaceable_labels_fail_before_writing(tmp_path, eight_columns):
     protein_groups_8 = _write_tsv(tmp_path / "proteinGroups_8.txt", pg_head + _reporter(8, 0, " EXP1"))
     corrected = [pair for pair in _reporter(8, 0, " EXP1") if "corrected" in pair[0]]
     sites_8 = _write_tsv(tmp_path / "Phospho (STY)Sites.txt", [("Protein", "P1"), ("Position", "12"), *corrected])
+    if quoted:
+        for table in (evidence_8, protein_groups_8, sites_8):
+            _quote_all(table)
     inputs = {
         "feature": {"evidence_file": str(evidence_8)},
         "pg": {"protein_groups_file": str(protein_groups_8), "structures": [PG]},

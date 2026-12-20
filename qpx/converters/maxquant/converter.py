@@ -1,5 +1,6 @@
 """MaxQuant orchestrator — composes PSM, Feature, and PG adapters."""
 
+import csv
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
@@ -172,7 +173,7 @@ class MaxQuantConverter(BaseOrchestrator):
             return
         for path in filter(None, tables):
             with open_decompressed(path) as table:
-                columns = table.readline().decode(errors="replace").rstrip("\r\n").split("\t")
+                columns = next(csv.reader([table.readline().decode(errors="replace").rstrip("\r\n")], delimiter="\t"))
             MaxQuantBaseAdapter.load_sdrf(str(sdrf_file), columns)
 
     def _beside(self, pool, features: bool):
