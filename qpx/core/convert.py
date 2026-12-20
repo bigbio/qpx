@@ -44,6 +44,11 @@ class QueryResult:
             return pa.table({})
         return self._relation.to_arrow_table()
 
+    @property
+    def columns(self) -> list[str]:
+        """The result's column names, a repeated name as often as the query gives it."""
+        return [] if self._relation is None else self._relation.columns
+
     def to_polars(self):
         """Materialize as a Polars DataFrame."""
         import polars as pl
