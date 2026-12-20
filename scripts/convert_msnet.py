@@ -449,6 +449,46 @@ def _scan_array(scan_column: pa.Array, row_offset: int) -> tuple[pa.Array, list[
     return pa.array(scans, type=pa.list_(pa.int32())), invalid_rows
 
 
+def _with_luciphor_scores(msnet_table: pa.Table, additional_scores: pa.Array) -> pa.Array:
+    """*additional_scores* with the Luciphor FLRs of schema 3 (PXD000612) appended to the rows that have them."""
+    col_names = set(msnet_table.schema.names)
+    if "Luciphor_global_flr" in col_names or "Luciphor_local_flr" in col_names:
+        n = msnet_table.num_rows
+        extra = additional_scores.to_pylist()
+        gflr = _col(msnet_table, "Luciphor_global_flr")
+        lflr = _col(msnet_table, "Luciphor_local_flr")
+        gflr_list = gflr.to_pylist() if gflr is not None else [None] * n
+        lflr_list = lflr.to_pylist() if lflr is not None else [None] * n
+        for i in range(n):
+            row = extra[i] or []
+            if gflr_list[i] is not None:
+                row.append(
+                    {
+                        "score_name": "Luciphor_global_flr",
+                        "score_value": float(gflr_list[i]),
+                        "higher_better": None,
+                    }
+                )
+            if lflr_list[i] is not None:
+                row.append(
+                    {
+                        "score_name": "Luciphor_local_flr",
+                        "score_value": float(lflr_list[i]),
+                        "higher_better": None,
+                    }
+                )
+            extra[i] = row if row else None
+        score_type = pa.struct(
+            [
+                pa.field("score_name", pa.string()),
+                pa.field("score_value", pa.float64()),
+                pa.field("higher_better", pa.bool_(), nullable=True),
+            ]
+        )
+        additional_scores = pa.array(extra, type=pa.list_(score_type))
+    return additional_scores
+
+
 def convert_psm_table(msnet_table: pa.Table, scan: pa.Array) -> pa.Table:
     """Convert an MSNet parquet table to QPX PSM schema.
 
@@ -459,7 +499,6 @@ def convert_psm_table(msnet_table: pa.Table, scan: pa.Array) -> pa.Table:
       4. PXD040266: observed_mz / calculated_mz + ion_mobility
     """
     n = msnet_table.num_rows
-    col_names = set(msnet_table.schema.names)
 
     # Direct columns
     sequence = msnet_table.column("sequence")
@@ -495,40 +534,7 @@ def convert_psm_table(msnet_table: pa.Table, scan: pa.Array) -> pa.Table:
     cv_params = _transform_cv_params(msnet_table.column("cv_params"))
     additional_scores = _build_additional_scores(msnet_table)
 
-    # Extra scores from Schema 3 (Luciphor)
-    if "Luciphor_global_flr" in col_names or "Luciphor_local_flr" in col_names:
-        extra = additional_scores.to_pylist()
-        gflr = _col(msnet_table, "Luciphor_global_flr")
-        lflr = _col(msnet_table, "Luciphor_local_flr")
-        gflr_list = gflr.to_pylist() if gflr is not None else [None] * n
-        lflr_list = lflr.to_pylist() if lflr is not None else [None] * n
-        for i in range(n):
-            row = extra[i] or []
-            if gflr_list[i] is not None:
-                row.append(
-                    {
-                        "score_name": "Luciphor_global_flr",
-                        "score_value": float(gflr_list[i]),
-                        "higher_better": None,
-                    }
-                )
-            if lflr_list[i] is not None:
-                row.append(
-                    {
-                        "score_name": "Luciphor_local_flr",
-                        "score_value": float(lflr_list[i]),
-                        "higher_better": None,
-                    }
-                )
-            extra[i] = row if row else None
-        score_type = pa.struct(
-            [
-                pa.field("score_name", pa.string()),
-                pa.field("score_value", pa.float64()),
-                pa.field("higher_better", pa.bool_(), nullable=True),
-            ]
-        )
-        additional_scores = pa.array(extra, type=pa.list_(score_type))
+    additional_scores = _with_luciphor_scores(msnet_table, additional_scores)
 
     # Spectral arrays
     mz_array = msnet_table.column("mz_array")
