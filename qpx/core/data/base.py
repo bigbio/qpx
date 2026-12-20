@@ -88,6 +88,16 @@ class BaseStructure:
         """The QPX view the structure reads, such as ``feature``."""
         return cls._schema_class.view_name
 
+    @classmethod
+    def primary_key(cls) -> tuple[str, ...]:
+        """The columns of the view's primary key, such as ``("feature_id",)``."""
+        return cls._schema_class.primary_key
+
+    @property
+    def engine(self) -> DuckDBEngine:
+        """The engine the structure's queries run on: that of its dataset."""
+        return self._engine
+
     # --- Lazy query building (delegates to core.query.LazyQuery) ---
     def select(self, *columns: str) -> BaseStructure:
         return self._with_query(self._query.select(*columns))
@@ -99,9 +109,24 @@ class BaseStructure:
         return self._with_query(self._query.limit(n))
 
     def join(self, other: BaseStructure, on: str | None = None) -> BaseStructure:
+        """Join on the column *on*; without it, on the primary key of one of the two that the other names."""
+        self._require_same_engine(other)
         if on is None:
             on = self._auto_join_key(other)
+            if not (self.has_column(on) and other.has_column(on)):
+                # A file may leave out an optional key, such as psm.feature_id: then no row names one of the other.
+                return self._join_where(other, "false")
         return self._with_query(self._query.join(other.query, on=on))
+
+    def _join_where(self, other: BaseStructure, condition: str) -> BaseStructure:
+        """Join on *condition*, which names this structure's rows ``a`` and *other*'s ``b``."""
+        self._require_same_engine(other)
+        return self._with_query(self._query.join_where(other.query, condition))
+
+    def _require_same_engine(self, other: BaseStructure) -> None:
+        """A join runs on this structure's connection, which only knows the views of its own dataset."""
+        if other.engine is not self._engine:
+            raise ValueError("Both structures of a join must come from one dataset; query several with a DatasetCollection")
 
     def _join_list_membership(
         self,
@@ -110,6 +135,7 @@ class BaseStructure:
         value_column: str,
     ) -> BaseStructure:
         """Join by expanding one of this structure's list columns."""
+        self._require_same_engine(other)
         return self._with_query(
             self._query.join_list_membership(
                 other.query,
@@ -117,6 +143,14 @@ class BaseStructure:
                 value_column=value_column,
             )
         )
+
+    def has_column(self, name: str) -> bool:
+        """Whether the view has the column *name*: a file may leave out an optional one."""
+        return name in self._engine.view_columns(self._table_name)
+
+    def _column_or_null(self, name: str) -> str:
+        """*name*, or NULL when the view lacks it: an optional column a file may leave out."""
+        return name if self.has_column(name) else "NULL"
 
     def order_by(self, *columns: str, desc: bool = False) -> BaseStructure:
         return self._with_query(self._query.order_by(*columns, desc=desc))
@@ -143,18 +177,21 @@ class BaseStructure:
         return self._query
 
     # --- Batch iteration (for sample-level processing) ---
-    def iter_batches(self, partition_by: str, batch_size: int = 20) -> Iterator[tuple[list[str], pd.DataFrame]]:
+    def iter_batches(self, partition_by: str, batch_size: int = 20) -> Iterator[tuple[list, pd.DataFrame]]:
         """
         Iterate over data in batches, partitioned by a column.
 
-        Yields (partition_values, DataFrame) tuples. Useful for
-        memory-bounded processing of large datasets.
+        Yields (partition_values, DataFrame) tuples; None stands for the rows
+        without a value. Useful for memory-bounded processing of large datasets.
         """
         all_values = self._query.distinct_values(partition_by)
         for i in range(0, len(all_values), batch_size):
             batch_values = all_values[i : i + batch_size]
-            placeholders = ", ".join(f"'{_escape_sql_string(str(v))}'" for v in batch_values)
-            filtered = self._query.filter(f"{partition_by} IN ({placeholders})")
+            placeholders = ", ".join(f"'{_escape_sql_string(str(v))}'" for v in batch_values if v is not None) or "NULL"
+            condition = f"{partition_by} IN ({placeholders})"
+            if None in batch_values:
+                condition = f"({condition} OR {partition_by} IS NULL)"
+            filtered = self._query.filter(condition)
             df = QueryResult(self._engine.connection, filtered.build_sql()).to_df()
             yield batch_values, df
 
@@ -245,20 +282,17 @@ class BaseStructure:
         )
 
     def _auto_join_key(self, other: BaseStructure) -> str:
-        my_cols = set(self.schema().names)
-        their_cols = set(other.schema().names)
-        common = (my_cols & their_cols) - {"is_decoy"}
-        if "run_file_name" in common:
-            return "run_file_name"
-        if "sample_accession" in common:
-            return "sample_accession"
-        # The id column one view names of the other is their foreign key (prsm.proteoform_composition_id).
-        for view in (other.view_name(), self.view_name()):
-            if f"{view}_id" in common:
-                return f"{view}_id"
-        if common:
-            return min(common)
-        raise ValueError("No common column found for auto-join. Specify 'on' explicitly.")
+        """The primary key of one of the two that the other names, such as psm.feature_id or run_file_name of run.
+
+        Each row then meets one row of that view: a value both merely share, such as the run of a psm
+        and a feature, would match every pair of the run.
+        """
+        common = set(self.schema().names) & set(other.schema().names)
+        for structure in (other, self):
+            key = structure.primary_key()
+            if len(key) == 1 and key[0] in common:
+                return key[0]
+        raise ValueError(f"{self.view_name()} has no key to join {other.view_name()} on; name the column with on=")
 
     def __repr__(self):
         return f"{self.__class__.__name__}('{self._file_path}', rows={self.count()})"

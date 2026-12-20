@@ -22,7 +22,7 @@ class PSM(BaseStructure):
 
     def confident(self, max_qvalue: float = 0.01) -> "PSM":
         """Filter to target PSMs at or below a PSM-level q-value; a PSM without one is left out."""
-        return self.filter(f"is_decoy = false AND qvalue <= {float(max_qvalue)}")
+        return self.filter(f"is_decoy = false AND {self._column_or_null('qvalue')} <= {float(max_qvalue)}")
 
     def targets_only(self) -> "PSM":
         """Filter to target PSMs only (exclude decoys)."""
@@ -30,7 +30,7 @@ class PSM(BaseStructure):
 
     def with_feature(self) -> "PSM":
         """Filter to PSMs with a populated ``feature_id``."""
-        return self.filter("feature_id IS NOT NULL")
+        return self.filter(f"{self._column_or_null('feature_id')} IS NOT NULL")
 
     def without_feature(self) -> "PSM":
         """Filter to PSMs without a populated ``feature_id``.
@@ -38,4 +38,4 @@ class PSM(BaseStructure):
         A missing link does not establish whether the precursor was quantified.
         OpenMS PSM-only exports also leave assigned PSMs' feature links null.
         """
-        return self.filter("feature_id IS NULL")
+        return self.filter(f"{self._column_or_null('feature_id')} IS NULL")

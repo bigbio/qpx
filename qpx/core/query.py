@@ -69,6 +69,11 @@ class LazyQuery:
         )
         return LazyQuery(self._engine, self._table_name, stmt)
 
+    def join_where(self, other: LazyQuery, condition: str) -> LazyQuery:
+        """Join on *condition*, which names this query's rows ``a`` and *other*'s ``b``."""
+        stmt = sql_build("SELECT * FROM $src_a a JOIN $src_b b ON $cond", src_a=self.source, src_b=other.source, cond=condition)
+        return LazyQuery(self._engine, self._table_name, stmt)
+
     def join_list_membership(
         self,
         other: LazyQuery,
