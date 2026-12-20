@@ -16,26 +16,29 @@ import csv
 import datetime
 import logging
 import re
-import threading
-import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
+from itertools import chain
 from pathlib import Path
+from shutil import rmtree
+from tempfile import TemporaryDirectory
+from threading import Lock
 
+import duckdb
 import pyarrow as pa
-import pyarrow.dataset as pds
 import pyarrow.parquet as pq
 
 from qpx._version import __version__
+from qpx.converters.channel_labels import normalize_label
+from qpx.core.files import run_file_stem
 from qpx.core.scores import field_ontology_entries
+from qpx.core.sdrf import SDRFHandler, validate_sdrf_data_files
 from qpx.core.sql import escape_path, sql_build
-from qpx.writers.encoding import parquet_write_options
+from qpx.writers.dataset import DatasetWriter
 from qpx.writers.ontology import OntologyWriter
-from qpx.writers.partitioned import (
-    _PARTITIONED_MAX_ROWS_PER_GROUP,
-    _PARTITIONED_MIN_ROWS_PER_GROUP,
-    _stamp_footer_metadata,
-)
 from qpx.writers.provenance import ProvenanceWriter
+from qpx.writers.psm import PsmWriter
+from qpx.writers.run import RunWriter
+from qpx.writers.sample import SampleWriter
 
 logging.basicConfig(
     level=logging.INFO,
@@ -43,6 +46,7 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 _log = logging.getLogger(__name__)
+_psm_write_lock = Lock()
 
 DEFAULT_MSNET_DIR = "msnet"
 DEFAULT_OUTPUT_DIR = "msnet_qpx"
@@ -53,16 +57,26 @@ DEFAULT_OUTPUT_DIR = "msnet_qpx"
 # ---------------------------------------------------------------------------
 
 
-def _strip_raw_ext(filename: str) -> str:
-    """Remove .raw / .mzML / .d etc. extensions from a filename."""
-    return re.sub(r"\.(raw|mzML|d|wiff|RAW)$", "", filename, flags=re.IGNORECASE)
-
-
 def parse_sdrf(sdrf_path: Path) -> list[dict]:
-    """Parse an SDRF TSV and return a list of row dicts."""
-    with open(sdrf_path, encoding="utf-8") as f:
-        reader = csv.DictReader(f, delimiter="\t")
-        return list(reader)
+    """Read SDRF rows with normalized column names and validated data files.
+
+    A repeated header, ``name.1`` to pandas or the same name in another case,
+    keeps its last value; a repeated characteristics header joins the row's
+    distinct values with ``; `` in SDRF order, as ``qpxc convert sdrf`` joins plain values.
+    """
+    table = SDRFHandler(sdrf_path).sdrf_table
+    validate_sdrf_data_files(table)
+    names = [re.sub(r"\.\d+$", "", column) for column in table.columns]
+    rows = []
+    for values in table.fillna("").itertuples(index=False, name=None):
+        row, repeated = {}, {}
+        for name, value in zip(names, values):
+            row[name] = value
+            if name.startswith("characteristics[") and value.strip():
+                repeated.setdefault(name, {})[value.strip()] = None
+        row.update({name: "; ".join(kept) for name, kept in repeated.items()})
+        rows.append(row)
+    return rows
 
 
 def _parse_mod_kv(raw: str) -> dict | None:
@@ -154,10 +168,8 @@ def build_run_file_map(sdrf_rows: list[dict]) -> dict[str, dict]:
     """Map run_file_name (no ext) → {sample_accession, organism, instrument, ...}."""
     mapping = {}
     for row in sdrf_rows:
-        data_file = row.get("comment[data file]", "").strip()
-        if not data_file:
-            continue
-        run_file_name = _strip_raw_ext(data_file)
+        data_file = row["comment[data file]"].strip()
+        run_file_name = run_file_stem(data_file)
         source_name = row.get("source name", "").strip()
         organism = row.get("characteristics[organism]", "").strip()
         instrument_raw = row.get("comment[instrument]", "")
@@ -180,14 +192,6 @@ def build_run_file_map(sdrf_rows: list[dict]) -> dict[str, dict]:
                 dissoc = part.strip()[3:]
         # Parse fraction
         fraction = row.get("comment[fraction identifier]", "").strip()
-        # Parse label
-        label = ""
-        label_raw = row.get("comment[label]", "")
-        for part in label_raw.split(";"):
-            if part.strip().startswith("NT="):
-                label = part.strip()[3:]
-        # Parse assay name
-        assay_name = row.get("assay name", "").strip()
         # Parse bio/tech replicate
         bio_rep = row.get("characteristics[biological replicate]", "").strip()
         tech_rep = row.get("comment[technical replicate]", "").strip()
@@ -199,8 +203,6 @@ def build_run_file_map(sdrf_rows: list[dict]) -> dict[str, dict]:
             "enzyme": enzyme,
             "dissociation_method": dissoc,
             "fraction": fraction,
-            "label": label,
-            "assay_name": assay_name,
             "data_file": data_file,
             "bio_replicate": int(bio_rep) if bio_rep.isdigit() else None,
             "tech_replicate": int(tech_rep) if tech_rep.isdigit() else None,
@@ -214,6 +216,13 @@ def build_run_file_map(sdrf_rows: list[dict]) -> dict[str, dict]:
             "ancestry": row.get("characteristics[ancestry category]", "").strip(),
         }
     return mapping
+
+
+def _require_label_free(sdrf_rows: list[dict], path: Path) -> None:
+    for row in sdrf_rows:
+        label = (row.get("comment[label]") or "").strip()
+        if label and normalize_label(label) != "LFQ":
+            raise ValueError(f"MSNet only supports label-free SDRF: {path} contains label {label!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -408,85 +417,43 @@ def _needed_column_names(schema: pa.Schema) -> list[str]:
     return sorted({f.name for f in schema} & _NEEDED_COLUMNS)
 
 
-def _deduplicate_scan(table: pa.Table) -> pa.ChunkedArray:
-    """Handle duplicate 'scan' columns and string scan values.
+def _scan_column_occurrence(schema: pa.Schema, path: Path) -> int:
+    """Select the occurrence of scan to read, preferring an integer column when duplicated.
 
     PXD000561 has two scan columns (string + int32).
     PXD014877-Dorea has scan as string type.
     """
-    indices = [i for i, f in enumerate(table.schema) if f.name == "scan"]
-    # Prefer int32 column if multiple exist
-    for idx in indices:
-        if pa.types.is_integer(table.schema.field(idx).type):
-            return table.column(idx)
-    # Fallback: first scan column (may be string, handled in caller)
-    return table.column(indices[0])
+    scan_types = [field.type for field in schema if field.name == "scan"]
+    if not scan_types:
+        raise ValueError(f"{path}: Missing required scan column")
+    for occurrence, scan_type in enumerate(scan_types):
+        if pa.types.is_integer(scan_type):
+            return occurrence
+    scan_type = scan_types[0]
+    if not (pa.types.is_string(scan_type) or pa.types.is_large_string(scan_type)):
+        raise ValueError(f"{path}: scan column must contain integers or digit strings, got {scan_type}")
+    return 0
 
 
-def convert_psm_table(msnet_table: pa.Table) -> pa.Table:
-    """Convert an MSNet parquet table to QPX PSM schema.
+def _scan_array(scan_column: pa.Array, row_offset: int) -> tuple[pa.Array, list[int]]:
+    """The scans as list<int32>, and the source row numbers (from 1) of those that are not a scan number."""
+    scans = []
+    invalid_rows = []
+    for row, scan in enumerate(scan_column.to_pylist(), start=row_offset + 1):
+        if isinstance(scan, str):
+            digits = scan.strip()
+            scan = int(digits) if digits.isdecimal() else None
+        scans.append(None if scan is None else [scan])
+        if scan is None:
+            invalid_rows.append(row)
+    return pa.array(scans, type=pa.list_(pa.int32())), invalid_rows
 
-    Handles 4 known MSNet schema variants:
-      1. Standard (40 projects): exp_mass_to_charge / cal_mass_to_charge
-      2. PXD000561: duplicate 'scan' column
-      3. PXD000612: extra Luciphor columns
-      4. PXD040266: observed_mz / calculated_mz + ion_mobility
-    """
-    n = msnet_table.num_rows
+
+def _with_luciphor_scores(msnet_table: pa.Table, additional_scores: pa.Array) -> pa.Array:
+    """*additional_scores* with the Luciphor FLRs of schema 3 (PXD000612) appended to the rows that have them."""
     col_names = set(msnet_table.schema.names)
-
-    # Direct columns
-    sequence = msnet_table.column("sequence")
-    peptidoform = msnet_table.column("peptidoform")
-    charge = pa.compute.cast(msnet_table.column("precursor_charge"), pa.int16())
-    pep = msnet_table.column("posterior_error_probability")
-    rt = pa.compute.cast(msnet_table.column("retention_time"), pa.float32())
-    run_file_name = msnet_table.column("reference_file_name")
-
-    # Schema 4 uses observed_mz/calculated_mz; others use exp_/cal_mass_to_charge
-    obs_raw = _col(msnet_table, "observed_mz", "exp_mass_to_charge")
-    calc_raw = _col(msnet_table, "calculated_mz", "cal_mass_to_charge")
-    if obs_raw is None or calc_raw is None:
-        raise ValueError("Missing required m/z columns: need observed_mz/exp_mass_to_charge and calculated_mz/cal_mass_to_charge")
-    observed_mz = pa.compute.cast(obs_raw, pa.float32())
-    calculated_mz = pa.compute.cast(calc_raw, pa.float32())
-
-    # Compute mass_error_ppm = 1e6 * (obs - calc) / calc
-    obs_f64 = pa.compute.cast(observed_mz, pa.float64())
-    calc_f64 = pa.compute.cast(calculated_mz, pa.float64())
-    diff = pa.compute.subtract(obs_f64, calc_f64)
-    ratio = pa.compute.divide(diff, calc_f64)
-    mass_error_ppm = pa.compute.cast(
-        pa.compute.multiply(ratio, pa.scalar(1e6, pa.float64())),
-        pa.float32(),
-    )
-
-    # is_decoy = False for all (MSNet has targets only)
-    is_decoy = pa.nulls(n, type=pa.bool_()).fill_null(False)
-
-    # Scan: handle duplicate column, string type, int32 → list<int32>
-    scan_col = _deduplicate_scan(msnet_table)
-    scan_raw = scan_col.to_pylist()
-    scan_list = []
-    for s in scan_raw:
-        if s is None:
-            scan_list.append([0])
-        elif isinstance(s, str):
-            try:
-                scan_list.append([int(s)])
-            except ValueError:
-                scan_list.append([0])
-        else:
-            scan_list.append([s])
-    scan = pa.array(scan_list, type=pa.list_(pa.int32()))
-
-    # Structured transforms
-    modifications = _transform_modifications(msnet_table.column("modifications"))
-    cv_params = _transform_cv_params(msnet_table.column("cv_params"))
-    additional_scores = _build_additional_scores(msnet_table)
-
-    # Extra scores from Schema 3 (Luciphor)
     if "Luciphor_global_flr" in col_names or "Luciphor_local_flr" in col_names:
+        n = msnet_table.num_rows
         extra = additional_scores.to_pylist()
         gflr = _col(msnet_table, "Luciphor_global_flr")
         lflr = _col(msnet_table, "Luciphor_local_flr")
@@ -519,6 +486,55 @@ def convert_psm_table(msnet_table: pa.Table) -> pa.Table:
             ]
         )
         additional_scores = pa.array(extra, type=pa.list_(score_type))
+    return additional_scores
+
+
+def convert_psm_table(msnet_table: pa.Table, scan: pa.Array) -> pa.Table:
+    """Convert an MSNet parquet table to QPX PSM schema.
+
+    Handles 4 known MSNet schema variants:
+      1. Standard (40 projects): exp_mass_to_charge / cal_mass_to_charge
+      2. PXD000561: duplicate 'scan' column
+      3. PXD000612: extra Luciphor columns
+      4. PXD040266: observed_mz / calculated_mz + ion_mobility
+    """
+    n = msnet_table.num_rows
+
+    # Direct columns
+    sequence = msnet_table.column("sequence")
+    peptidoform = msnet_table.column("peptidoform")
+    charge = pa.compute.cast(msnet_table.column("precursor_charge"), pa.int16())
+    pep = msnet_table.column("posterior_error_probability")
+    rt = pa.compute.cast(msnet_table.column("retention_time"), pa.float32())
+    run_file_name = msnet_table.column("reference_file_name")
+
+    # Schema 4 uses observed_mz/calculated_mz; others use exp_/cal_mass_to_charge
+    obs_raw = _col(msnet_table, "observed_mz", "exp_mass_to_charge")
+    calc_raw = _col(msnet_table, "calculated_mz", "cal_mass_to_charge")
+    if obs_raw is None or calc_raw is None:
+        raise ValueError("Missing required m/z columns: need observed_mz/exp_mass_to_charge and calculated_mz/cal_mass_to_charge")
+    observed_mz = pa.compute.cast(obs_raw, pa.float32())
+    calculated_mz = pa.compute.cast(calc_raw, pa.float32())
+
+    # Compute mass_error_ppm = 1e6 * (obs - calc) / calc
+    obs_f64 = pa.compute.cast(observed_mz, pa.float64())
+    calc_f64 = pa.compute.cast(calculated_mz, pa.float64())
+    diff = pa.compute.subtract(obs_f64, calc_f64)
+    ratio = pa.compute.divide(diff, calc_f64)
+    mass_error_ppm = pa.compute.cast(
+        pa.compute.multiply(ratio, pa.scalar(1e6, pa.float64())),
+        pa.float32(),
+    )
+
+    # is_decoy = False for all (MSNet has targets only)
+    is_decoy = pa.nulls(n, type=pa.bool_()).fill_null(False)
+
+    # Structured transforms
+    modifications = _transform_modifications(msnet_table.column("modifications"))
+    cv_params = _transform_cv_params(msnet_table.column("cv_params"))
+    additional_scores = _build_additional_scores(msnet_table)
+
+    additional_scores = _with_luciphor_scores(msnet_table, additional_scores)
 
     # Spectral arrays
     mz_array = msnet_table.column("mz_array")
@@ -623,23 +639,7 @@ def build_sample_table(run_file_map: dict[str, dict]) -> pa.Table:
 
     from qpx.core.data import SampleSchema
 
-    # Determine which optional columns are present
-    all_keys = set()
-    for r in rows:
-        all_keys.update(r.keys())
-    schema = SampleSchema.get_arrow_schema()
-    fields = []
-    for f in schema:
-        if f.name in all_keys:
-            fields.append(f)
-
-    # Build arrays
-    arrays = {}
-    for f in fields:
-        vals = [r.get(f.name) for r in rows]
-        arrays[f.name] = pa.array(vals, type=f.type)
-
-    return pa.table(arrays)
+    return pa.Table.from_pylist(rows, schema=SampleSchema.get_arrow_schema())
 
 
 # ---------------------------------------------------------------------------
@@ -650,19 +650,17 @@ def build_sample_table(run_file_map: dict[str, dict]) -> pa.Table:
 def build_run_table(run_file_map: dict[str, dict]) -> pa.Table:
     """Build QPX run.parquet from SDRF run_file_map."""
     rows = []
-    for _key, info in run_file_map.items():
-        # Use stored run_file_name (keys may be namespaced to avoid collisions)
-        rfn = info.get("_run_file_name_key", _key)
+    for rfn, info in run_file_map.items():
         sample_channels = [
             {
                 "sample_accession": info["sample_accession"],
-                "label": info["label"] or "label free sample",
+                "label": "LFQ",
                 "biological_replicate": info["bio_replicate"],
                 "technical_replicate": info["tech_replicate"],
             }
         ]
         row = {
-            "run_accession": info["assay_name"] or rfn,
+            "run_accession": rfn,
             "run_file_name": rfn,
             "file_name": info["data_file"],
             "samples": sample_channels,
@@ -679,49 +677,7 @@ def build_run_table(run_file_map: dict[str, dict]) -> pa.Table:
 
     from qpx.core.data import RunSchema
 
-    schema = RunSchema.get_arrow_schema()
-    # Build each column
-    arrays = {}
-    for f in schema:
-        vals = [r.get(f.name) for r in rows]
-        arrays[f.name] = pa.array(vals, type=f.type)
-
-    return pa.table(arrays)
-
-
-# ---------------------------------------------------------------------------
-# Dataset table
-# ---------------------------------------------------------------------------
-
-
-def build_dataset_table(project_accessions: list[str]) -> pa.Table:
-    """Build QPX dataset.parquet with project-level metadata."""
-    rows = []
-    for pa_str in project_accessions:
-        rows.append(
-            {
-                "project_accession": pa_str,
-                "project_title": None,
-                "project_description": None,
-                "pubmed_id": None,
-                "software_name": "quantms/MSNet",
-                "software_version": None,
-                "creation_date": datetime.datetime.now().isoformat(),
-            }
-        )
-
-    from qpx.core.data import DatasetSchema
-
-    schema = DatasetSchema.get_arrow_schema()
-    arrays = {}
-    for f in schema:
-        vals = [r.get(f.name) for r in rows]
-        try:
-            arrays[f.name] = pa.array(vals, type=f.type)
-        except (pa.ArrowInvalid, pa.ArrowNotImplementedError):
-            _log.debug("Skipping dataset column '%s' (unsupported type)", f.name)
-
-    return pa.table(arrays)
+    return pa.Table.from_pylist(rows, schema=RunSchema.get_arrow_schema())
 
 
 # ---------------------------------------------------------------------------
@@ -749,137 +705,116 @@ def find_sdrf(proj_dir: Path) -> Path | None:
     return None
 
 
-_write_lock = threading.Lock()
-
 # ---------------------------------------------------------------------------
 # QC: mass error check
 # ---------------------------------------------------------------------------
 
 DEFAULT_QC_TOLERANCE_DA = 0.5  # fallback when SDRF lacks precursor tolerance
 QC_TOLERANCE_MULTIPLIER = 10  # flag PSMs exceeding 10x the search tolerance
-MAX_OUTLIER_FRACTION = 0.20  # skip project if >20% PSMs exceed threshold
+MAX_OUTLIER_FRACTION = 0.20  # skip project if >20% of evaluated PSMs exceed threshold
 
 
 def _check_mass_error_qc(
     output_dir: Path,
-    organism: str,
-    run_file_names: list[str],
     tolerance_da: float = DEFAULT_QC_TOLERANCE_DA,
 ) -> dict:
-    """Check fraction of PSMs with |mass_error_da| > tolerance.
-
-    The tolerance is derived from the SDRF precursor mass tolerance
-    multiplied by *QC_TOLERANCE_MULTIPLIER*.  This adapts the check
-    to the instrument resolution of each project.
-
-    Returns dict with keys: total_psms, outlier_count, outlier_pct,
-    tolerance_da, passed.
-    """
-    import duckdb
-
-    qc_limit = tolerance_da * QC_TOLERANCE_MULTIPLIER
-
-    psm_dir = output_dir / "psm"
-    safe_path = escape_path(str(psm_dir))
-
-    if not run_file_names:
-        return {"total_psms": 0, "outlier_count": 0, "outlier_pct": 0.0, "tolerance_da": tolerance_da, "passed": True}
-
-    con = duckdb.connect()
+    """Check the staged project's PSMs against its precursor mass tolerance."""
+    psm_dir = escape_path(str(output_dir / "psm"))
     try:
-        sql = sql_build(
-            "SELECT count(*) AS total, "
-            "count_if(abs(observed_mz - calculated_mz) > ?) AS outliers "
-            "FROM parquet_scan('$path/**/*.parquet', hive_partitioning=true) "
-            "WHERE organism = ? "
-            "AND list_contains(?, run_file_name)",
-            path=safe_path,
-        )
-        row = con.execute(sql, [qc_limit, organism, run_file_names]).fetchone()
-        total = row[0] or 0
-        outliers = row[1] or 0
-    except Exception as e:
-        _log.warning("QC check failed: %s", e)
-        return {"total_psms": 0, "outlier_count": 0, "outlier_pct": 0.0, "tolerance_da": tolerance_da, "passed": True}
-    finally:
-        con.close()
+        with duckdb.connect() as conn:
+            sql = sql_build(
+                "SELECT count(*), count(mass_error), count(*) FILTER (WHERE mass_error > ?) "
+                "FROM (SELECT CASE WHEN isfinite(error) THEN error END AS mass_error "
+                "FROM (SELECT abs(observed_mz - calculated_mz) AS error "
+                "FROM parquet_scan('$path/**/*.parquet', hive_partitioning=false)))",
+                path=psm_dir,
+            )
+            total, evaluated, outliers = conn.execute(sql, [tolerance_da * QC_TOLERANCE_MULTIPLIER]).fetchone()
+    except duckdb.Error as exc:
+        _log.error("QC check failed for %s: %s", output_dir, exc)
+        return {"tolerance_da": tolerance_da, "status": "qc_error"}
 
-    pct = (outliers / total * 100) if total > 0 else 0.0
-    passed = (outliers / total) <= MAX_OUTLIER_FRACTION if total > 0 else True
-    return {
+    metrics = {
         "total_psms": total,
+        "evaluated_psms": evaluated,
         "outlier_count": outliers,
-        "outlier_pct": round(pct, 2),
         "tolerance_da": tolerance_da,
-        "passed": passed,
+    }
+    if not evaluated:
+        _log.error("No PSMs have a calculable mass error in %s", output_dir)
+        return {**metrics, "status": "qc_error"}
+    fraction = outliers / evaluated
+    return {
+        **metrics,
+        "outlier_pct": round(fraction * 100, 2),
+        "status": "passed" if fraction <= MAX_OUTLIER_FRACTION else "qc_failed",
     }
 
 
-def _write_partitioned_streaming(
-    table: pa.Table,
-    output_dir: Path,
-    partition_cols: list[str],
-):
-    """Write an Arrow table as Hive-partitioned Parquet (thread-safe).
+def _normalize_psm_runs(table: pa.Table) -> pa.Table:
+    """Use the same run names for the PSMs and SDRF, normalizing once per distinct value."""
+    index = table.schema.get_field_index("run_file_name")
+    runs = table.column(index).combine_chunks().dictionary_encode()
+    names = pa.array([run_file_stem(value) for value in runs.dictionary.to_pylist()], type=pa.string())
+    return table.set_column(index, "run_file_name", names.take(runs.indices))
 
-    Each call uses a unique basename_template so that multiple batches
-    writing to the same partition do not overwrite each other.
-    """
-    # Encoding parity with the single-file writers: same parquet_write_options
-    # path (tuned ZSTD level, selective BYTE_STREAM_SPLIT + dictionary, v2.6),
-    # a sane row-group size (streamed batches otherwise fragment into ~80-row
-    # groups and defeat ZSTD), and the qpx footer KV metadata so partitioned
-    # PSM files keep qpx_version / file_type / uuid.
-    table = _stamp_footer_metadata(table, "zstd", {b"file_type": b"psm"})
-    part_schema = pa.schema([table.schema.field(c) for c in partition_cols])
-    partitioning = pds.partitioning(part_schema, flavor="hive")
-    opts = parquet_write_options(table.schema, "zstd")
-    file_options = pds.ParquetFileFormat().make_write_options(**opts)
-    basename = f"part-{uuid.uuid4().hex[:12]}-{{i}}.parquet"
-    with _write_lock:
-        pds.write_dataset(
-            table,
-            str(output_dir),
-            format="parquet",
-            partitioning=partitioning,
-            existing_data_behavior="overwrite_or_ignore",
-            basename_template=basename,
-            file_options=file_options,
-            max_partitions=4096,
-            min_rows_per_group=_PARTITIONED_MIN_ROWS_PER_GROUP,
-            max_rows_per_group=_PARTITIONED_MAX_ROWS_PER_GROUP,
-        )
+
+def _write_psm_file(path: Path, psm_dir: Path, organism: str) -> set[str]:
+    """Convert one MSNet file in batches, rejecting any missing scan identities."""
+    size_mb = path.stat().st_size / (1024 * 1024)
+    batch_size = 100_000 if size_mb > 2000 else 1_048_576
+    offset = 0
+    invalid_count = 0
+    runs: set[str] = set()
+    writer = PsmWriter(psm_dir)
+    with pq.ParquetFile(path) as reader:
+        _log.info("  %s (%.0f MB, %d row groups)", path.name, size_mb, reader.num_row_groups)
+        scan_occurrence = _scan_column_occurrence(reader.schema_arrow, path)
+        columns = _needed_column_names(reader.schema_arrow)
+        for index, batch in enumerate(reader.iter_batches(batch_size=batch_size, columns=columns), start=1):
+            scan_index = batch.schema.get_all_field_indices("scan")[scan_occurrence]
+            scans, invalid_rows = _scan_array(batch.column(scan_index), offset)
+            offset += batch.num_rows
+            if invalid_rows:
+                invalid_count += len(invalid_rows)
+                _log.error("%s: %d rows without a scan number, from row %d", path, len(invalid_rows), invalid_rows[0])
+            if not invalid_count:
+                table = pa.Table.from_batches([batch])
+                table = writer.align_table_to_schema(_normalize_psm_runs(convert_psm_table(table, scans)))
+                runs.update(table.column("run_file_name").unique().to_pylist())
+                # Organism is a Hive partition key, outside the PSM schema.
+                table = table.append_column("organism", pa.repeat(organism, len(table)))
+                with _psm_write_lock:
+                    PsmWriter.write_partitioned(
+                        table,
+                        psm_dir,
+                        partition_cols=["organism", "run_file_name"],
+                        mode="append",
+                    )
+            if index % 5 == 0 or size_mb > 2000:
+                _log.info("    batch %d: %d rows (total %d)", index, batch.num_rows, offset)
+    if invalid_count:
+        raise ValueError(f"{path}: {invalid_count} invalid scan values")
+    return runs
 
 
 def convert_project(
-    proj_name: str,
-    output_dir: Path,
-    msnet_dir: Path = Path(DEFAULT_MSNET_DIR),
-) -> tuple[dict[str, dict] | None, dict | None]:
-    """Convert a single MSNet project to QPX format (streaming by row group).
-
-    Returns (run_file_map, qc_metrics) where qc_metrics contains mass-error
-    quality metrics, or (None, None) on failure.
-    """
-    proj_dir = msnet_dir / proj_name
+    proj_dir: Path,
+    staged: Path,
+) -> tuple[dict[str, dict], dict]:
+    """Convert a project into its staging directory and run its QC."""
     if not proj_dir.is_dir():
-        _log.error("Project directory not found: %s", proj_dir)
-        return None, None
-
-    _log.info("Converting %s...", proj_name)
-
-    # Find SDRF
+        raise FileNotFoundError(f"Project directory not found: {proj_dir}")
     sdrf_path = find_sdrf(proj_dir)
     if not sdrf_path:
-        _log.error("No SDRF found for %s", proj_name)
-        return None, None
+        raise FileNotFoundError(f"No SDRF found for {proj_dir.name}")
 
     sdrf_rows = parse_sdrf(sdrf_path)
+    _require_label_free(sdrf_rows, sdrf_path)
     organism = extract_organism(sdrf_rows)
     precursor_tol_da = extract_precursor_tolerance_da(sdrf_rows)
     mod_params = extract_modification_params(sdrf_path)
     run_file_map = build_run_file_map(sdrf_rows)
-    # Attach modification params to each run (same for all runs in a project)
     for info in run_file_map.values():
         info["modification_parameters"] = mod_params or None
     _log.info(
@@ -890,70 +825,18 @@ def convert_project(
         len(mod_params),
     )
 
-    # Find and convert parquet files
     pq_files = find_parquet_files(proj_dir)
     if not pq_files:
-        _log.error("No parquet files found for %s", proj_name)
-        return None, None
+        raise FileNotFoundError(f"No parquet files found for {proj_dir.name}")
+    runs: set[str] = set()
+    for path in pq_files:
+        runs.update(_write_psm_file(path, staged / "psm", organism))
+    missing_runs = runs - run_file_map.keys()
+    if missing_runs:
+        raise ValueError(f"PSM run_file_name values absent from SDRF: {', '.join(sorted(missing_runs))}")
 
-    psm_dir = output_dir / "psm"
-    total_rows = 0
-
-    for pf in pq_files:
-        pf_meta = pq.read_metadata(pf)
-        n_rg = pf_meta.num_row_groups
-        size_mb = pf.stat().st_size / (1024 * 1024)
-        _log.info("  %s (%.0f MB, %d row groups)", pf.name, size_mb, n_rg)
-
-        pf_reader = pq.ParquetFile(pf)
-        col_names = _needed_column_names(pf_reader.schema_arrow)
-
-        # Large files: smaller batch to avoid OOM; others: full row group
-        batch_size = 100_000 if size_mb > 2000 else 1_048_576
-        batch_num = 0
-
-        for batch in pf_reader.iter_batches(batch_size=batch_size, columns=col_names):
-            rg_table = pa.Table.from_batches([batch])
-            qpx_batch = convert_psm_table(rg_table)
-
-            # Add organism column
-            n = qpx_batch.num_rows
-            qpx_batch = qpx_batch.append_column("organism", pa.array([organism] * n, type=pa.string()))
-
-            # Stream write immediately
-            _write_partitioned_streaming(qpx_batch, psm_dir, ["organism", "run_file_name"])
-            total_rows += n
-            batch_num += 1
-
-            if batch_num % 5 == 0 or size_mb > 2000:
-                _log.info("    batch %d: %d rows (total %d)", batch_num, n, total_rows)
-
-    _log.info("  Total PSM rows: %d", total_rows)
-
-    # QC: check mass error outlier rate (adaptive to SDRF precursor tolerance)
-    qc = _check_mass_error_qc(output_dir, organism, list(run_file_map.keys()), tolerance_da=precursor_tol_da)
-    qc["project"] = proj_name
-    qc["organism"] = organism
-    qc_limit = precursor_tol_da * QC_TOLERANCE_MULTIPLIER
-    if not qc["passed"]:
-        _log.error(
-            "QC FAILED %s: %.1f%% PSMs with |mass_error| > %.4f Da (precursor_tol=%.4f Da x%d, threshold: %s%%)",
-            proj_name,
-            qc["outlier_pct"],
-            qc_limit,
-            precursor_tol_da,
-            QC_TOLERANCE_MULTIPLIER,
-            MAX_OUTLIER_FRACTION * 100,
-        )
-        return None, qc
-
-    _log.info(
-        "  QC passed: %.1f%% outliers (%d/%d), limit=%.4f Da",
-        qc["outlier_pct"],
-        qc["outlier_count"],
-        qc["total_psms"],
-        qc_limit,
-    )
+    qc = _check_mass_error_qc(staged, tolerance_da=precursor_tol_da)
+    qc.update(project=proj_dir.name, organism=organism)
     return run_file_map, qc
 
 
@@ -966,19 +849,29 @@ def _write_metadata(
     if all_run_file_maps:
         sample_table = build_sample_table(all_run_file_maps)
         if sample_table is not None:
-            pq.write_table(sample_table, str(output_dir / "msnet.sample.parquet"), compression="zstd")
+            with SampleWriter(output_dir / "msnet.sample.parquet", creator="msnet") as writer:
+                writer.write_table(sample_table)
             _log.info("Wrote sample.parquet: %d rows", sample_table.num_rows)
 
         run_table = build_run_table(all_run_file_maps)
         if run_table is not None:
-            pq.write_table(run_table, str(output_dir / "msnet.run.parquet"), compression="zstd")
+            with RunWriter(output_dir / "msnet.run.parquet", creator="msnet") as writer:
+                writer.write_table(run_table)
             _log.info("Wrote run.parquet: %d rows", run_table.num_rows)
 
     if project_accessions:
-        ds_table = build_dataset_table(list(set(project_accessions)))
-        if ds_table is not None:
-            pq.write_table(ds_table, str(output_dir / "msnet.dataset.parquet"), compression="zstd")
-            _log.info("Wrote dataset.parquet: %d projects", ds_table.num_rows)
+        accessions = list(dict.fromkeys(project_accessions))
+        with DatasetWriter(output_dir / "msnet.dataset.parquet", creator="msnet") as writer:
+            writer.write_batch(
+                [
+                    {
+                        "project_accession": ";".join(accessions),
+                        "software_name": "quantms/MSNet",
+                        "creation_date": datetime.datetime.now().isoformat(),
+                    }
+                ]
+            )
+        _log.info("Wrote dataset.parquet: %d projects", len(accessions))
 
 
 def _write_provenance(output_dir: Path):
@@ -1053,10 +946,19 @@ def _write_qc_report(output_dir: Path, all_qc_metrics: list[dict]):
     if not all_qc_metrics:
         return
     qc_path = output_dir / "msnet.qc_report.tsv"
-    with open(qc_path, "w", newline="") as f:
+    with open(qc_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(
             f,
-            fieldnames=["project", "organism", "tolerance_da", "total_psms", "outlier_count", "outlier_pct", "status"],
+            fieldnames=[
+                "project",
+                "organism",
+                "tolerance_da",
+                "total_psms",
+                "evaluated_psms",
+                "outlier_count",
+                "outlier_pct",
+                "status",
+            ],
             delimiter="\t",
         )
         writer.writeheader()
@@ -1081,16 +983,10 @@ def _run_conversions(
     Returns (ok, qc_skipped, fail, project_accessions,
              all_run_file_maps, all_qc_metrics).
     """
-    SIZE_THRESHOLD = 500 * 1024 * 1024  # 500 MB
-    small_projs = [p for p in projects if proj_sizes[p] < SIZE_THRESHOLD]
-    large_projs = [p for p in projects if proj_sizes[p] >= SIZE_THRESHOLD]
-    _log.info(
-        "Converting %d projects (%d small, %d large >500MB) to %s",
-        len(projects),
-        len(small_projs),
-        len(large_projs),
-        output_dir,
-    )
+    size_threshold = 500 * 1024 * 1024
+    small = [p for p in projects if proj_sizes[p] < size_threshold]
+    large = [p for p in projects if proj_sizes[p] >= size_threshold]
+    _log.info("Converting %d projects (%d small, %d large) to %s", len(projects), len(small), len(large), output_dir)
 
     ok = 0
     fail = 0
@@ -1098,59 +994,70 @@ def _run_conversions(
     project_accessions: list[str] = []
     all_run_file_maps: dict[str, dict] = {}
     all_qc_metrics: list[dict] = []
-    lock = threading.Lock()
-    counter = [0]
+    run_projects: dict[str, str] = {}
+    sample_projects: dict[str, str] = {}
 
-    def _worker(proj: str) -> tuple[str, dict[str, dict] | None, dict | None]:
-        with lock:
-            counter[0] += 1
-            idx = counter[0]
-        size_mb = proj_sizes[proj] / (1024 * 1024)
-        _log.info("[%d/%d] %s (%.0f MB)", idx, len(projects), proj, size_mb)
+    def _worker(task: tuple[str, Path]):
+        proj, staged = task
+        staged.mkdir()
+        _log.info("Converting %s (%.0f MB)", proj, proj_sizes[proj] / (1024 * 1024))
         try:
-            rfm, qc = convert_project(proj, output_dir, msnet_dir)
-            return proj, rfm, qc
-        except (OSError, ValueError, pa.ArrowException) as e:
-            _log.error("FAILED %s: %s", proj, e, exc_info=True)
-            return proj, None, None
+            return convert_project(msnet_dir / proj, staged)
+        except (OSError, ValueError, pa.ArrowException) as exc:
+            _log.error("FAILED %s: %s", proj, exc)
+            return None
 
-    def _collect(proj: str, rfm: dict[str, dict] | None, qc: dict | None):
+    def _collect(task: tuple[str, Path], result):
         nonlocal ok, fail, qc_skipped
-        if qc is not None:
-            qc["status"] = "passed" if qc["passed"] else "qc_failed"
-            all_qc_metrics.append(qc)
-        if rfm is not None:
-            ok += 1
-            acc = proj.split("-")[0] if "-" in proj else proj
-            project_accessions.append(acc)
-            # Namespace keys by project to avoid cross-project collisions
-            for rfn, info in rfm.items():
-                info["_run_file_name_key"] = rfn
-                all_run_file_maps[f"{proj}::{rfn}"] = info
-        elif qc is not None and not qc["passed"]:
-            qc_skipped += 1
-        else:
+        proj, staged = task
+        if result is None:
             fail += 1
+            return
+        rfm, qc = result
+        all_qc_metrics.append(qc)
+        if qc["status"] == "qc_error":
+            _log.error("QC execution failed for %s", proj)
+            fail += 1
+            return
+        if qc["status"] == "qc_failed":
+            _log.error("QC FAILED %s: %.1f%% outliers (maximum %.1f%%)", proj, qc["outlier_pct"], MAX_OUTLIER_FRACTION * 100)
+            qc_skipped += 1
+            return
 
-    if small_projs:
-        workers = min(8, len(small_projs))
-        _log.info("Phase 1: %d small projects with %d workers", len(small_projs), workers)
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="conv") as pool:
-            futures = {pool.submit(_worker, p): p for p in small_projs}
-            for future in as_completed(futures):
-                proj, rfm, qc = future.result()
-                _collect(proj, rfm, qc)
+        samples = {info["sample_accession"] for info in rfm.values()} - {""}
+        for kind, keys, seen in (("run_file_name", rfm.keys(), run_projects), ("sample_accession", samples, sample_projects)):
+            if conflicts := sorted(keys & seen.keys()):
+                detail = ", ".join(f"{key} (also in {seen[key]})" for key in conflicts)
+                _log.error("FAILED %s: %s collision: %s", proj, kind, detail)
+                fail += 1
+                return
 
-    if large_projs:
-        _log.info("Phase 2: %d large projects sequentially", len(large_projs))
-        for proj in large_projs:
-            proj, rfm, qc = _worker(proj)
-            _collect(proj, rfm, qc)
+        for file in staged.rglob("*.parquet"):
+            target = output_dir / file.relative_to(staged)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            file.rename(target)
+        run_projects.update(dict.fromkeys(rfm, proj))
+        sample_projects.update(dict.fromkeys(samples, proj))
+        all_run_file_maps.update(rfm)
+        project_accessions.append(proj.split("-", 1)[0])
+        ok += 1
+        _log.info("QC passed %s: %.1f%% outliers (%d/%d)", proj, qc["outlier_pct"], qc["outlier_count"], qc["evaluated_psms"])
+
+    with (
+        TemporaryDirectory(prefix=".msnet-", dir=output_dir) as staging,
+        ThreadPoolExecutor(max_workers=min(8, max(1, len(small))), thread_name_prefix="conv") as pool,
+    ):
+        tasks = [(proj, Path(staging) / str(index)) for index, proj in enumerate([*small, *large])]
+        results = chain(pool.map(_worker, tasks[: len(small)]), map(_worker, tasks[len(small) :]))
+        for task, result in zip(tasks, results, strict=True):
+            _collect(task, result)
+            rmtree(task[1])
 
     return ok, qc_skipped, fail, project_accessions, all_run_file_maps, all_qc_metrics
 
 
-def main():
+def main() -> int:
+    """Convert the selected MSNet projects and return the process status."""
     parser = argparse.ArgumentParser(description="Convert MSNet projects to QPX dataset")
     parser.add_argument("--projects", nargs="+", help="Project names to convert")
     parser.add_argument("--all", action="store_true", help="Convert all local projects")
@@ -1160,13 +1067,14 @@ def main():
 
     msnet_dir = Path(args.input)
     output_dir = Path(args.output)
+    if any(path.is_file() for path in chain(output_dir.glob("msnet.*.parquet"), (output_dir / "psm").rglob("*.parquet"))):
+        parser.error(f"Output directory already contains MSNet output: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    projects = args.projects
     if args.all:
         projects = sorted([d.name for d in msnet_dir.iterdir() if d.is_dir() and find_sdrf(d) is not None])
-    elif args.projects:
-        projects = args.projects
-    else:
+    elif not projects:
         parser.error("Specify --projects or --all")
 
     proj_sizes = {}
@@ -1178,14 +1086,16 @@ def main():
         projects, msnet_dir, output_dir, proj_sizes
     )
 
-    _log.info("Writing unified metadata files...")
-    _write_metadata(output_dir, all_run_file_maps, project_accessions)
-    _write_provenance(output_dir)
-    _write_ontology(output_dir)
+    if ok:
+        _log.info("Writing unified metadata files...")
+        _write_metadata(output_dir, all_run_file_maps, project_accessions)
+        _write_provenance(output_dir)
+        _write_ontology(output_dir)
     _write_qc_report(output_dir, all_qc_metrics)
 
     _log.info("\nDone: %d converted, %d QC-skipped, %d failed", ok, qc_skipped, fail)
+    return int(fail > 0)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
