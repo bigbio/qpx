@@ -131,7 +131,7 @@ def test_format_block_renders_expected_lines(converted_output):
 
     assert block.startswith("QPX conversion summary")
     assert "features" in block
-    assert "protein groups" in block
+    assert "pg rows" in block
     assert "peptidoforms" in block
 
 
@@ -150,7 +150,7 @@ def test_summary_degrades_without_pg(converted_output):
     assert summary["n_proteins"] is None
 
     block = format_conversion_summary(summary)
-    assert "protein groups" not in block
+    assert "pg rows" not in block
 
 
 def test_log_summary_logs_a_summary_computed_beforehand(caplog):
