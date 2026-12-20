@@ -4,23 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from qpx.converters.utils import canonical_accession
+from qpx.converters.utils import canonical_accession, safe_float
 
 
 def canonical_members(group) -> tuple[str, ...]:
     """A group's members by the accession the views write, so they match the evidence proteins; pyOpenMS gives bytes."""
     return tuple(dict.fromkeys(canonical_accession(acc.decode() if isinstance(acc, bytes) else acc) for acc in group))
-
-
-def canonical_group_meta(group_meta: dict) -> dict[tuple[str, ...], tuple]:
-    """Group -> (q-value, genes) keyed by canonical members; groups that are one group by accession keep the best
-    q-value and the genes the last of them names, as the pg view merges their proteins."""
-    merged: dict[tuple[str, ...], tuple] = {}
-    for group, (qvalue, genes) in group_meta.items():
-        key = canonical_members(group)
-        best, named = merged.get(key, (None, None))
-        merged[key] = (min((q for q in (best, qvalue) if q is not None), default=None), genes or named)
-    return merged
 
 
 def is_decoy_accession(acc: str) -> bool:
@@ -63,9 +52,20 @@ class ProteinGroupIndex:
 
     @classmethod
     def from_legacy(cls, group_map: dict, group_meta) -> tuple[ProteinGroupIndex, dict]:
-        """Index a legacy accession -> membership dict and its group metadata, which may spell proteins as the
-        consensusXML or pyOpenMS does."""
-        return cls.from_groups(canonical_members(group) for group in group_map.values()), canonical_group_meta(group_meta or {})
+        """Index a legacy accession -> membership dict and its group -> (q-value, genes) metadata, which may spell
+        proteins as the consensusXML or pyOpenMS does.
+
+        Metadata is keyed by the group the index resolves; entries that are one group by their proteins keep the best
+        q-value and the genes the last of them names, as the pg view merges the hits of one protein.
+        """
+        index = cls.from_groups(canonical_members(group) for group in group_map.values())
+        merged: dict[tuple[str, ...], tuple] = {}
+        for group, (qvalue, genes) in (group_meta or {}).items():
+            members = canonical_members(group)
+            key = index.by_membership.get(frozenset(members), members)
+            best, named = merged.get(key, (None, None))
+            merged[key] = (min((q for q in (best, safe_float(qvalue)) if q is not None), default=None), genes or named)
+        return index, merged
 
     def resolve(self, accessions, identifier=None) -> tuple[str, ...] | None:
         """Match the complete group first, else require one linked group.

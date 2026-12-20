@@ -249,10 +249,21 @@ def test_a_legacy_group_map_written_as_the_consensusxml_spells_its_proteins_reso
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_legacy_metadata_of_one_protein_written_two_ways_merges_as_pg(reverse):
-    """Two legacy groups that are one group by accession keep the best q-value and the genes one of them names,
-    in either order, as the pg view merges the hits of one protein."""
-    from qpx.converters.openms_consensus.protein_groups import canonical_group_meta
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ((("P02768",), (0.034, ["ALB"])), (("sp|P02768|ALBU_HUMAN",), (0.001, None)), (0.001, ["ALB"])),
+        ((("P02768",), (float("nan"), ["ALB"])), (("sp|P02768|ALBU_HUMAN",), (0.001, None)), (0.001, ["ALB"])),
+        ((("P02768",), (float("nan"), None)), (("sp|P02768|ALBU_HUMAN",), (float("nan"), None)), (None, None)),
+        ((("sp|P02768|ALBU_HUMAN", "sp|Q12345|ABC_YEAST"), (0.034, None)), (("Q12345", "P02768"), (0.001, None)), (0.001, None)),
+    ],
+    ids=["two-spellings", "nan-and-qvalue", "all-nan", "member-order"],
+)
+def test_legacy_metadata_of_one_group_merges_as_pg(first, second, expected, reverse):
+    """Legacy groups that are one group by their proteins keep, under the group the index resolves, the best q-value
+    (NaN being none) and the genes one of them names, in either order, as the pg view merges the hits of one protein."""
+    from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex, canonical_members
 
-    items = [(("P02768",), (0.034, ["ALB"])), (("sp|P02768|ALBU_HUMAN",), (0.001, None))]
-    assert canonical_group_meta(dict(items[::-1] if reverse else items)) == {("P02768",): (0.001, ["ALB"])}
+    items = [second, first] if reverse else [first, second]
+    index, meta = ProteinGroupIndex.from_legacy({group[0]: group for group, _ in items}, dict(items))
+    assert meta[index.resolve(set(canonical_members(first[0])))] == expected
