@@ -57,7 +57,8 @@ def conversion_summary(dataset: Dataset | str | Path) -> dict:
         Keys (any may be ``None`` when the backing view/column is absent):
         ``accession``, ``n_psms``, ``n_features``, ``n_protein_groups``,
         ``n_peptidoforms``, ``n_proteins``, ``n_genes``, ``n_xic_traces``, ``n_prsms`` and
-        ``n_proteoform_compositions``.
+        ``n_proteoform_compositions``. ``n_protein_groups`` counts the pg rows: a group
+        has one per label and quantification unit.
     """
     ds, opened = _as_dataset(dataset)
     try:
@@ -146,7 +147,7 @@ def format_conversion_summary(summary: dict) -> str:
     header = f"QPX conversion summary ({accession}):" if accession else "QPX conversion summary:"
 
     lines = [header]
-    label_width = len("protein groups")
+    label_width = len("peptidoforms")
 
     def add(label: str, value: int | None) -> None:
         if value is None:
@@ -155,7 +156,7 @@ def format_conversion_summary(summary: dict) -> str:
 
     add("psms", summary.get("n_psms"))
     add("features", summary.get("n_features"))
-    add("protein groups", summary.get("n_protein_groups"))
+    add("pg rows", summary.get("n_protein_groups"))
     add("peptidoforms", summary.get("n_peptidoforms"))
     add("proteins", summary.get("n_proteins"))
     add("genes", summary.get("n_genes"))
