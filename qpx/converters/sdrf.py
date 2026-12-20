@@ -23,6 +23,8 @@ from qpx.core.sdrf import (
     get_name_from_complex_sdrf_value,
     parse_modification_parameters,
     parse_sdrf_kv,
+    read_sdrf,
+    require_sdrf_values,
     validate_sdrf_data_files,
 )
 from qpx.writers.run import RunWriter
@@ -503,7 +505,8 @@ class SdrfConverter(BaseConverter):
         """
         if sample_output is None and run_output is None:
             raise ValueError("At least one of sample_output or run_output is required")
-        sdrf_df = self._read_sdrf(sdrf_path)
+        sdrf_df = read_sdrf(sdrf_path)
+        require_sdrf_values(sdrf_df, _COL_SOURCE_NAME)
         if run_output is not None:
             validate_sdrf_data_files(sdrf_df)
         if sample_output is not None:
@@ -514,12 +517,6 @@ class SdrfConverter(BaseConverter):
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
-
-    def _read_sdrf(self, sdrf_path: str) -> pd.DataFrame:
-        """Load the SDRF file and normalise column names to lower-case."""
-        df = pd.read_csv(sdrf_path, sep="\t", header=0, dtype=str, keep_default_na=False, na_values=[""])
-        df.columns = df.columns.str.lower()
-        return df
 
     # ------------------------------------------------------------------
     # Sample output
