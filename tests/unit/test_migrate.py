@@ -377,6 +377,20 @@ def test_the_command_refuses_an_existing_folder(old_dataset, tmp_path):
     assert "exists" in result.output
 
 
+def test_a_partitioned_view_is_refused_before_anything_is_written(old_dataset, tmp_path):
+    from qpx.writers import PsmWriter
+    from tests.conftest import make_psm_record
+
+    PsmWriter.write_partitioned(pa.Table.from_pylist([make_psm_record()]), old_dataset / "psm")
+    out = tmp_path / "new"
+
+    result = CliRunner().invoke(qpx_main, ["migrate", "--dataset", str(old_dataset), "--output-folder", str(out)])
+
+    assert result.exit_code != 0
+    assert "Partitioned psm" in result.output
+    assert not out.exists()
+
+
 def _lfq_feature(**values):
     return {**make_feature_record(intensities=[{"label": "LFQ", "intensity": 10.0}]), **values}
 
