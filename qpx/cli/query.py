@@ -19,6 +19,8 @@ import click
 
 from qpx.cli.renamed import DATASET_PATH, RenamedCommand
 from qpx.cli.resources import duckdb_resource_options
+from qpx.core.convert import unique_names
+from qpx.core.sql import sql_build
 from qpx.dataset import Dataset
 
 logger = logging.getLogger("qpx.cli.query")
@@ -244,10 +246,14 @@ def query_filter_cmd(**kwargs):
             col_list = [c.strip() for c in columns.split(",")]
             query = query.select(*col_list)
 
+        sql = query.query.build_sql()
         if limit is not None:
-            query = query.limit(limit)
+            # LIMIT ends the outer SELECT: it caps the rows of an unnest or aggregate in --columns too, and a
+            # SELECT * around the projection would have DuckDB number a repeated column, which then reads as no id.
+            # On a line of its own, a condition ending in a -- comment does not swallow it.
+            sql = sql_build("$sql\nLIMIT $n", sql=sql, n=str(int(limit)))
 
-        result = ds.sql(query.query.build_sql())
+        result = ds.sql(sql)
 
         if output:
             count = _write_output(result, output, output_format)
@@ -339,10 +345,8 @@ def query_head_cmd(
 
         if output_format == "table":
             click.echo(df.to_string(index=False))
-        elif output_format == "csv":
-            click.echo(df.to_csv(index=False))
-        elif output_format == "tsv":
-            click.echo(df.to_csv(index=False, sep="\t"))
+        elif output_format in ("csv", "tsv"):
+            click.echo(_csv(df, output_format))
 
         total = struct.count()
         click.echo(
@@ -393,7 +397,7 @@ def _json_records(names, rows) -> str:
         if isinstance(value, dict):
             keys = [key if isinstance(key, str) else text(key) for key in value]
             if len(set(keys)) < len(keys):
-                return {"key": plain(list(value)), "value": plain(list(value.values()))}
+                return {"key": plain(list(value)), "value": [cell(key, item) for key, item in zip(keys, value.values())]}
             return {key: cell(key, item) for key, item in zip(keys, value.values())}
         return value
 
@@ -404,7 +408,7 @@ def _json_records(names, rows) -> str:
             return [str(int(item)) if whole(item) else plain(item) for item in value]
         return plain(value)
 
-    keys = _unique_names(names)
+    keys = unique_names(names)
     records = [{key: cell(name, value) for key, name, value in zip(keys, names, row)} for row in rows]
     return json.dumps(
         records,
@@ -414,63 +418,50 @@ def _json_records(names, rows) -> str:
     )
 
 
-def _unique_names(names):
-    """Repeated column names numbered as in a DuckDB DataFrame: a, A_1, a_2; ASCII case does not tell names apart."""
-    from string import ascii_lowercase, ascii_uppercase
-
-    fold = str.maketrans(ascii_uppercase, ascii_lowercase)
-    used, unique_names = set(), []
-    for name in names:
-        unique, number = name, 0
-        while unique.translate(fold) in used:
-            number += 1
-            unique = f"{name}_{number}"
-        used.add(unique.translate(fold))
-        unique_names.append(unique)
-    return unique_names
-
-
 def _require_file_for_parquet(output: Optional[Path], fmt: str) -> None:
     """Parquet is written to a file only: stdout takes the text formats."""
     if fmt == "parquet" and output is None:
         raise click.UsageError("--output-format parquet needs --output")
 
 
-def _render(result, fmt: str):
-    """The query result as JSON text, or as an Arrow table with its repeated names numbered, and its row count.
+def _json(result):
+    """The query result as JSON text, made from the rows DuckDB fetches, and its row count."""
+    rows = result.fetchall()
+    return _json_records(result.columns, rows), len(rows)
 
-    JSON is made from the rows DuckDB fetches: through Arrow a time zone of a TIMETZ map key, or a UHUGEINT, is lost.
-    """
-    if fmt == "json":
-        rows = result.fetchall()
-        return _json_records(result.columns, rows), len(rows)
-    table = result.to_arrow()
-    return table.rename_columns(_unique_names(table.column_names)), table.num_rows
+
+def _csv(df, fmt: str, path: Optional[Path] = None):
+    """A DataFrame as CSV or TSV, written to *path* or returned: with every element of an array, and each float
+    with the digits that read back as it, where numpy shortens an array past 1,000 elements and floats to 8 digits."""
+    import numpy as np
+
+    with np.printoptions(threshold=sys.maxsize, floatmode="unique"):
+        return df.to_csv(path, index=False, sep="\t" if fmt == "tsv" else ",")
 
 
 def _write_output(result, path: Path, fmt: str) -> int:
     """Write a query result to a file in the requested format, and return its row count."""
-    data, count = _render(result, fmt)
     path.parent.mkdir(parents=True, exist_ok=True)
-
     if fmt == "parquet":
-        import pyarrow.parquet as pq
-
-        pq.write_table(data, str(path), compression="zstd")
-    elif fmt == "json":
-        path.write_text(data)
-    else:
-        _csv_frame(data).to_csv(path, index=False, sep="\t" if fmt == "tsv" else ",")
-    return count
+        try:
+            return result.to_parquet(path)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if fmt == "json":
+        text, count = _json(result)
+        path.write_text(text)
+        return count
+    df = result.to_df()
+    _csv(df, fmt, path)
+    return len(df)
 
 
 def _print_table(result, fmt: str) -> int:
     """Print a query result to stdout in the requested format, and return its row count."""
-    data, count = _render(result, fmt)
-    sys.stdout.write(data if fmt == "json" else _csv_frame(data).to_csv(index=False, sep="\t" if fmt == "tsv" else ","))
+    if fmt == "json":
+        text, count = _json(result)
+    else:
+        df = result.to_df()
+        text, count = _csv(df, fmt), len(df)
+    sys.stdout.write(text)
     return count
-
-
-def _csv_frame(table):
-    """The table as a DataFrame for CSV: an integer column with nulls stays integers, not floats."""
-    return table.to_pandas(integer_object_nulls=True)

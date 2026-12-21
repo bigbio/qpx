@@ -49,6 +49,31 @@ class QueryResult:
         """The result's column names, a repeated name as often as the query gives it."""
         return [] if self._relation is None else self._relation.columns
 
+    def to_parquet(self, path, compression: str = "zstd") -> int:
+        """Write as a Parquet file, repeated names numbered as in a DataFrame, and return the row count.
+
+        A fixed-size array is written as a list, and HUGEINT and UHUGEINT as DECIMAL(38, 0): a value of more
+        digits fails DuckDB's cast. An INTERVAL column is a duration of 30-day months and a UNION column of one
+        member that member, as a DataFrame gives them. A TIME WITH TIME ZONE, whose offset Arrow drops, a UNION
+        of several members, and an INTERVAL or UNION inside a list, array, map or struct raise ValueError: cast them.
+        """
+        import pyarrow.parquet as pq
+
+        table = pa.table({})
+        if self._relation is not None:
+            names = unique_names(self._relation.columns)
+            columns, durations = [], []
+            for index, (name, kind) in enumerate(zip(names, self._relation.types)):
+                expression, duration = _parquet_column(f"#{index + 1}", name, kind)
+                columns.append(f"{expression} AS {_quoted(name)}")
+                if duration:
+                    durations.append(index)
+            table = self._relation.project(", ".join(columns)).to_arrow_table()
+            for index in durations:
+                table = table.set_column(index, table.field(index).name, table.column(index).cast(pa.duration("us")))
+        pq.write_table(table, str(path), compression=compression)
+        return table.num_rows
+
     def to_polars(self):
         """Materialize as a Polars DataFrame."""
         import polars as pl
@@ -97,3 +122,63 @@ class QueryResult:
     def __iter__(self):
         """Iterate over rows."""
         return self._row_iter()
+
+
+def unique_names(names):
+    """Repeated column names numbered as in a DuckDB DataFrame: a, A_1, a_2; ASCII case does not tell names apart."""
+    from string import ascii_lowercase, ascii_uppercase
+
+    fold = str.maketrans(ascii_uppercase, ascii_lowercase)
+    used, numbered = set(), []
+    for name in names:
+        unique, number = name, 0
+        while unique.translate(fold) in used:
+            number += 1
+            unique = f"{name}_{number}"
+        used.add(unique.translate(fold))
+        numbered.append(unique)
+    return numbered
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _literal(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _parquet_column(expression: str, column: str, kind) -> tuple[str, bool]:
+    """The expression that gives a column of type *kind* as Parquet output writes it, and whether it holds the
+    microseconds of an INTERVAL, which Arrow then takes as a duration."""
+    if kind.id == "interval":
+        # A month is 30 days, as in a DataFrame; Arrow's own interval has nanoseconds, which overflow past 292 years.
+        return f"epoch_us({expression})", True
+    if kind.id == "union":
+        # The first child is the tag.
+        members = kind.children[1:]
+        if len(members) > 1:
+            raise ValueError(f"Parquet output cannot hold the {kind} of column {column}; cast it, as to VARCHAR")
+        name, member = members[0]
+        return _parquet_column(f"union_extract({expression}, {_literal(name)})", column, member)
+    cast, changed = _parquet_type(column, kind)
+    return (f"CAST({expression} AS {cast})" if changed else expression), False
+
+
+def _parquet_type(column: str, kind) -> tuple[str, bool]:
+    """The DuckDB type that Parquet output casts a value of type *kind* to, and whether it differs from *kind*."""
+    if kind.id in ("hugeint", "uhugeint"):
+        # Arrow takes either as a 128-bit decimal: a UHUGEINT above 2**127 comes back negative.
+        return "DECIMAL(38, 0)", True
+    if kind.id in ("time with time zone", "interval", "union"):
+        raise ValueError(f"Parquet output cannot hold the {kind} of column {column}; cast it, as to VARCHAR")
+    if kind.id not in ("list", "array", "map", "struct"):
+        return str(kind), False
+    # An array's children are its element type and its size.
+    children = [(name, _parquet_type(column, child)) for name, child in kind.children[: 1 if kind.id == "array" else None]]
+    changed = kind.id == "array" or any(child_changed for _, (_, child_changed) in children)
+    if kind.id in ("list", "array"):
+        return f"{children[0][1][0]}[]", changed
+    if kind.id == "map":
+        return f"MAP({children[0][1][0]}, {children[1][1][0]})", changed
+    return "STRUCT(" + ", ".join(f"{_quoted(name)} {cast}" for name, (cast, _) in children) + ")", changed
