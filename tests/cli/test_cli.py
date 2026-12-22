@@ -1,9 +1,13 @@
 """CLI command tests — convert, transform, query, info, validate, ontology."""
 
+import csv
+import io
 import json
 import re
 from datetime import timedelta
+from decimal import Decimal
 
+import duckdb
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -865,9 +869,9 @@ def test_query_json_writes_repeated_and_nested_ids_as_strings(tmp_path):
 
 
 def test_query_json_runs_the_statements_once(tmp_path):
-    """The statements before the query run once: the INSERT adds one row, not two."""
-    sql = "CREATE TABLE t (i INTEGER); INSERT INTO t VALUES (42); SELECT count(*) AS n FROM t"
-    assert _query_json(tmp_path, sql) == [{"n": 1}]
+    """The statements before the query run once: the INSERT adds one row, not two, also when a TIME_NS column is cast."""
+    sql = "CREATE TABLE t (i INTEGER); INSERT INTO t VALUES (42); SELECT count(*) AS n, TIME_NS '01:02:03.123456789' AS t FROM t"
+    assert _query_json(tmp_path, sql) == [{"n": 1, "t": "01:02:03.123456789"}]
 
 
 def _query(tmp_path, sql, fmt):
@@ -927,6 +931,115 @@ def test_query_csv_writes_every_element_and_digit_of_an_array(tmp_path, fmt):
     assert "[0.12345678901234568]" in text
 
 
+@pytest.mark.parametrize("fmt", ["csv", "tsv"])
+@pytest.mark.parametrize("to_file", [True, False], ids=["file", "stdout"])
+def test_query_csv_keeps_every_digit_of_a_bigint_sum(tmp_path, fmt, to_file):
+    """A sum of BIGINT is a HUGEINT, which a DataFrame holds as a float: 2**53 + 1 was written as 9007199254740992.0."""
+    sql = "SELECT sum(x) AS total FROM (VALUES (9007199254740992::BIGINT), (1::BIGINT)) t(x)"
+    if to_file:
+        text = _query(tmp_path, sql, fmt)
+    else:
+        pq.write_table(pa.table({"psm_id": pa.array([1], pa.int64())}), tmp_path / "x.psm.parquet")
+        result = CliRunner().invoke(qpx_main, ["query", "sql", "--dataset", str(tmp_path), "--sql", sql, "--output-format", fmt])
+        assert result.exit_code == 0, result.output
+        text = result.stdout
+    assert "total\n9007199254740993\n" in text
+
+
+def test_query_head_csv_keeps_every_digit_of_a_hugeint(tmp_path):
+    """query head writes CSV as query sql does."""
+    pq.write_table(pa.table({"psm_id": pa.array([9007199254740993], pa.int64())}), tmp_path / "x.psm.parquet")
+    result = CliRunner().invoke(
+        qpx_main,
+        ["query", "head", "--dataset", str(tmp_path), "--view", "psm", "--columns", "psm_id::HUGEINT AS h"]
+        + ["--output-format", "csv"],
+    )
+    assert result.exit_code == 0, result.output
+    assert "h\n9007199254740993\n" in result.stdout
+
+
+@pytest.mark.parametrize("fmt", ["csv", "tsv"])
+def test_query_csv_writes_wide_numbers_as_duckdb_text(tmp_path, fmt):
+    """A HUGEINT, UHUGEINT or DECIMAL, and a list of them, is DuckDB's text of it, where a DataFrame rounded it to a
+    float or refused a UHUGEINT."""
+    sql = (
+        "SELECT 9007199254740993::HUGEINT AS feature_id, 340282366920938463463374607431768211455::UHUGEINT AS u, "
+        "12345678901234567890.12::DECIMAL(38, 2) AS d, [9007199254740993::HUGEINT, NULL] AS l, NULL::HUGEINT AS n, 3 AS i"
+    )
+    rows = list(csv.reader(io.StringIO(_query(tmp_path, sql, fmt)), delimiter="\t" if fmt == "tsv" else ","))
+    assert rows == [
+        ["feature_id", "u", "d", "l", "n", "i"],
+        ["9007199254740993", "340282366920938463463374607431768211455", "12345678901234567890.12"]
+        + ["[9007199254740993, NULL]", "", "3"],
+    ]
+
+
+def test_query_csv_writes_nanoseconds_bits_and_bignums_as_duckdb_text(tmp_path):
+    """A BIGNUM, TIME_NS, BIT or TIMETZ, and a list of them, a TIME_NS or TIMESTAMP_NS in a struct, map or union, and a
+    BIGNUM map key, is DuckDB's text of it, where a DataFrame refused a BIGNUM or TIMETZ, kept microseconds and wrote a
+    BIT's bytes."""
+    sql = (
+        "SELECT 123456789012345678901234567890123456789::BIGNUM AS big, [TIME_NS '03:04:05.123456789'] AS t, "
+        "'101'::BIT AS b, TIMETZ '03:04:05+04' AS tz, {'s': TIMESTAMP_NS '2026-01-01 01:01:01.123456789', 'd': 1.5} AS st, "
+        "map(['k'], [TIME_NS '03:04:05.000000001']) AS m, union_value(u := TIME_NS '03:04:05.123456789') AS un, "
+        "map([5::BIGNUM], [1]) AS bk"
+    )
+    rows = list(csv.reader(io.StringIO(_query(tmp_path, sql, "csv"))))
+    assert rows[1] == [
+        "123456789012345678901234567890123456789",
+        "['03:04:05.123456789']",
+        "101",
+        "03:04:05+04",
+        "{'s': '2026-01-01 01:01:01.123456789', 'd': Decimal('1.5')}",
+        "{'k': '03:04:05.000000001'}",
+        "03:04:05.123456789",
+        "{'5': 1}",
+    ]
+
+
+def test_query_json_writes_decimals_in_their_own_digits_and_nanoseconds_as_text(tmp_path):
+    """A decimal is a number of its digits, where a float rounded it past 15 to 17, and whole when its value is, an id
+    too; a TIME_NS or TIMESTAMP_NS is DuckDB's text of it, where Python kept microseconds, and keys that differed in
+    their nanoseconds only stay apart. A TIME_NS or BIGNUM map key, which stopped it, is text too, as is a union key of
+    one member; a union of several members in a map key, also in a list or in the values of a map in it, stays as it
+    was, as text it would equal the other key, and is text in a map value."""
+    sql = (
+        "SELECT 12345678901234567890.12::DECIMAL(38, 2) AS d, 9007199254740993.00::DECIMAL(38, 2) AS w, 0.10 AS t, "
+        "0.00000001::DECIMAL(18, 8) AS e, 5.00::DECIMAL(10, 2) AS feature_id, TIME_NS '03:04:05.123456789' AS tn, "
+        "[TIMESTAMP_NS '2026-01-01 01:01:01.123456789'] AS ts, "
+        "map([TIMESTAMP_NS '2026-01-01 01:01:01.000000001', TIMESTAMP_NS '2026-01-01 01:01:01.000000002'], [1, 2]) AS k, "
+        "map([union_value(t := TIMESTAMP_NS '2026-01-01 01:01:01.123456789')::UNION(t TIMESTAMP_NS, s VARCHAR), "
+        "union_value(s := '2026-01-01 01:01:01.123456789')], [1, 2]) AS uk, "
+        "map([TIME_NS '03:04:05'], [1]) AS tk, map([5::BIGNUM], [2]) AS bk, "
+        "map([union_value(t := TIMESTAMP_NS '2026-01-01 00:00:00.000000001'), "
+        "union_value(t := TIMESTAMP_NS '2026-01-01 00:00:00.000000002')], [1, 2]) AS ok, "
+        "map([[union_value(t := TIME_NS '01:02:03.123456789')::UNION(t TIME_NS, s VARCHAR)], "
+        "[union_value(s := '01:02:03.123456789')]], [1, 2]) AS lk, map([[map(['k'], [u])]], [u]) AS mk "
+        "FROM (SELECT union_value(t := TIME_NS '01:02:03.123456789')::UNION(t TIME_NS, s VARCHAR) AS u)"
+    )
+    text = _query(tmp_path, sql, "json")
+    assert '"d": 12345678901234567890.12,' in text and '"w": 9007199254740993,' in text
+    assert '"t": 0.10,' in text and '"e": 1E-8,' in text
+    assert json.loads(text, parse_float=Decimal) == [
+        {
+            "d": Decimal("12345678901234567890.12"),
+            "w": 9007199254740993,
+            "t": Decimal("0.10"),
+            "e": Decimal("1E-8"),
+            "feature_id": "5",
+            "tn": "03:04:05.123456789",
+            "ts": ["2026-01-01 01:01:01.123456789"],
+            "k": {"2026-01-01 01:01:01.000000001": 1, "2026-01-01 01:01:01.000000002": 2},
+            "uk": {"2026-01-01 01:01:01.123456": 1, "2026-01-01 01:01:01.123456789": 2},
+            "tk": {"03:04:05": 1},
+            "bk": {"5": 2},
+            "ok": {"2026-01-01 00:00:00.000000001": 1, "2026-01-01 00:00:00.000000002": 2},
+            "lk": {"key": [["01:02:03.123456"], ["01:02:03.123456789"]], "value": [1, 2]},
+            "mk": {"key": [[{"k": "01:02:03.123456"}]], "value": ["01:02:03.123456789"]},
+        }
+    ]
+
+
 def test_query_filter_limits_the_rows_of_a_condition_ending_in_a_comment(tmp_path):
     """A -- comment at the end of the condition does not comment out the limit."""
     dataset = tmp_path / "ds"
@@ -965,6 +1078,54 @@ def test_query_parquet_writes_the_types_parquet_lacks_as_pandas_did(tmp_path):
     ]
 
 
+def test_query_parquet_writes_bignums_as_decimals_and_bits_as_text(tmp_path):
+    """A BIGNUM of up to 38 digits is a DECIMAL(38, 0), in a list, struct or union too, and a BIT its 0s and 1s, where
+    Arrow took either as bytes."""
+    sql = (
+        "SELECT repeat('9', 38)::BIGNUM AS b, [('-' || repeat('9', 38))::BIGNUM, NULL] AS l, {'f': 5::BIGNUM} AS s, "
+        "union_value(u := 7::BIGNUM) AS u, '00101'::BIT AS bit"
+    )
+    table = _query(tmp_path, sql, "parquet")
+    assert table.schema.field("b").type == pa.decimal128(38, 0)
+    assert table.schema.field("bit").type == pa.string()
+    nines = "9" * 38
+    assert table.to_pylist() == [
+        {"b": Decimal(nines), "l": [Decimal(f"-{nines}"), None], "s": {"f": Decimal(5)}, "u": Decimal(7), "bit": "00101"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["repeat('9', 39)::BIGNUM", "ROW(340282366920938463463374607431768211455::UHUGEINT)"],
+    ids=["bignum", "uhugeint-in-a-row"],
+)
+def test_query_parquet_stops_on_a_number_of_more_than_38_digits(tmp_path, value):
+    """A BIGNUM or UHUGEINT of 39 digits, in a ROW() too, does not fit DECIMAL(38, 0), where Arrow wrote the UHUGEINT
+    of a ROW() back as -1; on DuckDB 1.5, where a ROW() has unnamed fields, it is not cast."""
+    result = _query(tmp_path, f"SELECT {value} AS v", "parquet")
+    if value.startswith("ROW") and duckdb.sql("SELECT ROW(1) AS r").types[0].id != "tuple":
+        assert "of column v; cast it" in result.output
+    else:
+        assert "to DECIMAL(38,0)" in str(result.exception)
+
+
+def test_query_writes_a_row_of_unnamed_fields(tmp_path):
+    """A ROW() keeps the nanoseconds of its fields and writes a BIT and BIGNUM in it to Parquet where SQL names its
+    type, a TUPLE on DuckDB 2.0; a struct of unnamed fields, which it is on DuckDB 1.5, stays as it was in JSON, beside
+    a named field too, and stops Parquet output."""
+    named = duckdb.sql("SELECT ROW(1) AS r").types[0].id == "tuple"
+    seconds = "01:02:03.123456789" if named else "01:02:03.123456"
+    for folder in ("json", "parquet"):
+        (tmp_path / folder).mkdir()
+    sql = "SELECT ROW(TIME_NS '01:02:03.123456789', 2) AS r, {'t': TIME_NS '01:02:03.123456789', 'r': ROW(1, 2)} AS s"
+    assert _query_json(tmp_path / "json", sql) == [{"r": [seconds, 2], "s": {"t": seconds, "r": [1, 2]}}]
+    written = _query(tmp_path / "parquet", "SELECT ROW('101'::BIT, 5::BIGNUM) AS r", "parquet")
+    if named:
+        assert written.to_pylist() == [{"r": {"element1": "101", "element2": Decimal(5)}}]
+    else:
+        assert "of column r; cast it" in written.output
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -992,9 +1153,13 @@ def test_query_parquet_stops_on_an_integer_of_more_than_38_digits_in_a_union(tmp
 
 @pytest.mark.parametrize("fmt", ["csv", "parquet"])
 def test_query_csv_and_parquet_run_the_statements_once(tmp_path, fmt):
-    """The statements before the query run once: the INSERT adds one row, not two."""
-    output = _query(tmp_path, "CREATE TABLE t (i INTEGER); INSERT INTO t VALUES (42); SELECT count(*) AS n FROM t", fmt)
-    assert (output.to_pylist() if fmt == "parquet" else output) == ([{"n": 1}] if fmt == "parquet" else "n\n1\n")
+    """The statements before the query run once: the INSERT adds one row, not two, also when the sum, a HUGEINT,
+    has the result projected, its repeated name numbered."""
+    sql = "CREATE TABLE t (i INTEGER); INSERT INTO t VALUES (42); SELECT count(*) AS n, sum(i) AS N FROM t"
+    output = _query(tmp_path, sql, fmt)
+    assert (output.to_pylist() if fmt == "parquet" else output) == (
+        [{"n": 1, "N_1": 42}] if fmt == "parquet" else "n,N_1\n1,42\n"
+    )
 
 
 def test_query_numbers_repeated_names_in_any_ascii_case_as_duckdb_does():

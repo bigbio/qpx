@@ -272,6 +272,27 @@ def test_query_result(feature_parquet):
         engine.close()
 
 
+def test_fetchall_exact_reads_the_rows_once_as_fetchall_does():
+    """A TIME_NS keeps its nanoseconds as text; the rows are read once, those left after fetchone() are fetchall()'s,
+    and rows that failed to come are still there."""
+    connection = duckdb.connect()
+    sql = "SELECT i, TIME_NS '01:02:03.123456789' AS t FROM range(2) r(i)"
+    result = QueryResult(connection, sql)
+    assert result.fetchall_exact() == [(0, "01:02:03.123456789"), (1, "01:02:03.123456789")]
+    assert (result.fetchall_exact(), result.fetchall(), result.fetchone()) == ([], [], None)
+    partial = QueryResult(connection, sql)
+    assert partial.fetchone()[0] == 0
+    assert [i for i, _ in partial.fetchall_exact()] == [1]
+    assert partial.fetchall_exact() == []
+    # Rows that failed to come are not read.
+    connection.sql("CREATE TABLE t AS SELECT 'bad' AS v")
+    failed = QueryResult(connection, "SELECT v::INTEGER AS v, TIME_NS '00:00:00.000000001' AS t FROM t")
+    with pytest.raises(duckdb.ConversionException):
+        failed.fetchall_exact()
+    connection.sql("UPDATE t SET v = '42'")
+    assert failed.fetchall_exact() == [(42, "00:00:00.000000001")]
+
+
 def test_parquet_io(feature_parquet, dataset_parquet):
     """Parquet I/O: read_metadata, read_schema, row_count."""
     meta = read_parquet_metadata(feature_parquet)

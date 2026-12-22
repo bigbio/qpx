@@ -10,6 +10,7 @@ Subcommands:
     qpxc query head    — Show first N rows of a structure
 """
 
+import io
 import logging
 import sys
 from pathlib import Path
@@ -341,16 +342,18 @@ def query_head_cmd(
             col_list = [c.strip() for c in columns.split(",")]
             query = query.select(*col_list)
 
-        df = query.to_df()
-
         if output_format == "table":
+            df = query.to_df()
+            shown = len(df)
             click.echo(df.to_string(index=False))
-        elif output_format in ("csv", "tsv"):
-            click.echo(_csv(df, output_format))
+        else:
+            text = io.StringIO()
+            shown = ds.sql(query.query.build_sql()).to_csv(text, _separator(output_format))
+            click.echo(text.getvalue())
 
         total = struct.count()
         click.echo(
-            f"\n--- Showing {len(df)} of {total} rows in {structure} ---",
+            f"\n--- Showing {shown} of {total} rows in {structure} ---",
             err=True,
         )
 
@@ -368,18 +371,28 @@ def _json_records(names, rows) -> str:
     field as strings, also those of a repeated column numbered ``feature_id_1``. A float keeps every
     digit, and NaN and infinities, which JSON cannot hold, become null. Other
     values take the Python form DuckDB gives them, as a DataFrame did: a map is
-    an object, its keys as text, and a decimal is a number, whole when its scale
-    is 0. A map whose keys repeat as text keeps its keys and values, as DuckDB
-    gives a map with list keys.
+    an object, its keys as text, and a decimal is a number of its own digits,
+    which a float rounds past 15 to 17, whole when its value is. A map whose
+    keys repeat as text keeps its keys and values, as DuckDB gives a map with
+    list keys.
     """
     import json
     import math
+    import re
+    import uuid
     from decimal import Decimal
+
+    # json writes a float, so a decimal goes in as a placeholder string that its digits replace.
+    token, decimals = uuid.uuid4().hex, []
 
     def whole(value):
         return (isinstance(value, int) and not isinstance(value, bool)) or (
-            isinstance(value, Decimal) and value.as_tuple().exponent >= 0
+            isinstance(value, Decimal) and value == value.to_integral_value()
         )
+
+    def digits(value):
+        decimals.append(str(value))
+        return f"{token}{len(decimals) - 1}"
 
     def text(value):
         # A map key, or a value JSON has no type for: bytes as UTF-8, a date or time in ISO format as a value.
@@ -391,7 +404,7 @@ def _json_records(names, rows) -> str:
         if isinstance(value, float):
             return value if math.isfinite(value) else None
         if isinstance(value, Decimal):
-            return int(value) if whole(value) else float(value)
+            return int(value) if whole(value) else digits(value)
         if isinstance(value, (list, tuple)):
             return [plain(item) for item in value]
         if isinstance(value, dict):
@@ -410,12 +423,13 @@ def _json_records(names, rows) -> str:
 
     keys = unique_names(names)
     records = [{key: cell(name, value) for key, name, value in zip(keys, names, row)} for row in rows]
-    return json.dumps(
+    written = json.dumps(
         records,
         indent=2,
         allow_nan=False,
         default=lambda value: value.isoformat() if hasattr(value, "isoformat") else text(value),
     )
+    return re.sub(f'"{token}(\\d+)"', lambda match: decimals[int(match.group(1))], written) if decimals else written
 
 
 def _require_file_for_parquet(output: Optional[Path], fmt: str) -> None:
@@ -426,17 +440,12 @@ def _require_file_for_parquet(output: Optional[Path], fmt: str) -> None:
 
 def _json(result):
     """The query result as JSON text, made from the rows DuckDB fetches, and its row count."""
-    rows = result.fetchall()
+    rows = result.fetchall_exact()
     return _json_records(result.columns, rows), len(rows)
 
 
-def _csv(df, fmt: str, path: Optional[Path] = None):
-    """A DataFrame as CSV or TSV, written to *path* or returned: with every element of an array, and each float
-    with the digits that read back as it, where numpy shortens an array past 1,000 elements and floats to 8 digits."""
-    import numpy as np
-
-    with np.printoptions(threshold=sys.maxsize, floatmode="unique"):
-        return df.to_csv(path, index=False, sep="\t" if fmt == "tsv" else ",")
+def _separator(fmt: str) -> str:
+    return "\t" if fmt == "tsv" else ","
 
 
 def _write_output(result, path: Path, fmt: str) -> int:
@@ -451,17 +460,13 @@ def _write_output(result, path: Path, fmt: str) -> int:
         text, count = _json(result)
         path.write_text(text)
         return count
-    df = result.to_df()
-    _csv(df, fmt, path)
-    return len(df)
+    return result.to_csv(path, _separator(fmt))
 
 
 def _print_table(result, fmt: str) -> int:
     """Print a query result to stdout in the requested format, and return its row count."""
-    if fmt == "json":
-        text, count = _json(result)
-    else:
-        df = result.to_df()
-        text, count = _csv(df, fmt), len(df)
+    if fmt != "json":
+        return result.to_csv(sys.stdout, _separator(fmt))
+    text, count = _json(result)
     sys.stdout.write(text)
     return count
