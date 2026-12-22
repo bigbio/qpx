@@ -190,3 +190,25 @@ def test_datasets_are_read_and_merged(tmp_path, s3):
     footers = [table.schema.metadata.get(b"qpx.unique_definition") for table in merged]
     assert [table["run_file_name"].to_pylist() for table in merged] == [["a"], ["b"]]
     assert footers == [b"1.4", None]
+
+
+@pytest.mark.parametrize(
+    ("bucket", "prefix", "error"),
+    [
+        ("bucket", None, None),
+        ("bucket", "x", None),
+        ("bucket", "x[1]", None),
+        ("denied", None, 403),
+        ("denied", "x", 403),
+        ("other", None, 404),
+        ("other", "x[1]", 404),
+    ],
+)
+def test_a_view_that_cannot_be_read_is_not_taken_for_one_that_is_missing(tmp_path, s3, bucket, prefix, error):
+    """DuckDB raises an IOException for both; the view that the dataset does not have is not reported."""
+    (tmp_path / "bucket").mkdir()
+    with Dataset(f"s3://{bucket}/dataset/", structures=["feature"], file_prefix=prefix, s3_config=s3) as dataset:
+        assert not dataset.available_structures
+        reasons = dataset.skipped_structures
+        assert list(reasons) == (["feature"] if error else [])
+        assert all(f"HTTP {error}" in reason for reason in reasons.values())

@@ -228,11 +228,13 @@ class Dataset(_OptionalViews, _DatasetValidationMixin, _DatasetQueryMixin, _Data
                 )
                 _log.warning("Skipping incompatible structure '%s': %s", name, exc)
                 self._skipped[name] = str(exc)
-            except (FileNotFoundError, duckdb.IOException):
-                pass  # Structure not present in S3
             except (OSError, ValueError, duckdb.Error) as exc:
-                _log.warning("Failed to register '%s' from S3: %s", name, exc)
-                self._skipped[name] = str(exc)
+                # A structure that S3 does not have: no file matches, or the one at a path without a glob character, which
+                # DuckDB asks for without a listing, is not found.
+                missing = literal_path(s3_glob) == s3_glob and getattr(exc, "status_code", None) == 404
+                if not missing and "No files found that match the pattern" not in str(exc):
+                    _log.warning("Failed to register '%s' from S3: %s", name, exc)
+                    self._skipped[name] = str(exc)
 
     def _discover_local(self, requested: list[str] | None):
         """Register structures from local filesystem.
@@ -348,7 +350,7 @@ class Dataset(_OptionalViews, _DatasetValidationMixin, _DatasetQueryMixin, _Data
 
     @property
     def skipped_structures(self) -> dict[str, str]:
-        """Structures whose files are present but could not be read (an older layout, a corrupt file), with the reason."""
+        """Structures that could not be read (an older layout, a corrupt file, S3 refusing access), with the reason."""
         return dict(self._skipped)
 
     @property
