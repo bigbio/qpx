@@ -23,6 +23,7 @@ from qpx.converters.channel_labels import normalize_label, read_sdrf_labels
 from qpx.core.engine import TempFile, memory_limit_bytes, set_command_resources
 from qpx.core.lazy_pandas import pd
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
+from qpx.core.query import _escape_sql_string
 from qpx.core.sql import escape_path, sql_build, validate_identifier
 from qpx.writers.parallel_parquet import parquet_writer
 
@@ -150,7 +151,7 @@ def _copy_tsv(conn: duckdb.DuckDBPyConnection, path: str, copy: str) -> None:
             sql_build(
                 "COPY (SELECT * FROM $source)) TO '$copy' (FORMAT parquet, PRESERVE_ORDER true)",
                 source=source,
-                copy=escape_path(copy),
+                copy=_escape_sql_string(copy),
             )
         )
     finally:

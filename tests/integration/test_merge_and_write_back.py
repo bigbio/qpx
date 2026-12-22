@@ -868,6 +868,25 @@ class TestWritePartitioned:
         with qpx.open_dataset(str(root)) as ds:
             assert set(ds.feature.to_df()["run_file_name"]) == {run}
 
+    @pytest.mark.parametrize("partitioned", [False, True])
+    def test_a_folder_name_with_glob_characters_is_read_as_it_is(self, tmp_path, partitioned):
+        """Opened and merged, "run [1]" gives its own rows and footer, not those of "run 1" beside it, which it matches as a glob."""
+        for folder, run in (("run [1]", "run_a"), ("run 1", "run_b")):
+            table = self._table(tmp_path, runs=(run,))
+            if run == "run_b":
+                table = table.replace_schema_metadata(None)
+            if partitioned:
+                FeatureWriter.write_partitioned(table, tmp_path / folder / "feature")
+            else:
+                (tmp_path / folder).mkdir()
+                pq.write_table(table, tmp_path / folder / "x.feature.parquet")
+        with qpx.open_dataset(str(tmp_path / "run [1]")) as dataset, qpx.DatasetCollection([dataset]) as collection:
+            assert set(dataset.feature.to_df()["run_file_name"]) == {"run_a"}
+            collection.merge(tmp_path / "merged", structures=["feature"])
+        merged = pq.read_table(tmp_path / "merged" / "merged.feature.parquet")
+        assert merged["run_file_name"].to_pylist() == ["run_a", "run_a"]
+        assert merged.schema.metadata[b"identity_composite"] == b"peptidoform,charge,run_file_name"
+
 
 def test_merge_warns_when_pg_quantities_differ(dataset_dir, tmp_path, caplog):
     def with_method(name, accession, method):

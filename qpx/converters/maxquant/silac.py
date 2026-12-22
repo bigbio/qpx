@@ -9,7 +9,7 @@ import duckdb
 
 from qpx.converters.channel_labels import silac_labels
 from qpx.converters.maxquant.constants import MQ_LABEL_LETTERS
-from qpx.core.sql import sql_build
+from qpx.core.sql import literal_path, sql_build
 
 # MaxQuant's whole-multiplet ratio columns: "Ratio H/L".
 _RATIO_COLUMN = re.compile(r"Ratio ([LMH])/([LMH])")
@@ -78,7 +78,7 @@ def identified_states(conn: duckdb.DuckDBPyConnection, columns: set[str], eviden
             'SELECT TRY_CAST("Evidence ID" AS BIGINT), TRY_CAST("Labeling state" AS INTEGER)'
             " FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)"
         )
-        params.append(str(msms_path))
+        params.append(literal_path(msms_path))
     rows = conn.execute(
         sql_build(
             "SELECT id, LIST(DISTINCT state) FROM ($sources) WHERE state >= 0 GROUP BY id",

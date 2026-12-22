@@ -16,8 +16,8 @@ import pyarrow as pa
 
 from qpx._version import __version__
 from qpx.core.data.schema import SOURCE_DATASET_COLUMN
-from qpx.core.parquet_io import file_footers, footer_kind
-from qpx.core.sql import sql_build, validate_identifier
+from qpx.core.parquet_io import file_footers, footer_kind, partition_glob
+from qpx.core.sql import literal_path, sql_build, validate_identifier
 from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
 from qpx.version import UNIQUE_DEFINITION_FOOTER_KEY, unique_definition_footer
 from qpx.writers.xic import XIC_FOOTER_KEYS
@@ -397,7 +397,9 @@ class _Merge:
     def _footers(self, name: str, index: int) -> dict[str, dict[bytes, bytes]]:
         """The footer of each file of a source's view, with the definition of ``unique`` its rows have."""
         paths = getattr(self._datasets[index], name).file_paths
-        files = ", ".join(_literal(f"{path}/**/*.parquet" if Path(path).is_dir() else str(path)) for path in paths)
+        if not str(paths[0]).startswith("s3://"):  # Those are globs already.
+            paths = [partition_glob(path) if Path(path).is_dir() else literal_path(path) for path in paths]
+        files = ", ".join(map(_literal, paths))
         columns = self._columns(name, index)
         return {
             file: footer | unique_definition_footer(columns, footer)

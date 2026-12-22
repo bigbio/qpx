@@ -12,6 +12,8 @@ from pathlib import Path
 
 import duckdb
 
+from qpx.core.parquet_io import partition_glob
+from qpx.core.query import _escape_sql_string
 from qpx.core.sql import escape_path, sql_build, validate_identifier, validate_table
 from qpx.core.struct_lists import STRUCT_LIST_COLUMNS, field_nulls, footer_layouts, is_struct, layout_groups, restore_items
 
@@ -191,7 +193,7 @@ def _set_resources(
     threads = threads or _command_resources.get("threads")
     temp_directory = temp_directory or _command_resources.get("temp_directory")
     if temp_directory:
-        conn.execute(sql_build("SET temp_directory='$path'", path=escape_path(str(temp_directory))))
+        conn.execute(sql_build("SET temp_directory='$path'", path=_escape_sql_string(str(temp_directory))))
     if memory_limit is not None:
         conn.execute(
             sql_build(
@@ -380,7 +382,7 @@ class DuckDBEngine:
         shards are: read with the types of the first file, a value another file
         stores as ``DOUBLE`` would read as that file's ``FLOAT``.
         """
-        paths = [escape_path(path) for path in files or [str(Path(directory) / "**" / "*.parquet")]]
+        paths = [escape_path(path) for path in files] if files else [_escape_sql_string(partition_glob(directory))]
         hive_types = ", hive_types={'run_file_name': 'VARCHAR'}" if next(Path(directory).rglob("run_file_name=*"), None) else ""
         self._create_view(
             name,
@@ -390,7 +392,7 @@ class DuckDBEngine:
 
     def register_s3_parquet(self, name: str, s3_path: str) -> None:
         """Register an S3 Parquet file, or the files of a glob, as a DuckDB view."""
-        path = sql_build("'$path'", path=escape_path(s3_path))
+        path = sql_build("'$path'", path=_escape_sql_string(s3_path))
         self._create_view(name, path, ", union_by_name=true", one_file=not _GLOB_CHARACTERS.search(s3_path))
 
     def register_view(self, name: str, sql: str) -> None:

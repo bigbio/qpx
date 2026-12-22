@@ -12,7 +12,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from qpx.core.engine import create_connection
-from qpx.core.sql import sql_build, validate_identifier
+from qpx.core.sql import escape_path, sql_build, validate_identifier
 from qpx.transforms.mantissa import MANTISSA_BITS, MANTISSA_BITS_FOOTER_KEY, mantissa_footer, round_table, rounding_plan
 from qpx.transforms.protein_properties import rewritten_schema
 from qpx.writers.base import _cast_column
@@ -64,7 +64,7 @@ def _sortable(field: pa.Field) -> bool:
 
 
 def _quoted(path: Path) -> str:
-    return "'" + str(path).replace("'", "''") + "'"
+    return f"'{escape_path(path)}'"
 
 
 def _holds_values(con, source: Path, column: str, is_list: bool) -> bool:

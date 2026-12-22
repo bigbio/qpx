@@ -10,7 +10,7 @@ from qpx.core.convert import QueryResult
 from qpx.core.data.identity import derive_id
 from qpx.core.query import _escape_sql_string
 from qpx.core.sample_sql import feature_sample_ctes, pg_sample_ctes
-from qpx.core.sql import escape_path, sql_build
+from qpx.core.sql import sql_build
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -585,7 +585,7 @@ class _DatasetQueryMixin:
             ) TO '$out_path' (FORMAT PARQUET)""",
             keys=", ".join(keys),
             aggregate=aggregate,
-            out_path=escape_path(str(output_path)),
+            out_path=_escape_sql_string(str(output_path)),
         )
         self._engine.execute(pivot_sql)
         self._engine.execute("DROP VIEW _matrix_source")

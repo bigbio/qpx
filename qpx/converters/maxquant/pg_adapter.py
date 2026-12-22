@@ -30,6 +30,7 @@ from qpx.converters.maxquant.silac import multiplet_labels, ratio_columns, ratio
 from qpx.converters.maxquant.sites import convert_sites_file
 from qpx.converters.utils import mq_flag_to_bool, safe_float
 from qpx.core.lazy_pandas import pd
+from qpx.core.sql import literal_path
 from qpx.writers.pg import PgWriter
 
 logger = logging.getLogger(__name__)
@@ -263,7 +264,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         self._conn.execute(
             "CREATE TABLE protein_groups AS SELECT * FROM read_csv_auto($1,"
             " delim='\\t', header=true, auto_detect=true, null_padding=true)",
-            [path],
+            [literal_path(path)],
         )
         count = self._conn.execute("SELECT COUNT(*) FROM protein_groups").fetchall()[0][0]
         self.logger.info("Loaded %s MaxQuant protein groups", f"{count:,}")
@@ -289,7 +290,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         """
         if not evidence_path:
             return {}
-        return self._experiment_runs(READ_RUN_TABLE, [evidence_path])
+        return self._experiment_runs(READ_RUN_TABLE, [literal_path(evidence_path)])
 
     def _lookup_runs(self, experiment: str) -> list[str] | None:
         """Resolve an Experiment token to its member run files, or ``None``.

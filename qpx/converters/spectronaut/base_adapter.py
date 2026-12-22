@@ -19,7 +19,7 @@ from qpx.converters.spectronaut.report_layout import (
     unavailable_views,
 )
 from qpx.core.engine import TempFile
-from qpx.core.sql import escape_path, sql_build, validate_identifier
+from qpx.core.sql import escape_path, literal_path, sql_build, validate_identifier
 
 # Characters read from the start of a TSV report to tell UTF-8 from Windows-1252, in which
 # Spectronaut 15 writes the dash of every EG.Label (byte 0x97).
@@ -166,7 +166,9 @@ class SpectronautBaseAdapter(BaseConverter):
             else "read_csv(?, delim='\t', header=true, all_varchar=true, null_padding=true)"
         )
         self.logger.info("Melting Spectronaut pivot report: %d runs", len(pivot_columns(header)))
-        self._conn.execute(sql_build("CREATE TEMP TABLE report_pivot AS SELECT * FROM $reader", reader=reader), [path])
+        self._conn.execute(
+            sql_build("CREATE TEMP TABLE report_pivot AS SELECT * FROM $reader", reader=reader), [literal_path(path)]
+        )
         self._conn.execute(sql_build("CREATE TEMP TABLE report AS $query", query=melted_report_sql(header, "report_pivot")))
         self._conn.execute("DROP TABLE report_pivot")
 

@@ -29,7 +29,7 @@ from qpx.converters.ptm import compute_precursor_mz
 from qpx.converters.utils import canonical_accession, mq_flag_to_bool, safe_float
 from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
-from qpx.core.sql import sql_build
+from qpx.core.sql import literal_path, sql_build
 
 # Reads evidence.txt or msms.txt ($1), whose run names are text even when all are numbers, as 10E1 and 11E1 are.
 READ_RUN_TABLE = "read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true, types={'Raw file': 'VARCHAR'})"
@@ -203,7 +203,7 @@ class MaxQuantBaseAdapter(BaseConverter):
         with self._conn.cursor() as conn:
             df = conn.execute(
                 "SELECT * FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
-                [protein_groups_path],
+                [literal_path(protein_groups_path)],
             ).df()
         self._require_protein_ids(df.columns, protein_groups_path)
         acc_col, qval_col, gene_col = self._detect_pg_columns(df)
@@ -230,7 +230,7 @@ class MaxQuantBaseAdapter(BaseConverter):
         with self._conn.cursor() as conn:
             rows = conn.execute(
                 "SELECT id FROM read_csv($1, delim='\t', header=true, all_varchar=true) WHERE \"Unique (Proteins)\" = 'no'",
-                [str(peptides_path)],
+                [literal_path(peptides_path)],
             ).fetchall()
         return frozenset(int(peptide_id) for (peptide_id,) in rows)
 

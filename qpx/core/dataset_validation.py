@@ -241,7 +241,7 @@ class _DatasetValidationMixin:
         self._check_cross_references(results, present, semantic=semantic, strict=strict)
         if structures is None and not self._is_s3:
             for view in ("ae", "de"):
-                for path in sorted(Path(self.path).glob(f"{self._file_prefix or '*'}.{view}.h5ad")):
+                for path in sorted(Path(self.path).glob(self._file_glob(f".{view}.h5ad"))):
                     results[view] = validate_anndata_view(path, view)
         return results
 

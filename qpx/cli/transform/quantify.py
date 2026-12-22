@@ -294,8 +294,7 @@ def _qpx_feature_to_peptide_df(feature_path: Path, sdrf_path: Optional[Path] = N
     import pyarrow.parquet as pq
 
     from qpx.core.engine import create_connection
-    from qpx.core.query import _escape_sql_string
-    from qpx.core.sql import sql_build
+    from qpx.core.sql import escape_path, sql_build
     from qpx.version import check_feature_schema_compatible
 
     paths, partitioned = _feature_files(feature_path)
@@ -305,7 +304,7 @@ def _qpx_feature_to_peptide_df(feature_path: Path, sdrf_path: Optional[Path] = N
     check_feature_schema_compatible(schema, feature_path)
     query = sql_build(
         _PEPTIDE_ENTRIES_SQL,
-        files="[" + ", ".join(f"'{_escape_sql_string(str(path))}'" for path in paths) + "]",
+        files="[" + ", ".join(f"'{escape_path(path)}'" for path in paths) + "]",
         hive=", hive_partitioning=true, hive_types={'run_file_name': 'VARCHAR'}" if partitioned else "",
         target_only="AND NOT coalesce(is_decoy, false)" if "is_decoy" in schema.names else "",
     )

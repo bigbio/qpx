@@ -14,6 +14,7 @@ import pyarrow.parquet as pq
 from qpx.converters.diann.constants import to_proforma
 from qpx.core.data import XicSchema
 from qpx.core.engine import create_converter_connection
+from qpx.core.sql import escape_path
 from qpx.writers import XicExtraction, XicWriter
 
 logger = logging.getLogger(__name__)
@@ -80,12 +81,11 @@ def _parse_transition(label: str) -> dict:
 
 def _trace_query(path: Path) -> str:
     """Aggregate one DIA-NN XIC file into one row per (precursor, transition)."""
-    location = path.as_posix().replace("'", "''")
     return f"""
         SELECT pr, feature,
                list(CAST(rt * 60.0 AS REAL) ORDER BY rt) AS rt,
                list(CAST(value AS REAL) ORDER BY rt) AS intensity
-        FROM read_parquet('{location}')
+        FROM read_parquet('{escape_path(path)}')
         WHERE feature <> 'index'
         GROUP BY pr, feature
     """

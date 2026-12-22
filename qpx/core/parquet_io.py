@@ -7,7 +7,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from qpx.core.sql import sql_build
+from qpx.core.sql import literal_path, sql_build
 from qpx.version import UNIQUE_DEFINITION_FOOTER_KEY, unique_definition_footer
 
 
@@ -20,6 +20,11 @@ def local_parquet_files(paths) -> list[Path]:
         elif path.is_file():
             files.append(path)
     return files
+
+
+def partition_glob(directory: str | Path) -> str:
+    """The glob by which DuckDB reads the files of a Hive-partitioned *directory*."""
+    return f"{literal_path(directory)}/**/*.parquet"
 
 
 def footer_kind(footer: dict[bytes, bytes]) -> tuple[bytes | None, bytes | None]:

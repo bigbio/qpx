@@ -32,12 +32,14 @@ import pyarrow.parquet as pq
 
 from qpx.converters.utils import DECOY_AFFIXES, DECOY_SUFFIX, accession_key
 from qpx.core.files import sha256_file
+from qpx.core.parquet_io import local_parquet_files
 from qpx.core.protein_annotation import write_protein_view
 from qpx.core.protein_sequence import (
     average_molecular_weight_kda,
     peptide_occurrences,
     sequence_coverage_percent,
 )
+from qpx.core.sql import literal_path
 from qpx.version import unique_definition_footer
 
 logger = logging.getLogger(__name__)
@@ -237,7 +239,7 @@ def _group_members(column: pa.ChunkedArray) -> pa.ListArray:
 
 
 # Evidence column -> SQL expression yielding that row's protein accessions. Fixed
-# templates with the file bound as a parameter: no query text is built from input.
+# templates with the files bound as a parameter: no query text is built from input.
 _EVIDENCE_QUERIES = {
     "protein_accessions": (
         "SELECT sequence, list_distinct(protein_accessions) FROM read_parquet($1) "
@@ -261,32 +263,18 @@ def _evidence_query(column: str, has_decoy_flag: bool) -> str:
     return template.replace("{decoy}", _TARGET_ONLY if has_decoy_flag else "")
 
 
-def _view_source(dataset_dir: Path, prefix: str, view: str) -> str | None:
-    """A flat ``<prefix>.<view>.parquet`` file, else a partitioned ``<view>/`` directory glob.
+def _view_files(dataset_dir: Path, prefix: str, view: str) -> list[Path]:
+    """The flat ``<prefix>.<view>.parquet`` file, else the files of a partitioned ``<view>/`` directory, if there are any.
 
     ``Dataset`` reads either layout, so evidence must too: a partitioned PSM view
     that is skipped leaves coverage built from group membership alone, the
     undercount PSM evidence exists to prevent.
     """
-    flat = dataset_dir / f"{prefix}.{view}.parquet"
-    if flat.is_file():
-        return str(flat)
-    directory = dataset_dir / view
-    if directory.is_dir() and any(directory.rglob("*.parquet")):
-        return str(directory / "**" / "*.parquet")
-    return None
-
-
-def _source_schema_names(source: str) -> set[str]:
-    """Column names of a flat file or of the first file behind a partition glob."""
-    if "*" not in source:
-        return set(pq.read_schema(source).names)
-    first = next(Path(source.split("**", 1)[0]).rglob("*.parquet"))
-    return set(pq.read_schema(first).names)
+    return local_parquet_files([dataset_dir / f"{prefix}.{view}.parquet"]) or local_parquet_files([dataset_dir / view])
 
 
 def _peptide_protein_candidates(
-    feature_path: str | Path | None, psm_path: str | Path | None = None, used: list[str] | None = None
+    feature_files: list[Path], psm_files: list[Path], used: list[str] | None = None
 ) -> dict[str, set[str]]:
     """Map each target peptide sequence to every protein its evidence names.
 
@@ -304,24 +292,22 @@ def _peptide_protein_candidates(
     candidates: dict[str, set[str]] = defaultdict(set)
     con = create_connection()
     try:
-        for view, source in (("feature", feature_path), ("psm", psm_path)):
-            if source is None or ("*" not in str(source) and not Path(source).is_file()):
-                continue
-            if _collect_evidence(con, str(source), candidates) and used is not None:
+        for view, files in (("feature", feature_files), ("psm", psm_files)):
+            if files and _collect_evidence(con, files, candidates) and used is not None:
                 used.append(view)
     finally:
         con.close()
     return candidates
 
 
-def _collect_evidence(con, source: str, candidates: dict[str, set[str]]) -> bool:
-    """Add one view's peptide -> protein evidence to ``candidates``; True if it had any."""
-    columns = _source_schema_names(source)
+def _collect_evidence(con, files: list[Path], candidates: dict[str, set[str]]) -> bool:
+    """Add the peptide -> protein evidence of one view's *files* to ``candidates``; True if it had any."""
+    columns = set(pq.read_schema(files[0]).names)
     if "sequence" not in columns:
         return False
     found = False
     for column in (name for name in _EVIDENCE_QUERIES if name in columns):
-        rows = con.execute(_evidence_query(column, "is_decoy" in columns), [source]).fetchall()
+        rows = con.execute(_evidence_query(column, "is_decoy" in columns), [list(map(literal_path, files))]).fetchall()
         for sequence, accessions in rows:
             candidates[sequence].update(accession for accession in accessions or () if accession)
         found = True
@@ -551,8 +537,8 @@ def annotate_protein_properties(
     pg_path = dataset_dir / f"{prefix}.pg.parquet"
     feature_path = dataset_dir / f"{prefix}.feature.parquet"
     candidates = _peptide_protein_candidates(
-        _view_source(dataset_dir, prefix, "feature"),
-        _view_source(dataset_dir, prefix, "psm"),
+        _view_files(dataset_dir, prefix, "feature"),
+        _view_files(dataset_dir, prefix, "psm"),
         used=report.coverage_evidence,
     )
 

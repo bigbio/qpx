@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import logging
 from pathlib import Path
 
@@ -31,7 +32,7 @@ from qpx.core.dataset_queries import _DatasetQueryMixin
 from qpx.core.dataset_validation import _DatasetValidationMixin
 from qpx.core.dataset_writes import _DatasetWriteMixin
 from qpx.core.engine import DuckDBEngine
-from qpx.core.sql import sql_build, validate_table
+from qpx.core.sql import literal_path, sql_build, validate_table
 from qpx.version import (
     QpxVersionError,
     check_feature_file_compatible,
@@ -184,13 +185,16 @@ class Dataset(_OptionalViews, _DatasetValidationMixin, _DatasetQueryMixin, _Data
         else:
             self._discover_local(requested)
 
+    def _file_glob(self, suffix: str) -> str:
+        """The glob of the names that end with *suffix*, after the file prefix if the dataset has one."""
+        return f"{glob.escape(self._file_prefix) if self._file_prefix else '*'}{suffix}"
+
     def _discover_s3(self, requested: list[str] | None):
         """Register structures from S3 path."""
         for name, (cls, suffix) in self._STRUCTURE_REGISTRY.items():
             if requested and name not in requested:
                 continue
-            file_name = f"{self._file_prefix}{suffix}" if self._file_prefix else f"*{suffix}"
-            s3_glob = f"{self.path.rstrip('/')}/{file_name}"
+            s3_glob = f"{literal_path(self.path.rstrip('/'))}/{self._file_glob(suffix)}"
             try:
                 # PyArrow cannot open an S3 glob to read the footer, so register
                 # first and run the PG guard against the DuckDB view's columns.
@@ -252,8 +256,7 @@ class Dataset(_OptionalViews, _DatasetValidationMixin, _DatasetQueryMixin, _Data
     def _register_local_structure(self, name: str, cls, suffix: str):
         """Register a single local structure (single file or Hive-partitioned dir)."""
         # Check for single file first
-        pattern = f"{self._file_prefix}{suffix}" if self._file_prefix else f"*{suffix}"
-        matches = sorted(self.path.glob(pattern))
+        matches = sorted(self.path.glob(self._file_glob(suffix)))
         if matches:
             # Read ALL matching shards unioned, matching the S3 path (which globs
             # and reads every match). Previously only the first was taken, so a

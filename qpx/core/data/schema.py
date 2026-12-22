@@ -40,7 +40,7 @@ from qpx.core.data.validation import (
     _vocabulary_issues,
     _xic_counts,
 )
-from qpx.core.sql import escape_path, sql_build
+from qpx.core.sql import escape_path, literal_path, sql_build
 
 # ---------------------------------------------------------------------------
 # Field and schema definitions
@@ -284,7 +284,7 @@ def pg_referential_issues_from_parquet(
 
     con = scratch_connection()
     try:
-        if not {"pg_accessions", "grouped_runs", "label"} <= set(con.read_parquet(path).columns):
+        if not {"pg_accessions", "grouped_runs", "label"} <= set(con.read_parquet(literal_path(path)).columns):
             return []
         # A temporary view, as other checks may share the database.
         query = sql_build("SELECT * FROM read_parquet('$path')", path=escape_path(path))

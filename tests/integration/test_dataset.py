@@ -760,3 +760,11 @@ class TestMultiShardLocalRead:
             assert ds.feature is not None
             # All three rows across both shards, not just the first shard's one.
             assert ds.feature.count() == 3
+
+    def test_a_file_prefix_with_glob_characters_names_one_file(self, tmp_path):
+        """The prefix "x[1]" opens its own file, not that of "x1", which it matches as a glob."""
+        for prefix, run in (("x[1]", "run_01"), ("x1", "run_02")):
+            with FeatureWriter(tmp_path / f"{prefix}.feature.parquet") as w:
+                w.write_batch([make_feature_record(run_file_name=run)])
+        with Dataset(tmp_path, file_prefix="x[1]") as ds:
+            assert ds.feature.to_df()["run_file_name"].tolist() == ["run_01"]

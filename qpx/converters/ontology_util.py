@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -149,7 +150,7 @@ def reconcile_ontology_entries(entries: list[dict], output_folder: Path, prefix:
     the view stays true however the converter assembled its mappings.
     """
     views = {}
-    for path in sorted(Path(output_folder).glob(f"{prefix}.*.parquet")):
+    for path in sorted(Path(output_folder).glob(f"{glob.escape(prefix)}.*.parquet")):
         view = path.name[len(prefix) + 1 : -len(".parquet")]
         if view not in _NON_DATA_VIEWS:
             views[view] = path

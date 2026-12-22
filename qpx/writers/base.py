@@ -22,7 +22,7 @@ from qpx.core.data.schema import (
     pg_referential_issues_from_parquet,
 )
 from qpx.core.engine import scratch_connection
-from qpx.core.sql import sql_build, validate_identifier
+from qpx.core.sql import literal_path, sql_build, validate_identifier
 from qpx.core.struct_tables import FIXED_STRUCT_TABLES
 from qpx.version import QPX_SPEC_VERSION
 from qpx.writers.encoding import ROW_GROUP_BYTES, ROW_GROUP_ROWS, RowGroupQueue, row_group_rows
@@ -495,7 +495,9 @@ class BaseWriter(IdentityMixin):
         )
         connection = scratch_connection()
         try:
-            total_count, unique_count, null_count = connection.execute(query, [str(self._staged.validation_path)]).fetchall()[0]
+            total_count, unique_count, null_count = connection.execute(
+                query, [literal_path(self._staged.validation_path)]
+            ).fetchall()[0]
         finally:
             connection.close()
 

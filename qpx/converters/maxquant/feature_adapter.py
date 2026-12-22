@@ -53,7 +53,7 @@ from qpx.converters.ptm import from_proforma
 from qpx.converters.utils import mq_flag_to_bool
 from qpx.core.engine import _command_resources, release_freed_memory
 from qpx.core.lazy_pandas import pd
-from qpx.core.sql import sql_build, validate_identifier
+from qpx.core.sql import literal_path, sql_build, validate_identifier
 from qpx.writers.encoding import ROW_GROUP_ROWS
 from qpx.writers.feature import FeatureWriter
 
@@ -396,7 +396,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
                 loaded=LOADED_EVIDENCE_COLUMN,
                 table=READ_RUN_TABLE,
             ),
-            [path],
+            [literal_path(path)],
         )
         count = self._conn.execute("SELECT COUNT(*) FROM evidence").fetchall()[0][0]
         self.logger.info(f"Loaded {count:,} MaxQuant evidence rows")

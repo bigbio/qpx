@@ -123,7 +123,7 @@ def test_memory_limit_bytes_reads_a_limit_on_the_calling_thread(monkeypatch):
 
 def test_command_resources_reach_connections_opened_in_the_block(tmp_path):
     """duckdb_defaults sets memory, threads and the spill folder of connections without their own, until the block ends."""
-    spill = tmp_path / "spill dir"
+    spill = tmp_path / "it's a [spill] dir"
     settings = "SELECT current_setting('memory_limit'), current_setting('threads'), current_setting('temp_directory')"
     with duckdb_defaults(memory_limit="1GiB", threads=1, temp_directory=spill):
         engine = DuckDBEngine()

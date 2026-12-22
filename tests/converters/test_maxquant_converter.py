@@ -574,6 +574,22 @@ def test_psm_footer_takes_the_callers_creator(tmp_path):
     assert parquet.read().to_pylist()[0]["additional_scores"]["andromeda_score"] == 80.0
 
 
+def test_psm_reads_the_table_of_a_folder_with_glob_characters(tmp_path):
+    """The folder "run [1]" is read, not "run 1" beside it, which its name matches as a glob."""
+    from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
+
+    for folder, run in (("run [1]", "run_a"), ("run 1", "run_b")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "msms.txt").write_text(
+            "Sequence\tModified sequence\tCharge\tRaw file\tScan number\tm/z\tMass\tPEP\tScore\tid\n"
+            f"PEPTIDEK\t_PEPTIDEK_\t2\t{run}\t100\t450.25\t898.5\t0.01\t80\t0\n"
+        )
+    output = tmp_path / "psm.parquet"
+    with MaxQuantPsmAdapter() as adapter:
+        adapter.convert(str(tmp_path / "run [1]" / "msms.txt"), str(output))
+    assert pq.read_table(output)["run_file_name"].to_pylist() == ["run_a"]
+
+
 def test_feature_pg_qvalue_and_genes_keyed_on_full_membership(tmp_path):
     """Bug #248 (M): a shared razor accession must not bind to another group's metadata.
 
