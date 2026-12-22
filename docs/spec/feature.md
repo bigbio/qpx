@@ -113,6 +113,8 @@ Each entry in `pg_positions` contains:
 !!! note "`unique` or `is_group_unique`"
     Use `unique` when the analysis requires peptide evidence specific to a single protein. Use `is_group_unique` when the analysis requires peptide evidence specific to a reported protein group, including groups with a single member. A null value means that the available evidence does not establish specificity. An analysis requiring established specificity should select rows where the corresponding field is true.
 
+    The definition of `unique` above is that of specification 1.5. A file whose footer names an older one in `qpx.unique_definition` was rewritten from a file of that version, and its `unique` keeps [the older meaning](versioning.md#unique-in-rewritten-files).
+
     A peptide that is not specific to its group (`is_group_unique` false) is not `unique` either. A peptide specific to its group is not thereby `unique`: its group may have several members, or the producer may report it mapping to a protein outside every group. A peptide that is not `unique` is not thereby shared with another group.
 
 !!! warning "`unique` is a reserved SQL word"
@@ -288,6 +290,7 @@ Feature Parquet files store file-level metadata as key-value pairs in the Parque
 | `scan_format` | Format of scan identifiers: `scan`, `index`, or `nativeId` |
 | `creator` | Tool whose output the data was converted from (e.g. `maxquant`, `diann`) |
 | `file_type` | Type of the file (value: `feature_file`) |
+| `qpx.unique_definition` | Specification version whose definition the `unique` values follow, when it is older than `qpx_version`. See [`unique` in Rewritten Files](versioning.md#unique-in-rewritten-files) |
 | `creation_date` | Date when the file was created |
 | `compression_format` | Compression algorithm used: `zstd` (default), `snappy`, `gzip`, `lzo`, or `none` |
 

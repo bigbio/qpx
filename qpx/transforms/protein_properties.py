@@ -38,6 +38,7 @@ from qpx.core.protein_sequence import (
     peptide_occurrences,
     sequence_coverage_percent,
 )
+from qpx.version import unique_definition_footer
 
 logger = logging.getLogger(__name__)
 
@@ -335,16 +336,6 @@ def _protein_peptides(candidates: dict[str, set[str]], fasta: FastaSequences) ->
     return proteins
 
 
-def _stamped_schema(schema: pa.Schema) -> tuple[pa.Schema, str]:
-    """The source schema with its footer re-stamped (new uuid/date, same identity)."""
-    from qpx.writers.partitioned import _stamp_footer_metadata
-
-    metadata = schema.metadata or {}
-    compression = metadata.get(b"compression_format", b"zstd").decode() or "zstd"
-    stamped = _stamp_footer_metadata(schema.empty_table(), compression).schema
-    return stamped, compression
-
-
 # Upper bound on the uncompressed bytes read per batch while rewriting a view.
 _REWRITE_BATCH_BYTES = 256 * 1024 * 1024
 
@@ -369,11 +360,21 @@ def _rewrite_batch_rows(parquet: pq.ParquetFile, group: int) -> int:
 
 
 def rewritten_schema(parquet: pq.ParquetFile, footer: dict[bytes, bytes | None] | None = None) -> tuple[pa.Schema, str]:
-    """The schema, with its footer keys, and the compression of a rewrite of *parquet* by :func:`_rewrite_view`."""
-    schema, compression = _stamped_schema(parquet.schema_arrow)
+    """The schema and the compression of a rewrite of *parquet*.
+
+    The schema has every key of the footer, re-stamped (new uuid/date, same identity and definition of
+    ``unique``), and those of *footer*.
+    """
+    from qpx.writers.partitioned import _stamp_footer_metadata
+
+    schema = parquet.schema_arrow
     # Keys added after the first batch, such as identity_source, are in the file's footer only.
     added = {key: value for key, value in (parquet.metadata.metadata or {}).items() if key != b"ARROW:schema"}
-    metadata = {**added, **schema.metadata, **(footer or {})}
+    metadata = {**added, **(schema.metadata or {})}
+    compression = metadata.get(b"compression_format", b"zstd").decode() or "zstd"
+    source = schema.with_metadata(metadata).empty_table()
+    stamped = _stamp_footer_metadata(source, compression, unique_definition_footer(schema.names, metadata)).schema.metadata
+    metadata = {**stamped, **(footer or {})}
     return schema.with_metadata({key: value for key, value in metadata.items() if value is not None}), compression
 
 

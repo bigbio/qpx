@@ -39,8 +39,10 @@ import pyarrow.parquet as pq
 
 from qpx.converters.utils import accession_key
 from qpx.core.lazy_pandas import pd
+from qpx.core.parquet_io import shared_footer
 from qpx.core.protein_annotation import NO_GENE_NAME
 from qpx.core.struct_lists import file_layouts
+from qpx.version import UNIQUE_DEFINITION_FOOTER_KEY
 from qpx.writers.struct_lists import struct_schema
 
 logger = logging.getLogger(__name__)
@@ -386,9 +388,10 @@ class GeneMappingTransform:
         from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
 
         gene_map = self.gene_map
-        source_composite = structure.file_metadata.get("identity_composite")
-        identity_composite = tuple(source_composite.split(",")) if source_composite else None
         file_paths = structure.file_paths
+        footer = shared_footer(file_paths)
+        source_composite = footer.get(b"identity_composite")
+        identity_composite = tuple(source_composite.decode().split(",")) if source_composite else None
         struct_layouts = _shared_struct_layouts(file_paths)
         # The columns outside the schema that the view allows: a merge's source_dataset, x_<namespace>_<name>.
         schema = writer_class.view_schema()
@@ -403,6 +406,9 @@ class GeneMappingTransform:
             struct_layouts=struct_layouts,
             extra_columns=[name for name in beyond if name not in refused],
         ) as writer:
+            # The values keep their rounding and their definition of unique, so the footer keeps saying so.
+            kept = (MANTISSA_BITS_FOOTER_KEY, UNIQUE_DEFINITION_FOOTER_KEY)
+            writer.add_footer_metadata({key: footer[key] for key in kept if key in footer})
             names_type = writer.arrow_schema.field("gg_names").type
             for table in _view_batches(file_paths):
                 table, mapped = _annotate_table(table, gene_map, names_type)
@@ -412,10 +418,6 @@ class GeneMappingTransform:
             if not n_rows:
                 # An empty view still gets its (empty) file.
                 writer.write_table(writer.align_table_to_schema(pq.read_schema(structure.file_paths[0]).empty_table()))
-            # The values stay rounded, so the footer keeps saying so.
-            rounded = structure.file_metadata.get(MANTISSA_BITS_FOOTER_KEY.decode())
-            if rounded:
-                writer.add_footer_metadata({MANTISSA_BITS_FOOTER_KEY: rounded.encode()})
         self._record_mapped_share(n_mapped, n_rows)
 
     def annotate_dataset_features(

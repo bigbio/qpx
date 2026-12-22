@@ -12,7 +12,7 @@ import pyarrow as pa
 import pyarrow.dataset as ds
 
 from qpx._version import __version__
-from qpx.version import QPX_SPEC_VERSION
+from qpx.version import QPX_SPEC_VERSION, unique_definition_footer
 from qpx.writers.encoding import parquet_write_options
 
 logger = logging.getLogger(__name__)
@@ -113,6 +113,14 @@ def _validate_partition_columns(table: pa.Table, cols: list[str]) -> None:
             )
 
 
+def _with_source_definition(table: pa.Table, file_metadata: dict | None) -> dict | None:
+    """*file_metadata* with the definition of ``unique`` of the QPX file that *table* was read from, if it was."""
+    footer = table.schema.metadata or {}
+    if b"qpx_version" not in footer:
+        return file_metadata
+    return {**unique_definition_footer(table.schema.names, footer), **(file_metadata or {})}
+
+
 def write_partitioned_table(
     writer_class,
     table: pa.Table,
@@ -150,7 +158,7 @@ def write_partitioned_table(
 
     _validate_partition_columns(table, cols)
 
-    table = _stamp_footer_metadata(table, compression, file_metadata)
+    table = _stamp_footer_metadata(table, compression, _with_source_definition(table, file_metadata))
 
     part_schema = pa.schema([table.schema.field(c) for c in cols])
     partitioning = ds.partitioning(part_schema, flavor="hive")

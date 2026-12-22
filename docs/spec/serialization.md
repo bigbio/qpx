@@ -274,8 +274,15 @@ with FeatureWriter("exp.feature.parquet", identity_composite=("peptidoform", "ch
 
 `Dataset.save_structure()` replaces a view of a dataset: it writes under the
 prefix of the dataset's files, keeps the rows' ids and takes the identity composite,
-`creator` and `scan_format` from the existing file. Another `prefix` adds a file
-that is read together with the view, with a warning.
+`creator`, `scan_format` and [definition of `unique`](versioning.md#unique-in-rewritten-files)
+from the existing file. A table that `pq.read_table()` read from a file of another
+dataset keeps those of that file; the table of several files has those of the first
+alone, so read files that differ in them one by one. Another `prefix` adds a file that
+is read together with the view, with a warning. It does not replace one of several files
+a view is read from, as the rows of the others would count twice: open the dataset with
+the `file_prefix` of the file to replace. Files with different identity composites or
+definitions of `unique` do not become one file, here or in `GeneMappingTransform`, as
+its footer could state only one of each.
 
 ## Cloud / S3 Access
 
@@ -352,6 +359,7 @@ Every QPX Parquet file includes metadata as key-value pairs stored in the Parque
 | `qpx.sort_order` | Recorded relayout order, described under [Physical Layout](#physical-layout) |
 | `qpx.mantissa_bits` | Precision of [rounded measurements](#rounded-measurements) |
 | `qpx.struct_lists` | JSON declaration of [fixed struct layouts](#struct-lists) |
+| `qpx.unique_definition` | Older specification version whose definition of `feature.unique` a [rewritten file](versioning.md#unique-in-rewritten-files) keeps |
 | `creator` | Tool whose output the data was converted from (e.g. `maxquant`, `diann`) |
 | `file_type` | QPX view type (e.g., `psm_file`, `feature_file`, `pg_file`) |
 | `creation_date` | ISO 8601 date when the file was created |

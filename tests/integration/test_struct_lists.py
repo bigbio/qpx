@@ -108,6 +108,7 @@ def test_migrate_reads_structs_and_writes_lists(diann, tmp_path):
 def test_a_writer_takes_the_structs_of_a_file_read_with_its_footer(diann, tmp_path):
     """pq.read_table() returns the structs as stored; written as lists, they are no longer declared in the footer."""
     table = pq.read_table(diann / "source" / "d.feature.parquet")
+    table = table.replace_schema_metadata(table.schema.metadata | {b"qpx_version": b"1.4"})
     (tmp_path / "file").mkdir()
     with FeatureWriter(tmp_path / "file" / "d.feature.parquet", override_provided_ids=False) as writer:
         writer.write_table(table)
@@ -116,7 +117,10 @@ def test_a_writer_takes_the_structs_of_a_file_read_with_its_footer(diann, tmp_pa
     with Dataset(str(tmp_path / "saved")) as dataset:
         dataset.save_structure(table, "feature", prefix="d")
     for folder, prefix in (("file", "d"), ("parts", None), ("saved", "d")):
-        assert not any(file_layouts(pq.read_metadata(path).metadata) for path in (tmp_path / folder).rglob("*.parquet"))
+        footers = [pq.read_metadata(path).metadata for path in (tmp_path / folder).rglob("*.parquet")]
+        assert not any(map(file_layouts, footers))
+        # A FeatureWriter takes the rows for new ones.
+        assert {footer.get(b"qpx.unique_definition") for footer in footers} == {None if folder == "file" else b"1.4"}
         assert _rows(tmp_path / folder, "feature", prefix) == _rows(diann / "source", "feature")
 
 

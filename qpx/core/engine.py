@@ -372,19 +372,19 @@ class DuckDBEngine:
         path_list = ", ".join(f"'{escape_path(str(p))}'" for p in paths)
         self._create_view(name, f"[{path_list}]", ", union_by_name=true")
 
-    def register_partitioned_parquet(self, name: str, directory: str | Path) -> None:
-        """Register a Hive-partitioned Parquet directory as a DuckDB view.
+    def register_partitioned_parquet(self, name: str, directory: str | Path, files: list[str] | None = None) -> None:
+        """Register a Hive-partitioned Parquet directory, or only some *files* of it, as a DuckDB view.
 
         A run name is a string however it looks: autocast, ``1/10`` would be a
         BIGINT and ``2024-01-15`` a DATE. The partitions are unioned by name, as
         shards are: read with the types of the first file, a value another file
         stores as ``DOUBLE`` would read as that file's ``FLOAT``.
         """
-        glob_pattern = str(Path(directory) / "**" / "*.parquet")
+        paths = [escape_path(path) for path in files or [str(Path(directory) / "**" / "*.parquet")]]
         hive_types = ", hive_types={'run_file_name': 'VARCHAR'}" if next(Path(directory).rglob("run_file_name=*"), None) else ""
         self._create_view(
             name,
-            sql_build("'$path'", path=escape_path(glob_pattern)),
+            "[" + ", ".join(f"'{path}'" for path in paths) + "]",
             ", hive_partitioning=true, union_by_name=true" + hive_types,
         )
 

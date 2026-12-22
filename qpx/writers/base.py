@@ -640,7 +640,9 @@ class BaseWriter(IdentityMixin):
         rows, Parquet v2.6, plus a sane row-group size (so compression is
         not defeated by ~80-row groups). The qpx footer KV metadata is stamped
         onto every file so partitioned datasets keep ``qpx_version`` /
-        ``file_type`` / ``uuid`` like single files do.
+        ``file_type`` / ``uuid`` like single files do. A feature table read from
+        a file of an older specification, with its footer metadata, also keeps the
+        definition of ``unique`` that the file states.
 
         Parameters
         ----------

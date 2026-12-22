@@ -118,8 +118,8 @@ class DatasetCollection:
         one row per key. Without ``structures``, only views present in every
         dataset are merged, and the others are named in a warning.
 
-        Datasets with different identity composites give one file per composite,
-        because a footer declares one.
+        Rows whose files differ in the identity composite or the definition of
+        ``unique`` go to separate files, because a footer declares one of each.
 
         ``on_collision`` decides what happens when datasets share a run, a sample
         or a primary key, which would count those rows twice:

@@ -274,9 +274,15 @@ Each view has its own merge rule:
 | `ontology` | One row per field and view, joining the source tools and columns. A field with different terms keeps the first, with a warning. |
 | `pepmap` | One row per peptidoform, with the proteins of every dataset. |
 
-Footers keep the identity composite of the sources. Datasets with different
-composites give one file per composite (`merged-1.feature.parquet`, ...), which
-are read as one view, because a footer declares one composite.
+Footers keep the identity composite of the sources and, on feature, the
+[definition of `unique`](versioning.md#unique-in-rewritten-files). Rows whose files
+differ in either go to one file for each (`merged-1.feature.parquet`, ...), which
+are read as one view, because a footer declares one of each. Merged again, such
+files stay apart. A merge stops when the output directory has a file of an earlier
+merge with the same `prefix` that it would not replace, as the two would be read
+together: `merged.feature.parquet` beside a new `merged-1.feature.parquet`, or the
+`merged.pg.parquet` of a merge of more views. A file of an earlier merge that it would
+replace but has no rows for, as when they are all copies, is removed.
 
 !!! note "Common structures only"
     When no `structures` argument is passed to `merge()`, only structures present in **all** datasets are merged, and a warning names the others.

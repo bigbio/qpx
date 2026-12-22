@@ -47,6 +47,27 @@ def parse_spec_version(value: str | None) -> tuple[int, int] | None:
     return (major, minor)
 
 
+# Specification 1.5 redefined feature.unique.
+_UNIQUE_REDEFINED = (1, 5)
+UNIQUE_DEFINITION_FOOTER_KEY = b"qpx.unique_definition"
+
+
+def unique_definition_footer(columns: Iterable[str], footer: dict[bytes, bytes]) -> dict[bytes, bytes]:
+    """The footer key to write with the rows of a file of these *columns* and *footer*, when their ``unique`` has an older definition.
+
+    A rewrite stamps the current ``qpx_version`` but keeps the values, so the key names the
+    specification whose definition they follow. Only feature files have both columns: a sample file can
+    have a ``unique`` of its SDRF.
+    """
+    if not {"unique", "peptidoform"} <= set(columns):
+        return {}
+    if UNIQUE_DEFINITION_FOOTER_KEY in footer:
+        return {UNIQUE_DEFINITION_FOOTER_KEY: footer[UNIQUE_DEFINITION_FOOTER_KEY]}
+    # Files that state no version predate 1.1.
+    major, minor = parse_spec_version(footer.get(b"qpx_version", b"").decode()) or (1, 0)
+    return {UNIQUE_DEFINITION_FOOTER_KEY: f"{major}.{minor}".encode()} if (major, minor) < _UNIQUE_REDEFINED else {}
+
+
 # --- File-format load guards ------------------------------------------------
 
 # The 1.1 spec re-keyed the PG view from the scalar ``run_file_name`` onto
