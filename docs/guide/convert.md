@@ -104,6 +104,15 @@ The `convert` command group provides converters for multiple proteomics software
 
 **Shared metadata options.** The commands `diann`, `maxquant`, `fragpipe`, `mzidentml`, `toppic`, `andes`, `openms-consensus`, `quantms-msstats`, `spectronaut` and `cdap` accept `--software-name`, `--software-version`, `--software-config`, `--enrich-pride` and `--compute-integrity`. `--software-version` and `--software-config` require `--software-name`. `--enrich-pride` needs `--project-accession`. Without it, or when PRIDE cannot be reached, the command prints a warning and continues. `--compute-integrity` covers the Parquet and h5ad files, not the `.h5mu` file. The steps run in this order: conversion, `--fasta`, `--software-name`, `--enrich-pride`, MuData, `--compute-integrity`. The `--fasta` option and MuData exist only on `diann`, `openms-consensus` and `andes`.
 
+**Converting into the folder of an earlier conversion.** When the output folder holds a dataset of the same `--output-prefix`, `andes`, `cdap`, `diann`, `fragpipe`, `maxquant`, `mzidentml`, `openms-consensus`, `proteome-discoverer`, `quantms-msstats`, `spectronaut` and `toppic` replace it, or stop. On success, the dataset has the same views as a fresh conversion.
+
+- The new files wait in a folder `.qpx-*` of the output folder until all of them are written, so a conversion that fails before that leaves the earlier dataset as it was. They are then moved into place one by one, and a command that stops there leaves files of both conversions. `--compute-integrity` reads the files after that, so the new ones are in place even if it fails. If a killed command left a `.qpx-*` folder, delete it.
+- A view that the command would write is removed when it has no row this time, for instance `fragment` when the report has no fragment columns. The `.h5mu` file is removed unless the command writes a new one.
+- A view of that prefix that the command does not write from its options and inputs stops it before it writes, as it describes the earlier views and would be read with the new ones: `fragment` without `--fragments`; `sample`, `run` and the `.sdrf.tsv` copy without `--sdrf-file`, though the top-down commands write `run` without one; `feature` or `pg` for a Spectronaut report without columns for it, or when andes did not quantify; `site` from `transform site`; `mz` and `xic` from `convert mz` and `convert diann-xic`; or an `.ae.h5ad` file. The message lists these files. Add the options or inputs they need, choose another folder or prefix, or delete them.
+- An input file that has the name of a file to be replaced stops the command too. The `.sdrf.tsv` copy can be given as `--sdrf-file`.
+
+So write all the views of a dataset with one command, and run `convert mz`, `convert diann-xic` and `convert sdrf`, which add theirs to it, afterwards.
+
 **Modifications.** The converters write `peptidoform` in ProForma with Unimod accessions (`PEPTM[UNIMOD:35]K`). Modification names (`maxquant`, `spectronaut`) and delta masses (`fragpipe`, `cdap`) are resolved with the Unimod release that ships with pyopenms (`ModificationsDB`). A name is looked up among Unimod names and synonyms, with or without the vendor site suffix (`Phospho (STY)`, `Deamidation (NQ)`, `Pyro-glu from E`), plus a few vendor names Unimod lacks (`GlyGly`, `TMT10plex`, `TMT16plex`); a name Unimod does not know stays a name in the peptidoform, with square brackets replaced by parentheses, and is logged. A name for a terminus (`Acetyl (Protein N-term)`, `Amidated (Protein C-term)`) is placed on that terminus. A mass gets the closest Unimod entry within 0.01 Da that Unimod defines at that residue or terminus. Entries of equal mass at the same site resolve only to the modification search engines are configured with (iTRAQ4plex `UNIMOD:214`, not mTRAQ:13C(3)15N(1) `UNIMOD:889`; Butyryl `UNIMOD:1289`, not Crotonaldehyde `UNIMOD:253`). Any other tie (Isovaleryl, 2-methylbutyryl and Pentanoyl on K) and a mass without an entry at that site, such as TMT6plex on Y, are kept as the signed mass (`[+999.1234]`). OpenMS' own `ModificationsDB` entries (record ids from 99900) are not used. `calculated_mz` uses the same Unimod masses.
 
 ## Available Commands
@@ -496,6 +505,7 @@ qpxc convert maxquant \
     --evidence-file tests/examples/maxquant/maxquant_simple/evidence.txt \
     --sdrf-file tests/examples/maxquant/maxquant_simple/sdrf.tsv \
     --output-folder ./output \
+    --output-prefix maxquant_psm_feature \
     --view psm --view feature \
     --verbose
 ```
@@ -768,8 +778,6 @@ Converts the directory [andes](https://github.com/bigbio/andes) writes with `--o
 - `feature` and `pg` are brought to the current specification, as `qpxc migrate` does. A feature names its PSMs by row number in `psms.parquet` (`psm_ids`); the converter writes each link as the PSM's `feature_id` instead. `qpxc migrate` cannot keep these links, because the directory has no `psm` view, and it warns that it drops them. With `--mbr`, a feature andes transferred from another run names no PSM; its `evidence_type` gives `identification_type` (`identified` is `direct`, `transfer_ms1` and `transfer_ms2` are `transferred`) and `transfer_q` gives `match_qvalue`. Its other `--mbr` columns have no field: `quant_q` and `quantity_se` become scores of `additional_scores`, `claimed_by` and `claim_co_apex` entries of `cv_params`. The reporter scan and its MS level, which andes writes as cv_params, become `quant_scan` and `quant_ms_level`, and its `precursor_purity` score `parent_ion_fraction`. For a feature in a protein group andes inferred, `unique` and `is_group_unique` are judged on the proteins that the target hits of its sequence, I and L alike as andes infers them, map to in `psms.parquet`, against the groups of the pg view; decoys marked with andes' default `XXX_` prefix do not count, while those of a search run with another `--decoy-prefix` or `--decoy-suffix` do, as the directory does not record them. andes' own group specificity, its `unique`, also counts the groups it inferred above its protein FDR, which the pg view leaves out, and is kept as the `andes_group_unique` entry of `cv_params`. On PDC000734, 6,085 features andes called shared are specific to their reported group, and 4,288 features of one-protein groups are not unique, as their peptide maps to other proteins too. A grouped feature whose sequence has no target hit, and a decoy feature, have null `unique` and `is_group_unique`; so do grouped features migrated by `qpxc migrate`, which does not read `psms.parquet`. Without protein groups, `unique` is andes' own, true when the peptide maps to one protein, and `is_group_unique` is null. andes quantifies each protein group per run, so a quantified pg row names one run in `grouped_runs`, as in `cdap` and `spectronaut`; the groups it identifies without quantifying have no label and name the runs its features come from.
 - `sample` and `run` come from `--sdrf-file`. Without it, neither is written: TMT labels need the SDRF channels.
 
-The conversion replaces the andes views of an earlier one with the same prefix. It stops before writing anything when the folder holds a `protein`, `site` or `pepmap` view of that prefix, which it does not write and which would be read with the new views. `--fasta` writes a `protein` view, so repeating a conversion with `--fasta` needs a new folder or prefix, or the earlier files deleted.
-
 ### Parameters {#andes-parameters}
 
 | Parameter | Description | Default |
@@ -801,7 +809,7 @@ qpxc convert andes \
 ### Output Files {#andes-output}
 
 - `{PREFIX}.psm.parquet` — the hits, linked to their features
-- `{PREFIX}.feature.parquet`, `{PREFIX}.pg.parquet` — when the directory holds rows of them; a conversion into the folder of another removes the views it does not write
+- `{PREFIX}.feature.parquet`, `{PREFIX}.pg.parquet` — when the directory holds rows of them
 - `{PREFIX}.sample.parquet`, `{PREFIX}.run.parquet` — with `--sdrf-file`
 - `{PREFIX}.ontology.parquet`, `{PREFIX}.dataset.parquet`, `{PREFIX}.provenance.parquet` — metadata
 

@@ -47,6 +47,11 @@ _MIN_SHARE_PER_ROW_REFERENCE = 510
 _BATCH_SIZE = 50_000
 
 
+def dataset_prefix(msstats_file: Path) -> str:
+    """The output prefix of a conversion that is given none: the name of the dataset that quantms put in *msstats_file*'s."""
+    return msstats_file.stem.removesuffix(".sdrf_openms_design_msstats_in") or "quantms_msstats"
+
+
 class QuantmsMsstatsConverter(BaseOrchestrator):
     """Convert QuantMS legacy MSstats plus SDRF input to QPX Parquet."""
 
@@ -74,9 +79,7 @@ class QuantmsMsstatsConverter(BaseOrchestrator):
         limit = active_limit()
         if limit is not None:
             self._fit_to_limit(limit, msstats_file)
-        prefix = output_prefix or msstats_file.stem.removesuffix(".sdrf_openms_design_msstats_in")
-        if not prefix:
-            prefix = "quantms_msstats"
+        prefix = output_prefix or dataset_prefix(msstats_file)
 
         feature_path = output_folder / f"{prefix}.feature.parquet"
         resolved = self._write_features(msstats_file, sdrf_file, feature_path)

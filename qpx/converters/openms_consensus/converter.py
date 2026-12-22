@@ -113,6 +113,11 @@ def _choose_reader(paths: list[str], streaming: Optional[bool]) -> bool:
     return use_stream
 
 
+def default_structures(sdrf_path) -> tuple[str, ...]:
+    """The views a conversion writes unless told which: those of the sample metadata need the SDRF."""
+    return _STRUCTURE_ALL if sdrf_path else (FEATURE, PSM, PG)
+
+
 def _validate_structures(structures: tuple[str, ...], sdrf_path: Optional[str]) -> None:
     """Reject unknown structure names and run/sample requested without an SDRF."""
     unknown = [s for s in structures if s not in _STRUCTURE_ALL]
@@ -241,7 +246,7 @@ class OpenMSConsensusConverter(BaseOrchestrator):  # pylint: disable=too-few-pub
         ``project_accession`` (e.g. ``PXD001819``) is stamped into dataset.parquet.
         """
         if structures is None:
-            structures = _STRUCTURE_ALL if sdrf_path else ("feature", "psm", "pg")
+            structures = default_structures(sdrf_path)
         _validate_structures(structures, sdrf_path)
         consensusxml_paths = _as_paths(consensusxml_path)
         requested = set(structures)

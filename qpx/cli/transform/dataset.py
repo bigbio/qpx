@@ -56,7 +56,7 @@ def _stage_dataset_integrity(qpx_dataset, prefix: str, staging: Path, out_dir: P
     for field in fields:
         if isinstance(record.get(field), dict):
             record[field].update(integrity[field])
-    record["total_structures"] = count_staged_structures(out_dir, staging, integrity["file_checksums"])
+    record["total_structures"] = count_staged_structures(out_dir, integrity["file_checksums"])
     record["packaged_at"] = integrity["packaged_at"]
     name = f"{prefix}.dataset.parquet"
     with DatasetWriter(staging / name) as writer:

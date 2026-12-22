@@ -17,6 +17,7 @@ from .options import (
     _output_folder_option,
     _verbose_option,
 )
+from .output import _conversion_folder
 from .postprocess import _finish_conversion
 
 
@@ -78,7 +79,7 @@ def convert_cdap_cmd(**kwargs):
     """
     psm_dir = kwargs["psm_dir"]
     output_folder = kwargs["output_folder"]
-    output_prefix = kwargs["output_prefix"]
+    output_prefix = kwargs["output_prefix"] or "cdap"
     structures = kwargs["structures"]
     project_accession = kwargs["project_accession"]
     max_memory = kwargs["max_memory"]
@@ -98,12 +99,16 @@ def convert_cdap_cmd(**kwargs):
         max_memory=max_memory,
         max_cpus=max_cpus,
     )
+    views = dict.fromkeys(structures or ("psm", "feature", "pg"), True)
     # The pg view is aggregated from the feature file as written, so only the psm and pg views are written bare.
-    with written_bare(output_folder, output_prefix, ("psm", "pg")):
+    with (
+        _conversion_folder(output_folder, output_prefix, views, metadata) as folder,
+        written_bare(folder, output_prefix, ("psm", "pg")),
+    ):
         try:
             converter.convert(
                 psm_dir=psm_dir,
-                output_folder=output_folder,
+                output_folder=folder,
                 output_prefix=output_prefix,
                 structures=list(structures) or None,
                 project_accession=project_accession,
@@ -111,6 +116,6 @@ def convert_cdap_cmd(**kwargs):
             )
         except ValueError as exc:
             raise click.ClickException(str(exc)) from exc
-        _finish_conversion(output_folder, output_prefix, project_accession, metadata)
+        _finish_conversion(folder, output_prefix, project_accession, metadata)
 
     click.echo(f"CDAP conversion complete. Output: {output_folder}")

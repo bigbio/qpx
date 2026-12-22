@@ -283,32 +283,6 @@ def test_the_converted_unique_has_the_current_definition(converted):
     assert b"qpx.unique_definition" not in pq.read_metadata(converted / "andes.feature.parquet").metadata
 
 
-def _convert_into(output: Path, *options: str):
-    arguments = ["convert", "andes", "--andes-dir", str(ANDES), "--output-folder", str(output), "--no-mudata", *options]
-    return CliRunner().invoke(qpx_main, arguments)
-
-
-@pytest.mark.parametrize("view", ["protein", "site", "pepmap"])
-def test_a_derived_view_of_an_earlier_conversion_stops_the_conversion(tmp_path, view):
-    """It would be read with the new views, and the steps after the conversion would rewrite it."""
-    earlier = tmp_path / f"andes.{view}.parquet"
-    earlier.write_bytes(b"earlier")
-    result = _convert_into(tmp_path)
-    assert result.exit_code == 1
-    assert str(earlier) in result.output
-    assert [(path.name, path.read_bytes()) for path in tmp_path.iterdir()] == [(earlier.name, b"earlier")]
-
-
-def test_a_conversion_with_a_fasta_is_not_repeated_into_its_folder(tmp_path):
-    """The protein view would keep the entries of the first FASTA."""
-    fasta = tmp_path / "proteins.fasta"
-    fasta.write_text(">sp|Q7Z6J6|FRMD5_HUMAN Old GN=OLD\nLSSVPR\n")
-    output = tmp_path / "out"
-    assert _convert_into(output, "--fasta", str(fasta)).exit_code == 0
-    assert "andes.protein.parquet" in _convert_into(output, "--fasta", str(fasta)).output
-    assert _convert_into(output, "--fasta", str(fasta), "--output-prefix", "second").exit_code == 0
-
-
 def test_a_pg_file_of_andes_in_the_output_folder_stops_the_conversion_before_any_view_is_written(tmp_path):
     """andes' pg file may be a link to the file the pg view would replace; the feature view is not written first."""
     bundle = _bundle(tmp_path, {})
@@ -317,12 +291,8 @@ def test_a_pg_file_of_andes_in_the_output_folder_stops_the_conversion_before_any
     (bundle / "quantms.pg.parquet").rename(output / "quantms.pg.parquet")
     (bundle / "quantms.pg.parquet").symlink_to(output / "quantms.pg.parquet")
     (output / "quantms.feature.parquet").write_bytes(b"earlier")
-    result = CliRunner().invoke(
-        qpx_main,
-        ["convert", "andes", "--andes-dir", str(bundle), "--output-folder", str(output), "--output-prefix", "quantms"],
-    )
-    assert result.exit_code == 1
-    assert "The pg view would replace andes'" in result.output
+    with pytest.raises(ValueError, match="The pg view would replace andes'"):
+        AndesConverter().convert(bundle, output, output_prefix="quantms")
     assert (output / "quantms.feature.parquet").read_bytes() == b"earlier"
 
 
@@ -354,7 +324,9 @@ def test_a_conversion_into_the_andes_folder_does_not_replace_its_files(tmp_path,
         ["convert", "andes", "--andes-dir", str(andes_dir), "--output-folder", str(output), "--output-prefix", "quantms"],
     )
     assert result.exit_code == 1
-    assert "would replace andes'" in result.output
+    assert "would replace quantms.feature.parquet, quantms.pg.parquet, which it reads" in result.output
+    with pytest.raises(ValueError, match="would replace andes'"):
+        AndesConverter().convert(andes_dir, output, output_prefix="quantms")
     assert (andes_dir / "quantms.feature.parquet").read_bytes() == before
 
 

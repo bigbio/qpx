@@ -36,7 +36,7 @@ from qpx.converters.andes.psm_records import psm_row
 from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
 from qpx.converters.sdrf import convert_sdrf_views
 from qpx.converters.utils import canonical_accession, group_unique, protein_groups_of
-from qpx.core.constants import FEATURE, ONTOLOGY, PEPMAP, PG, PROTEIN, PSM, RUN, SAMPLE, SITE
+from qpx.core.constants import FEATURE, ONTOLOGY, PG, PSM, RUN, SAMPLE
 from qpx.core.engine import create_connection
 from qpx.core.scan import scan_format_from_native_id
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
@@ -55,8 +55,6 @@ TOOL_NAME = "andes"
 TOOL_URI = "https://github.com/bigbio/andes"
 # The views andes' own results give; sample and run come from the SDRF.
 _ANALYSIS_VIEWS = (FEATURE, PG, PSM)
-# Views qpxc derives from an earlier conversion, or another converter writes, that this one does not replace.
-_DERIVED_VIEWS = (PROTEIN, SITE, PEPMAP)
 
 # Each hit carries its spectrum, about 600 peaks of two float arrays: the rows are read and written 20,000 at a time.
 _BATCH_ROWS = 20_000
@@ -190,14 +188,9 @@ def _psm_rows(batch: pa.RecordBatch, first: int, row_features: dict[int, int], e
     return rows
 
 
-def _refuse_derived_views(output_folder: Path, output_prefix: str) -> None:
-    """Stop before a view of an earlier conversion that andes' output does not replace is read as part of this one."""
-    found = [path for view in _DERIVED_VIEWS if (path := output_folder / f"{output_prefix}.{view}.parquet").is_file()]
-    if found:
-        raise ValueError(
-            f"{', '.join(map(str, found))} would be read with the converted views: "
-            "choose another output folder or prefix, or delete the earlier files"
-        )
+def quantification_files(andes_dir: Path) -> dict[str, Path]:
+    """The files of the feature and pg views in *andes_dir*, by view; andes writes them only when it quantifies."""
+    return {view: path for view, name in ((FEATURE, FEATURE_FILE), (PG, PG_FILE)) if (path := andes_dir / name).is_file()}
 
 
 class AndesConverter(BaseOrchestrator):
@@ -221,7 +214,6 @@ class AndesConverter(BaseOrchestrator):
             project_accession: ProteomeXchange accession written into the dataset view.
         """
         andes_dir, output_folder = Path(andes_dir), Path(output_folder)
-        _refuse_derived_views(output_folder, output_prefix)
         output_folder.mkdir(parents=True, exist_ok=True)
         params = pq.read_table(andes_dir / SEARCH_PARAMS_FILE).to_pylist()[0]
         with pq.ParquetFile(andes_dir / PSMS_FILE) as psms:
@@ -290,23 +282,22 @@ class AndesConverter(BaseOrchestrator):
         ids: dict[str, dict[int, int]] = {}
         views, ontology_entries = [], []
         files = [
-            (view, andes_dir / name, output_folder / f"{output_prefix}.{view}.parquet", track)
-            for view, name, track in ((FEATURE, FEATURE_FILE, True), (PG, PG_FILE, False))
-            if (andes_dir / name).is_file()
+            (view, source, output_folder / f"{output_prefix}.{view}.parquet")
+            for view, source in quantification_files(andes_dir).items()
         ]
         # andes names these files as the views of prefix "quantms", and a view replaces the directory entry of its
         # name, which must be none of the entries andes' file is reached through; the PSM links are read from the
         # source afterwards.
-        for view, source, target, _ in files:
+        for view, source, target in files:
             if os.path.lexists(target) and any(os.path.samestat(os.lstat(target), entry) for entry in _entries(source)):
                 raise ValueError(f"The {view} view would replace andes' {source}: choose another output folder or prefix")
-        for view, source, target, track in files:
+        for view, source, target in files:
             rows = _migrate_view(
                 view,
                 source,
                 target,
                 ids,
-                track=track,
+                track=view == FEATURE,
                 specificity=_feature_specificity(psms, andes_dir / PG_FILE) if view == FEATURE else None,
             )
             logger.info("Wrote %d %s rows from %s", rows, view, source.name)

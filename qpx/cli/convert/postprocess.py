@@ -6,10 +6,11 @@ import hashlib
 import logging
 import shutil
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from http.client import HTTPException
 from importlib.metadata import version
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional
 
 import click
@@ -72,8 +73,8 @@ def _start_summary(output_folder, prefix: str) -> Future:
     return summary
 
 
-def _write_mudata(output_folder: Path, prefix: str, enabled: bool) -> None:
-    """Refresh or remove the dataset's MuData view after a conversion.
+def _write_mudata(output_folder: Path, prefix: str) -> None:
+    """Write the dataset's MuData view after a conversion.
 
     Uses qpx's own writer, which refuses a MuData missing a required
     quantification modality rather than writing a partial view, and is
@@ -81,12 +82,6 @@ def _write_mudata(output_folder: Path, prefix: str, enabled: bool) -> None:
     that cannot be built is reported and the conversion still succeeds, unless
     it ran out of memory.
     """
-    if not enabled:
-        try:
-            (Path(output_folder) / f"{prefix}.h5mu").unlink(missing_ok=True)
-        except OSError as exc:
-            logger.warning("Could not remove stale MuData for %s: %s", prefix, exc)
-        return
     from qpx.mudata import write_dataset_mudata
 
     written = write_dataset_mudata(Path(output_folder), prefix)
@@ -279,15 +274,28 @@ def _record_conversion_options(output_folder: Path, prefix: str) -> None:
         ds.save_structure(steps, "provenance", prefix=prefix)
 
 
-def _preserve_sdrf(output_folder: Path, prefix: str) -> None:
-    """Keep the SDRF this command was given next to the views as ``{prefix}.sdrf.tsv``."""
+def _given_sdrf() -> Path | None:
+    """The SDRF this command was given."""
     params = click.get_current_context().params
-    source = next((params[name] for name in _SDRF_OPTIONS if params.get(name) is not None), None)
+    return next((params[name] for name in _SDRF_OPTIONS if params.get(name) is not None), None)
+
+
+def _preserve_sdrf(folder: Path, prefix: str) -> None:
+    """Keep the SDRF this command was given next to the views in *folder* as ``{prefix}.sdrf.tsv``.
+
+    An SDRF that is this file of the output folder stays as it is.
+    """
+    source = _given_sdrf()
     if source is None:
         return
-    target = Path(output_folder) / f"{prefix}.sdrf.tsv"
-    if not (target.exists() and target.samefile(source)):
-        shutil.copyfile(source, target)
+    name = f"{prefix}.sdrf.tsv"
+    kept = Path(click.get_current_context().params["output_folder"]) / name
+    if not (kept.exists() and kept.samefile(source)):
+        with TemporaryDirectory(prefix=".sdrf-", dir=folder) as temporary:
+            # Moved into place as a view is: a failed copy leaves the file there, and a link is replaced, not what it names.
+            copy = Path(temporary) / "copy"
+            shutil.copyfile(source, copy)
+            copy.replace(Path(folder) / name)
 
 
 def _describe_in_dataset(path: Path, view: str) -> None:
@@ -378,14 +386,13 @@ def _finish_conversion(
     metadata: _DatasetMetadata,
     *,
     fasta: Path | None = None,
-    mudata: bool | None = None,
+    mudata: bool = False,
     written: bool = True,
 ) -> None:
-    """Run the post-conversion steps shared by the convert commands, in order.
+    """Run the post-conversion steps shared by the convert commands, in order, in the folder the conversion wrote to.
 
-    Dataset-changing steps run only when ``written`` is true. The MuData view is
-    refreshed when ``mudata`` is not None. The integrity record runs last, so it covers every
-    Parquet and h5ad file (not the ``.h5mu`` view).
+    Steps that add to the dataset run only when ``written`` is true. The integrity record, which covers
+    the whole output folder, is left to the end of ``_conversion_folder``.
     """
     if written:
         _preserve_sdrf(output_folder, prefix)
@@ -395,12 +402,8 @@ def _finish_conversion(
         _apply_software(output_folder, prefix, metadata.software_name, metadata.software_version, metadata.config_json)
         _maybe_enrich_pride(output_folder, project_accession, metadata.enrich_pride, prefix)
     summary = None
-    if mudata is not None:
+    if mudata and written:
         # The MuData view writes no Parquet view, so the summary is computed beside it.
         summary = _start_summary(output_folder, prefix)
-        _write_mudata(output_folder, prefix, mudata and written)
-        # The integrity record rewrites the dataset parquet the summary reads.
-        wait([summary])
-    if written:
-        _maybe_compute_integrity(output_folder, prefix, metadata.compute_integrity)
+        _write_mudata(output_folder, prefix)
     _log_summary(output_folder, prefix, summary)

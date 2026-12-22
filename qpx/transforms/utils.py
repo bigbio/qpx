@@ -3,6 +3,7 @@
 from collections.abc import Iterable
 from pathlib import Path
 
+from qpx.core.files import data_files
 from qpx.dataset import Dataset
 
 
@@ -17,12 +18,9 @@ def discover_qpx_file_prefix(dataset_path: Path) -> str:
     return prefixes.pop()
 
 
-def count_staged_structures(dataset_path: Path, staging: Path, staged_files: Iterable[str]) -> int:
-    """Count final Parquet/H5AD files without counting their temporary replacements."""
+def count_staged_structures(dataset_path: Path, staged_files: Iterable[str]) -> int:
+    """Count the Parquet/H5AD files of a dataset once the staged ones are moved into it."""
     existing = {
-        path.relative_to(dataset_path).as_posix()
-        for pattern in ("*.parquet", "*.h5ad")
-        for path in dataset_path.rglob(pattern)
-        if staging not in path.parents
+        path.relative_to(dataset_path).as_posix() for suffix in (".parquet", ".h5ad") for path in data_files(dataset_path, suffix)
     }
     return len(existing | set(staged_files))

@@ -8,6 +8,7 @@ from pathlib import Path
 import click
 
 from qpx.cli.resources import convert_resource_options
+from qpx.core.constants import FEATURE, FRAGMENT, MZ, PEPMAP, PG, PROTEIN, RUN, SAMPLE
 
 from .options import (
     _dataset_metadata_options,
@@ -20,6 +21,7 @@ from .options import (
     _project_accession_option,
     _verbose_option,
 )
+from .output import _conversion_folder
 from .postprocess import _describe_in_dataset, _finish_conversion
 
 
@@ -61,9 +63,8 @@ def _require_label_free(report_path: Path) -> None:
         raise click.UsageError(f"--sdrf-file is required for a plexDIA report: its {channel} column names the channels")
 
 
-def _write_diann_views(converter, options: dict, prefix: str) -> None:
-    """Write DIA-NN data views and their metadata in conversion order."""
-    output_folder = options["output_folder"]
+def _write_diann_views(converter, options: dict, output_folder: Path, prefix: str) -> None:
+    """Write DIA-NN data views and their metadata to *output_folder* in conversion order."""
     output_prefix = options["output_prefix"]
     mzml_info_folder = options["mzml_info_folder"]
     qvalue_threshold = options["qvalue_threshold"]
@@ -186,6 +187,7 @@ def convert_diann_cmd(**kwargs):
     sdrf_file = kwargs["sdrf_file"]
     output_folder = kwargs["output_folder"]
     output_prefix = kwargs["output_prefix"]
+    mzml_info_folder = kwargs["mzml_info_folder"]
     max_memory = kwargs["max_memory"]
     max_cpus = kwargs["max_cpus"]
     project_accession = kwargs["project_accession"]
@@ -204,6 +206,7 @@ def convert_diann_cmd(**kwargs):
     prefix = output_prefix or "diann"
 
     from qpx.converters.diann import DiaNNConverter
+    from qpx.converters.diann.mz_adapter import ms2_info_files
     from qpx.transforms.accession_normalizer import ACCESSION_VIEWS, written_bare
 
     converter = DiaNNConverter(
@@ -213,10 +216,21 @@ def convert_diann_cmd(**kwargs):
         max_cpus=max_cpus,
         diann_log=str(diann_log) if diann_log else None,
     )
+    views = {
+        **dict.fromkeys((FEATURE, PEPMAP, PG), True),
+        FRAGMENT: kwargs["fragments"],
+        MZ: mzml_info_folder and ms2_info_files(mzml_info_folder),
+        SAMPLE: sdrf_file,
+        RUN: sdrf_file,
+        PROTEIN: fasta,
+    }
     # A FASTA fills protein properties from the accessions as converted, before they are normalized.
-    with written_bare(output_folder, prefix, () if fasta else ACCESSION_VIEWS):
-        _write_diann_views(converter, kwargs, prefix)
-        _finish_conversion(output_folder, prefix, project_accession, metadata, fasta=fasta, mudata=mudata)
+    with (
+        _conversion_folder(output_folder, prefix, views, metadata) as folder,
+        written_bare(folder, prefix, () if fasta else ACCESSION_VIEWS),
+    ):
+        _write_diann_views(converter, kwargs, folder, prefix)
+        _finish_conversion(folder, prefix, project_accession, metadata, fasta=fasta, mudata=mudata)
 
     click.echo(f"DIA-NN conversion complete. Output: {output_folder}")
 

@@ -17,7 +17,7 @@ from qpx.core.data.validation import (
     _issue,
     prsm_proteoform_link_issues,
 )
-from qpx.core.files import sha256_file
+from qpx.core.files import data_files, sha256_file
 from qpx.core.label_validation import (
     _DANGLING_GROUPED_RUN_SQL,
     _DANGLING_RUN_FILE_NAME_SQL,
@@ -193,7 +193,7 @@ def _unrecorded_file_warnings(path: Path, dataset_meta_path: Path, verified: set
     # Files present but absent from the record. Verification that only walks
     # the stored keys can answer "are the recorded files intact?" but never
     # "is anything here that should not be?", so an added file passed clean.
-    for actual in sorted(path.rglob("*.parquet")) + sorted(path.rglob("*.h5ad")):
+    for actual in data_files(path, ".parquet") + data_files(path, ".h5ad"):
         resolved = actual.resolve()
         if resolved == dataset_meta_path or resolved in verified:
             continue
@@ -636,11 +636,11 @@ class _DatasetValidationMixin:
         path = Path(self.path)
         checksums, row_counts, sizes = {}, {}, {}
 
-        # Parquet files. rglob, not glob: Hive-partitioned structures live in
-        # subdirectories (feature/run_file_name=.../part-0.parquet) and a
+        # Parquet files, of subdirectories too: Hive-partitioned structures live in
+        # them (feature/run_file_name=.../part-0.parquet) and a
         # non-recursive scan silently left them unchecksummed, so the integrity
         # record claimed to cover data it had never read (bigbio/qpx#287).
-        for f in sorted(path.rglob("*.parquet")):
+        for f in data_files(path, ".parquet"):
             name = f.relative_to(path).as_posix()
             sizes[name] = f.stat().st_size
             checksums[name] = sha256_file(f)
@@ -655,7 +655,7 @@ class _DatasetValidationMixin:
                 row_counts[name] = -1
 
         # H5AD files (AnnData from downstream tools)
-        for f in sorted(path.rglob("*.h5ad")):
+        for f in data_files(path, ".h5ad"):
             name = f.relative_to(path).as_posix()
             sizes[name] = f.stat().st_size
             checksums[name] = sha256_file(f)

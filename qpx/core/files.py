@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import os
 import re
 from contextlib import closing
 from functools import partial
@@ -117,6 +118,16 @@ def file_basename(value: str) -> str:
 def run_file_stem(value: str) -> str:
     """Return a run basename without its acquisition-file suffix."""
     return _RUN_FILE_SUFFIX.sub("", file_basename(value))
+
+
+def data_files(folder: str | Path, suffix: str) -> list[Path]:
+    """The files of a dataset that end in *suffix*, in order: those of its partitioned views too, but none in a hidden
+    folder, which holds what a command has not finished writing."""
+    found = []
+    for directory, folders, names in os.walk(folder):
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        found += [Path(directory, name) for name in names if name.endswith(suffix)]
+    return sorted(found)
 
 
 def sha256_file(path: str | Path) -> str:

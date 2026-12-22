@@ -234,11 +234,11 @@ class DiaNNConverter(BaseOrchestrator):
         scan. The view is skipped when that feature view cannot be read.
         Peak arrays are written to the ``mz`` / ``intensity`` float32 list columns.
         """
-        from qpx.converters.diann.mz_adapter import DiannMzAdapter
+        from qpx.converters.diann.mz_adapter import DiannMzAdapter, ms2_info_files
 
         output_folder = Path(output_folder)
         prefix = output_prefix or "diann"
-        if not mzml_statistics_folder or not list(Path(mzml_statistics_folder).glob("*_ms2_info.parquet")):
+        if not mzml_statistics_folder or not ms2_info_files(mzml_statistics_folder):
             logger.warning("no *_ms2_info.parquet in %s; skipping m/z view", mzml_statistics_folder)
             return None
         if matched_scans is None:
