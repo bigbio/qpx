@@ -37,8 +37,8 @@ from .postprocess import _finish_conversion
     "--qvalue-threshold",
     help=(
         "Optional q-value threshold. Unset (the default) converts the report as "
-        "reported — no filtering. When given, the feature view filters on the "
-        "precursor q-value."
+        "reported — no filtering. When given, the feature and fragment views "
+        "filter on the precursor q-value."
     ),
     default=None,
     type=float,

@@ -101,6 +101,8 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
         """Initialize the feature adapter."""
         super().__init__(**kwargs)
         self._resolved: dict | None = None
+        # Condition of the report rows that the feature and fragment views are made of.
+        self._rows = ""
         # Column of each label, when the report quantifies channels.
         self._label_columns: dict[str, str] = {}
 
@@ -147,7 +149,8 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
                 self._discovered_scores.add(score_name)
 
         # 7. Build SQL template (once, reused for all batches)
-        sql_template = self._build_batch_sql(report_cols, qvalue_threshold)
+        self._rows = self._rows_sql(qvalue_threshold)
+        sql_template = self._build_batch_sql(report_cols)
 
         # 8. Process in batches → Arrow tables → write directly
         with FeatureWriter(
@@ -173,9 +176,9 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
         self.logger.info("Spectronaut feature conversion complete -> %s", output_path)
 
     def write_fragments(self, output_path: str) -> bool:
-        """Write the report's fragment rows as the fragment view; False when it has none."""
+        """Write the fragment rows of the features that :meth:`convert` wrote as the fragment view; False when it has none."""
         report_cols = self._get_report_columns()
-        sql = fragment_sql(self._resolved, report_cols, labelled=bool(self._label_columns))
+        sql = fragment_sql(self._resolved, report_cols, labelled=bool(self._label_columns), rows=self._rows)
         if sql is None:
             self.logger.warning("The report has no F.FrgIon or F.PeakArea column: no fragment view")
             return False
@@ -344,11 +347,18 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
             f"CASE WHEN {imputed} THEN [{labels}] END AS imputed_labels",
         ]
 
-    def _build_batch_sql(
-        self,
-        report_cols: set[str],
-        qvalue_threshold: Optional[float],
-    ) -> str:
+    def _rows_sql(self, qvalue_threshold: Optional[float]) -> str:
+        """SQL condition of the report rows to convert: those of a protein group, below the q-value threshold if it is given."""
+        rows = f"r.{validate_identifier(self._resolved['pg_accessions'])} IS NOT NULL"
+        if qvalue_threshold is None:
+            return rows
+        if "precursor_qvalue" not in self._resolved:
+            self.logger.warning("The report has no EG.Qvalue column: --qvalue-threshold is not applied")
+            return rows
+        qvalue = validate_identifier(self._resolved["precursor_qvalue"])
+        return f"{rows} AND CAST(r.{qvalue} AS DOUBLE) < {float(qvalue_threshold)}"
+
+    def _build_batch_sql(self, report_cols: set[str]) -> str:
         """Build the SQL query template for batch processing.
 
         Spectronaut report has one row per fragment ion. We GROUP BY the
@@ -380,15 +390,6 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
         seq_id = validate_identifier(r["sequence"])
         chg_id = validate_identifier(r["charge"])
         mod_id = validate_identifier(mod_col)
-        pg_id = validate_identifier(pg_col)
-
-        qv_col = r.get("precursor_qvalue")
-        having_clause = "1=1"
-        if qvalue_threshold is not None and qv_col and qv_col in report_cols:
-            qv_id = validate_identifier(qv_col)
-            having_clause = f"1=1 AND CAST(FIRST(r.{qv_id}) AS DOUBLE) < {float(qvalue_threshold)}"
-        elif qvalue_threshold is not None:
-            self.logger.warning("The report has no EG.Qvalue column: --qvalue-threshold is not applied")
 
         sql = sql_build(
             "SELECT $select FROM report r"
@@ -397,17 +398,15 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
             " AND r.$seq = lk.sequence"
             " AND r.$chg = lk.charge"
             " WHERE r.$run IN ({run_placeholders})"
-            " AND r.$pg IS NOT NULL"
+            " AND $rows"
             " GROUP BY r.$run, r.$mod, r.$seq, r.$chg"
-            " HAVING $having"
             " ORDER BY r.$mod, r.$chg, r.$run",
             select=select_clause,
             mod=mod_id,
             seq=seq_id,
             chg=chg_id,
             run=run_id,
-            pg=pg_id,
-            having=having_clause,
+            rows=self._rows,
         )
 
         return sql

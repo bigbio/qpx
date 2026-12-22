@@ -44,9 +44,10 @@ def _scores_sql(report_cols: set[str]) -> str:
     return f"list_filter([{', '.join(entries)}], lambda x: x IS NOT NULL)" if entries else "NULL"
 
 
-def fragment_sql(resolved: dict, report_cols: set[str], labelled: bool) -> str | None:
+def fragment_sql(resolved: dict, report_cols: set[str], labelled: bool, rows: str) -> str | None:
     """SQL of the fragment view's rows, or None for a report without fragments.
 
+    *rows* is the condition of the report rows that the feature view is made of, so that each fragment has its feature.
     A labelled report has its channels in columns of the precursor, so its fragments have no label.
     """
     if not _REQUIRED <= report_cols:
@@ -76,5 +77,5 @@ def fragment_sql(resolved: dict, report_cols: set[str], labelled: bool) -> str |
     return (
         f"SELECT {', '.join(parts)} FROM report r JOIN precursor_lookup lk "
         f"ON r.{modified} = lk.modified_sequence AND r.{sequence} = lk.sequence AND r.{charge} = lk.charge "
-        'WHERE r."F.FrgIon" IS NOT NULL'
+        f'WHERE r."F.FrgIon" IS NOT NULL AND {rows}'
     )

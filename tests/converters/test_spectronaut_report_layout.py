@@ -235,6 +235,22 @@ def test_the_numbers_of_fragments_can_have_decimal_commas(tmp_path, quantity):
     assert None not in comma["additional_scores"].values()
 
 
+def test_every_fragment_has_its_feature(tmp_path):
+    """Those of a precursor without a protein group, or not below the q-value threshold, are left out as it is."""
+    table = pd.read_csv(_REPORT, sep="\t", dtype=str)
+    table.loc[table["PEP.StrippedSequence"] == table["PEP.StrippedSequence"][0], "PG.ProteinGroups"] = None
+    table.to_csv(tmp_path / "report.tsv", sep="\t", index=False)
+    converter = SpectronautConverter(report_path=str(tmp_path / "report.tsv"))
+    ids = []
+    for threshold in (None, 1e-5):
+        converter.convert_features(threshold, output_folder=str(tmp_path), output_prefix="sn", fragments=True)
+        views = [pq.read_table(tmp_path / f"sn.{view}.parquet", columns=["feature_id"]) for view in ("feature", "fragment")]
+        features, fragments = (set(view.column("feature_id").to_pylist()) for view in views)
+        assert fragments == features
+        ids.append(features)
+    assert ids[0] > ids[1] > set()
+
+
 def test_channels_take_the_sdrf_labels_lightest_first(tmp_path):
     report = _pivot_report(
         tmp_path / "pivot.tsv",
