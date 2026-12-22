@@ -417,7 +417,7 @@ The converter auto-detects column names from the Spectronaut report, supporting 
 
 **Issue**: European decimal separator (comma instead of period)
 
-- **Solution**: The converter auto-detects decimal separators by inspecting the `EG.Qvalue` column
+- **Solution**: None needed. The converter takes the separator of a long report from a number with decimals in it, and reads a comma in the number columns of a pivot report as a decimal comma
 
 **Issue**: Out of memory with large reports
 

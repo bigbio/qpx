@@ -289,14 +289,17 @@ class TestRunNameNormalization:
                 assert feat_val == pg_val == feat_id_val
 
 
-def test_ptm_localization_probabilities_become_scores_and_candidates(tmp_path):
-    """EG.PTMLocalizationProbabilities holds percentages; EG.PTMAssayProbability is an additional score."""
+@pytest.mark.parametrize("comma", [False, True])
+def test_ptm_localization_probabilities_become_scores_and_candidates(tmp_path, comma):
+    """EG.PTMLocalizationProbabilities holds percentages, also with a decimal comma; EG.PTMAssayProbability is an additional
+    score."""
     from qpx.converters.spectronaut.converter import SpectronautConverter
 
     report = pd.read_csv(_REPORT, sep="\t", nrows=1, low_memory=False)
     report["EG.ModifiedSequence"] = "_PVS[Phospho (STY)]PSK_"
     report["PEP.StrippedSequence"] = "PVSPSK"
-    report["EG.PTMLocalizationProbabilities"] = "_PVS[Phospho (STY): 92.3%]PS[Phospho (STY): 7.7%]K_"
+    localization = "_PVS[Phospho (STY): 92.3%]PS[Phospho (STY): 7.7%]K_"
+    report["EG.PTMLocalizationProbabilities"] = localization.replace(".", ",") if comma else localization
     report["EG.PTMAssayProbability"] = 0.95
     path = tmp_path / "report.tsv"
     report.to_csv(path, sep="\t", index=False)

@@ -19,6 +19,7 @@ _SCORES = (
     ("F.PredictedRelativeIntensity", "spectronaut_predicted_relative_intensity", True),
     ("F.CalibratedMassAccuracy (PPM)", "spectronaut_calibrated_mass_accuracy_ppm", False),
 )
+FRAGMENT_NUMBERS = frozenset(column for column, *_ in (*_COLUMNS, *_SCORES))
 
 
 def _measured_sql(column: str, kind: str) -> str:

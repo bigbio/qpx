@@ -3,10 +3,14 @@
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from qpx.converters.mappings import get_field_mappings
 from qpx.converters.spectronaut.converter import SpectronautConverter
+from qpx.converters.spectronaut.feature_adapter import _CV_MAPPINGS, _SCORE_MAPPINGS
+from qpx.converters.spectronaut.fragments import FRAGMENT_NUMBERS
 from qpx.converters.spectronaut.report_layout import channel_labels, long_columns, melted_report_sql, pivot_columns
 from tests.conftest import read_view_table
 
@@ -119,6 +123,116 @@ def test_label_free_pivot_reads_comma_decimals(tmp_path):
     features = _features(tmp_path, report)
 
     assert [(row["run_file_name"], row["intensities"]) for row in features] == [("runA", [{"label": "LFQ", "intensity": 1000.5}])]
+
+
+# The fields the converter maps from columns of text, truth values and whole numbers.
+_NO_DECIMALS = {
+    "sequence", "modified_sequence", "run_file_name", "pg_accessions", "pg_protein_accessions", "pg_names", "gg_names",
+    "gg_accessions", "charge", "missed_cleavages", "is_decoy", "is_proteotypic", "is_imputed",
+}  # fmt: skip
+
+
+def _converted_views(folder, report):
+    converter = SpectronautConverter(report_path=str(report))
+    converter.convert_features(output_folder=str(folder), output_prefix="sn")
+    converter.convert_pg(output_folder=str(folder), output_prefix="sn")
+    return [pq.read_table(folder / f"sn.{view}.parquet").to_pylist() for view in ("feature", "pg")]
+
+
+@pytest.mark.parametrize("per_run", [True, False])
+def test_a_pivot_report_reads_decimal_commas_as_points(tmp_path, per_run):
+    """In every column of numbers that the converter reads, one per run or one for all of them, and in no text."""
+    fields = [item for view in ("feature", "pg") for item in get_field_mappings("spectronaut", view).items()]
+    numbers = {column for field, columns in fields if field not in _NO_DECIMALS for column in columns}
+    numbers |= {column for column, *_ in (*_SCORE_MAPPINGS, *_CV_MAPPINGS)}
+    values = {column: f"0,{number}25" for number, column in enumerate(sorted(numbers), start=1)}
+    metrics = {column for column in numbers if per_run or column.endswith("Quantity")}
+    report = _pivot_report(tmp_path / "comma.tsv", {column: [values[column]] for column in metrics})
+    table = pd.read_csv(report, sep="\t", dtype=str)
+    table = table.assign(**{column: values[column] for column in numbers - metrics}, **{"PG.ProteinGroups": "P12345"})
+    table.assign(**{"PG.Genes": "005,12"}).to_csv(report, sep="\t", index=False)
+    point = table.replace(",", ".", regex=True).assign(**{"PG.Genes": "005,12"})
+    point.to_csv(tmp_path / "point.tsv", sep="\t", index=False)
+
+    [feature], [group] = views = _converted_views(tmp_path, report)
+
+    assert views == _converted_views(tmp_path, tmp_path / "point.tsv")
+    assert feature["gg_names"] == group["gg_names"] == ["005,12"]
+    assert group["intensity"] == pytest.approx(float(values["PG.Quantity"].replace(",", ".")))
+
+
+def test_the_numbers_of_a_parquet_pivot_report_are_not_read_as_text(tmp_path):
+    """As text, a 32-bit number such as 0.1 becomes another 64-bit one."""
+    score = pa.array([0.1], pa.float32())
+    report = pa.table({"PG.ProteinGroups": ["P12345"], "PG.Qvalue": score, "[1] runA.raw.PG.Quantity": [5.5]})
+    pq.write_table(report, tmp_path / "report.parquet")
+    SpectronautConverter(report_path=str(tmp_path / "report.parquet")).convert_pg(output_folder=str(tmp_path), output_prefix="sn")
+    [group] = pq.read_table(tmp_path / "sn.pg.parquet").to_pylist()
+    assert group["global_qvalue"] == score[0].as_py()
+
+
+def test_a_report_without_the_precursor_q_value_can_have_decimal_commas(tmp_path):
+    """As one of proteins alone, which has no precursors."""
+    table = pd.read_csv(_REPORT, sep="\t", dtype=str)
+    expected = [row["intensities"] for row in _features(tmp_path, _REPORT)]
+    table.drop(columns="EG.Qvalue").to_csv(tmp_path / "report.tsv", sep="\t", index=False)
+    assert [row["intensities"] for row in _features(tmp_path, tmp_path / "report.tsv")] == expected
+
+
+@pytest.mark.parametrize("number", ["0,0015", '"0,0015"', "1,5E-03", " 0,0015", ",0015"])
+def test_the_first_number_with_decimals_tells_the_separator_of_a_report(tmp_path, number):
+    """Whichever column it is in, and however late it comes: a protein can be missing from many runs."""
+    columns = "PG.Genes\tPG.Quantity\tPG.Qvalue\tR.FileName\tPG.ProteinGroups\n"
+    # Split at every tab, the quoted gene would have 1.5" for a quantity.
+    rows = '"GENE\t1.5"\tNaN\t0\trunA\tP1\n' * 30 + f"GENE\t100\t{number}\trunB\tP1\n"
+    (tmp_path / "report.tsv").write_text(columns + rows, encoding="utf-8")
+    SpectronautConverter(report_path=str(tmp_path / "report.tsv")).convert_pg(output_folder=str(tmp_path), output_prefix="sn")
+    groups = pq.read_table(tmp_path / "sn.pg.parquet").to_pylist()
+    assert [(row["intensity"], row["global_qvalue"]) for row in groups] == [(None, 0.0), (100.0, 0.0015)]
+
+
+@pytest.mark.parametrize("columns", ["R.FileName\t PG.Quantity", "PG.Organisms\t [1] runA.raw.PG.Quantity"])
+def test_a_byte_order_mark_and_spaces_are_no_part_of_a_column_name(tmp_path, columns):
+    """DuckDB names the columns without them."""
+    report = f"\ufeffPG.Qvalue\tPG.ProteinGroups \t{columns}\n0,25\tP1\trunA\t10,5\n"
+    (tmp_path / "report.tsv").write_text(report, encoding="utf-8")
+    SpectronautConverter(report_path=str(tmp_path / "report.tsv")).convert_pg(output_folder=str(tmp_path), output_prefix="sn")
+    [group] = pq.read_table(tmp_path / "sn.pg.parquet").to_pylist()
+    assert (group["pg_accessions"], group["intensity"], group["global_qvalue"]) == (["P1"], 10.5, 0.25)
+
+
+@pytest.mark.parametrize("quantity", ["PG.Quantity", "[1] runA.raw.PG.Quantity"])
+def test_the_groups_and_genes_of_a_custom_fasta_stay_text(tmp_path, quantity):
+    """As numbers with a decimal comma, the groups 1,2 and 1,20 would be one."""
+    names = [("1,2", "5,12"), ("1,20", "05,12")]
+    table = pd.DataFrame(names, columns=["PG.ProteinGroups", "PG.Genes"]).assign(**{"PG.Qvalue": "0,5", quantity: "10"})
+    if quantity == "PG.Quantity":
+        table["R.FileName"] = "runA"
+    table.to_csv(tmp_path / "report.tsv", sep="\t", index=False)
+    SpectronautConverter(report_path=str(tmp_path / "report.tsv")).convert_pg(output_folder=str(tmp_path), output_prefix="sn")
+    groups = pq.read_table(tmp_path / "sn.pg.parquet").to_pylist()
+    assert [(*row["pg_accessions"], *row["gg_names"]) for row in groups] == names
+
+
+@pytest.mark.parametrize("quantity", ["FG.Quantity", "[1] runA.raw.FG.Quantity"])
+def test_the_numbers_of_fragments_can_have_decimal_commas(tmp_path, quantity):
+    """Also where no other number of the report has decimals, not even an m/z."""
+    names = ["R.FileName", "PG.ProteinGroups", "PEP.StrippedSequence", "EG.ModifiedSequence", "FG.Charge", "F.FrgIon"]
+    columns = sorted(FRAGMENT_NUMBERS - {"F.TheoreticalMz", "F.MeasuredMz"})
+    numbers = {column: f"{number},25" for number, column in enumerate(columns, start=1)}
+    table = pd.read_csv(_REPORT, sep="\t", dtype=str, nrows=1)[names].assign(**{quantity: "10"}, **numbers)
+    if quantity != "FG.Quantity":
+        table = table.drop(columns="R.FileName")
+    fragments = []
+    for report in (table, table.replace(",", ".", regex=True)):
+        report.to_csv(tmp_path / "report.tsv", sep="\t", index=False)
+        converter = SpectronautConverter(report_path=str(tmp_path / "report.tsv"))
+        converter.convert_features(output_folder=str(tmp_path), output_prefix="sn", fragments=True)
+        fragments += pq.read_table(tmp_path / "sn.fragment.parquet").to_pylist()
+    comma, point = fragments
+    assert comma == point
+    assert comma["intensity"] == float(numbers["F.PeakArea"].replace(",", "."))
+    assert None not in comma["additional_scores"].values()
 
 
 def test_channels_take_the_sdrf_labels_lightest_first(tmp_path):

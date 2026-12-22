@@ -11,6 +11,9 @@ import shutil
 from qpx.converters.base import BaseConverter
 from qpx.converters.spectronaut.report_layout import (
     RUN_COLUMN,
+    TEXT_COLUMNS,
+    decimal_points_sql,
+    decimal_separators_sql,
     long_columns,
     melted_report_sql,
     open_report,
@@ -21,37 +24,11 @@ from qpx.converters.spectronaut.report_layout import (
 from qpx.core.engine import TempFile
 from qpx.core.sql import escape_path, literal_path, sql_build, validate_identifier
 
+# Reads a TSV report with all of its cells as text.
+_TEXT_READER = "read_csv(?, delim='\t', header=true, all_varchar=true, null_padding=true)"
 # Characters read from the start of a TSV report to tell UTF-8 from Windows-1252, in which
 # Spectronaut 15 writes the dash of every EG.Label (byte 0x97).
 _ENCODING_PROBE_CHARS = 1 << 20
-
-
-def _detect_decimal_separator(path: str, sample_lines: int = 20) -> str:
-    """Auto-detect decimal separator by inspecting the first data lines.
-
-    European Spectronaut exports use ``,`` (comma) as decimal separator,
-    while English exports use ``.`` (period).  We look at a known numeric
-    column (``EG.Qvalue``) to decide.
-
-    Returns:
-        ``','`` or ``'.'``.
-    """
-    with open_report(path) as fh:
-        header = fh.readline().strip().split("\t")
-        try:
-            qv_idx = header.index("EG.Qvalue")
-        except ValueError:
-            return "."
-        for _ in range(sample_lines):
-            line = fh.readline()
-            if not line:
-                break
-            fields = line.strip().split("\t")
-            if qv_idx < len(fields):
-                val = fields[qv_idx].strip()
-                if "," in val:
-                    return ","
-    return "."
 
 
 def _is_utf8(path: str) -> bool:
@@ -133,16 +110,15 @@ class SpectronautBaseAdapter(BaseConverter):
                 )
             )
         else:
-            dec_sep = _detect_decimal_separator(path)
+            dec_sep = self._detect_decimal_separator(path, header)
             self.logger.info("Detected decimal separator: '%s'", dec_sep)
-            # Run names are text even when all of them are numbers.
-            types = f", types={{'{RUN_COLUMN}': 'VARCHAR'}}" if RUN_COLUMN in header else ""
+            types = ", ".join(f"'{column}': 'VARCHAR'" for column in TEXT_COLUMNS if column in header)
             self._conn.execute(
                 sql_build(
                     """CREATE VIEW report AS
                 SELECT * FROM read_csv_auto('$path',
                     delim='\t', header=true, auto_detect=true,
-                    null_padding=true, decimal_separator='$dec'$types)""",
+                    null_padding=true, decimal_separator='$dec', types={$types})""",
                     path=safe_path,
                     dec=dec_sep,
                     types=types,
@@ -158,16 +134,30 @@ class SpectronautBaseAdapter(BaseConverter):
             self._report_copy.remove()
             self._report_copy = None
 
+    def _detect_decimal_separator(self, path: str, header: list[str]) -> str:
+        """The decimal separator of a TSV report, from the first number with decimals that DuckDB finds in it.
+
+        European Spectronaut exports use ``,`` (comma) as decimal separator,
+        while English exports use ``.`` (period).
+
+        Returns:
+            ``','`` or ``'.'``.
+        """
+        query = sql_build(
+            "SELECT $separators AS separators FROM $reader WHERE separators <> '' LIMIT 1",
+            separators=decimal_separators_sql(header),
+            reader=_TEXT_READER,
+        )
+        found = self._conn.execute(query, [literal_path(path)]).fetchone()
+        return found[0][0] if found else "."
+
     def _load_pivot_report(self, path: str, header: list[str]) -> None:
         """Melt a pivot report into the ``report`` table; a quantity column can hold ``Filtered``, so all are read as text."""
-        reader = (
-            "read_parquet(?)"
-            if path.endswith(".parquet")
-            else "read_csv(?, delim='\t', header=true, all_varchar=true, null_padding=true)"
-        )
+        columns, reader = ("*", "read_parquet(?)") if path.endswith(".parquet") else (decimal_points_sql(header), _TEXT_READER)
         self.logger.info("Melting Spectronaut pivot report: %d runs", len(pivot_columns(header)))
         self._conn.execute(
-            sql_build("CREATE TEMP TABLE report_pivot AS SELECT * FROM $reader", reader=reader), [literal_path(path)]
+            sql_build("CREATE TEMP TABLE report_pivot AS SELECT $columns FROM $reader", columns=columns, reader=reader),
+            [literal_path(path)],
         )
         self._conn.execute(sql_build("CREATE TEMP TABLE report AS $query", query=melted_report_sql(header, "report_pivot")))
         self._conn.execute("DROP TABLE report_pivot")
