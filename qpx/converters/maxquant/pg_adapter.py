@@ -25,7 +25,7 @@ from qpx.converters.base import resolve_columns
 from qpx.converters.channel_labels import experiment_runs_from_sdrf
 from qpx.converters.columnar import by_distinct, entry_lists, float_array, floats, matrix
 from qpx.converters.mappings import get_field_mappings
-from qpx.converters.maxquant.base_adapter import MaxQuantBaseAdapter
+from qpx.converters.maxquant.base_adapter import READ_RUN_TABLE, MaxQuantBaseAdapter
 from qpx.converters.maxquant.silac import multiplet_labels, ratio_columns, ratio_letters
 from qpx.converters.maxquant.sites import convert_sites_file
 from qpx.converters.utils import mq_flag_to_bool, safe_float
@@ -292,9 +292,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         """
         if not evidence_path:
             return {}
-        return self._experiment_runs(
-            "read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)", [evidence_path]
-        )
+        return self._experiment_runs(READ_RUN_TABLE, [evidence_path])
 
     def _lookup_runs(self, experiment: str) -> list[str] | None:
         """Resolve an Experiment token to its member run files, or ``None``.

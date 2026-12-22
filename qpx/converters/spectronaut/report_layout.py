@@ -17,7 +17,7 @@ from qpx.core.query import _escape_sql_string
 # A pivot report has one column per run and quantity: "[1] run.raw.EG.Channel1Quantity".
 _PIVOT_COLUMN = re.compile(r"\[\d+\] (?P<run>.+?)\.(?P<metric>(?:PG|PEP|EG|FG)\.[^.]+)")
 _CHANNEL_COLUMN = re.compile(r"EG\.Channel(\d+)Quantity")
-_RUN_COLUMN = "R.FileName"
+RUN_COLUMN = "R.FileName"
 _CHARGE_COLUMN = "FG.Charge"
 _PRECURSOR_ID_COLUMN = "EG.PrecursorId"
 # Spectronaut writes this in place of a quantity its filters removed.
@@ -56,7 +56,7 @@ def long_columns(columns: Iterable[str]) -> set[str]:
     if not runs:
         return set(columns)
     pivoted = {column for metrics in runs.values() for column in metrics.values()}
-    melted = set(columns) - pivoted | {_RUN_COLUMN} | {metric for metrics in runs.values() for metric in metrics}
+    melted = set(columns) - pivoted | {RUN_COLUMN} | {metric for metrics in runs.values() for metric in metrics}
     return melted | {_CHARGE_COLUMN} if _PRECURSOR_ID_COLUMN in melted else melted
 
 
@@ -140,7 +140,7 @@ def melted_report_sql(columns: Iterable[str], source: str) -> str:
     quantified = " OR ".join(f"{_identifier(metric)} IS NOT NULL" for metric in metrics if metric.endswith("Quantity"))
     selects = []
     for run, run_metrics in runs.items():
-        parts = [*fixed_sql, f"'{_escape_sql_string(run)}' AS {_identifier(_RUN_COLUMN)}"]
+        parts = [*fixed_sql, f"'{_escape_sql_string(run)}' AS {_identifier(RUN_COLUMN)}"]
         parts.extend(_melted_metric(run_metrics.get(metric), metric) for metric in metrics)
         selects.append(f"SELECT {', '.join(parts)} FROM {source}")
     union = " UNION ALL ".join(selects)

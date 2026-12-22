@@ -42,6 +42,15 @@ def _sdrf(tmp_path, labels):
     return str(path)
 
 
+def test_run_names_that_look_like_numbers_stay_text(tmp_path):
+    """Runs of PXD028158 are named 10E1 and 11E1, which are not the numbers 100 and 110."""
+    table = pd.read_csv(_REPORT, sep="\t", dtype=str)
+    names = dict(zip(table["R.FileName"].unique(), ("10E1", "11E1")))
+    table["R.FileName"] = table["R.FileName"].map(names)
+    table.to_csv(tmp_path / "report.tsv", sep="\t", index=False)
+    assert {row["run_file_name"] for row in _features(tmp_path, tmp_path / "report.tsv")} == {"10E1", "11E1"}
+
+
 def test_pivot_channels_melt_to_one_feature_per_run_with_labels(tmp_path):
     report = _pivot_report(
         tmp_path / "pivot.tsv",

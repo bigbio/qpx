@@ -99,8 +99,8 @@ _GROUP_COPY_BYTES_PER_BYTE = 2
 # 1.2 GiB on four threads, 2.4 s and 2.8 GiB on 24).
 _GZIP_COPY_THREADS = 4
 
-# Protein identifiers, text even when every value of a column is digits (a custom FASTA's numeric ids).
-_TEXT_COLUMNS = ("Protein.Group", "Protein.Ids", "Protein.Names", "Genes")
+# Names, text even when every value of a column is digits (runs 13 and 3, a custom FASTA's numeric ids).
+_TEXT_COLUMNS = ("Run", "Protein.Group", "Protein.Ids", "Protein.Names", "Genes")
 
 # Raw-file extensions stripped from a report ``Run`` to give ``run_file_name``.
 

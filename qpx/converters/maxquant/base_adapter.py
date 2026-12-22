@@ -31,6 +31,8 @@ from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build
 
+# Reads evidence.txt or msms.txt ($1), whose run names are text even when all are numbers, as 10E1 and 11E1 are.
+READ_RUN_TABLE = "read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true, types={'Raw file': 'VARCHAR'})"
 _REPORTER_COLUMN = re.compile(r"Reporter intensity (?:corrected )?(\d+)(?: .+)?")
 
 

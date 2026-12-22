@@ -10,6 +10,7 @@ import shutil
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.spectronaut.report_layout import (
+    RUN_COLUMN,
     long_columns,
     melted_report_sql,
     open_report,
@@ -125,14 +126,17 @@ class SpectronautBaseAdapter(BaseConverter):
         else:
             dec_sep = _detect_decimal_separator(path)
             self.logger.info("Detected decimal separator: '%s'", dec_sep)
+            # Run names are text even when all of them are numbers.
+            types = f", types={{'{RUN_COLUMN}': 'VARCHAR'}}" if RUN_COLUMN in header else ""
             self._conn.execute(
                 sql_build(
                     """CREATE VIEW report AS
                 SELECT * FROM read_csv_auto('$path',
                     delim='\t', header=true, auto_detect=true,
-                    null_padding=true, decimal_separator='$dec')""",
+                    null_padding=true, decimal_separator='$dec'$types)""",
                     path=safe_path,
                     dec=dec_sep,
+                    types=types,
                 )
             )
         count = self._conn.execute("SELECT COUNT(*) FROM report").fetchall()[0][0]

@@ -39,7 +39,7 @@ from qpx.converters.columnar import (
 )
 from qpx.converters.localization import localize_modifications
 from qpx.converters.mappings import get_field_mappings
-from qpx.converters.maxquant.base_adapter import MaxQuantBaseAdapter
+from qpx.converters.maxquant.base_adapter import READ_RUN_TABLE, MaxQuantBaseAdapter
 from qpx.converters.maxquant.constants import (
     localization_columns,
     localization_sites,
@@ -395,9 +395,9 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         """Load the evidence.txt columns the features read into DuckDB; the others are neither parsed nor held."""
         self._conn.execute(
             sql_build(
-                "CREATE TABLE evidence AS SELECT COLUMNS(lambda c: $loaded) "
-                "FROM read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)",
+                "CREATE TABLE evidence AS SELECT COLUMNS(lambda c: $loaded) FROM $table",
                 loaded=LOADED_EVIDENCE_COLUMN,
+                table=READ_RUN_TABLE,
             ),
             [path],
         )
