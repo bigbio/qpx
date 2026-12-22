@@ -188,6 +188,19 @@ def test_tmt10_channel10_is_tmt131_not_tmt131n():
     assert "TMT131N" not in labels.values()
 
 
+@pytest.mark.parametrize("other", ["NA", "not available", "label free sample"])
+def test_the_highest_index_does_not_choose_a_plex_without_the_declared_channels(other):
+    """A label outside the family hides the plex from the inference; channels 2 and 3 are still those of iTRAQ8."""
+    declared = {f"ITRAQ{channel}" for channel in (113, 114, 115, 116, 117, 118, 119, 121)}
+    labels = _resolve("iTRAQ", [2, 3], declared | {other})
+    assert (labels[2], labels[3]) == ("ITRAQ114", "ITRAQ115")
+
+
+def test_channels_of_no_single_plex_resolve_to_none():
+    """TMT127 is a TMT6 channel and TMT127N one of the larger plexes, so an index names no channel."""
+    assert _resolve("TMT", [2], {"TMT127", "TMT127N"}) == {}
+
+
 def test_tmt11_uses_131n_131c():
     labels = _resolve("TMT", list(range(1, 12)))  # 11 channels -> tmt11plex
     assert labels[10] == "TMT131N"

@@ -308,8 +308,8 @@ def plex_for_columns(family: str, labels: set[str], n_columns: int) -> dict[int,
     and channel 2 of iTRAQ8, so four labels in an 8-column table read 8-plex columns.
     A TMT6 label, or TMT10's ``TMT131``, is the channel of the larger plex with its
     reporter mass, so TMT10 labels in an 11-column table read columns 1 to 10.
-    A table with one column per label and no plex of that size was set up with
-    these channels only, which take its columns in plex order: TMT128N to TMT131C
+    A table with one column per label and no plex of that size holding them was
+    set up with these channels only, which take its columns in plex order: TMT128N to TMT131C
     of TMT11 in eight columns read columns 1 to 8.
 
     Raises:
@@ -358,7 +358,8 @@ def resolve_channel_labels(
        ``infer_tmtplex`` / ``infer_itraqplex`` — robust even when a channel is
        empty in the data.
     2. Fallback: the smallest plex of the reagent family whose channel count
-       covers the highest index present in ``channel_indices``.
+       covers the highest index present in ``channel_indices`` and that has every
+       channel of the family the SDRF declares beside other labels.
 
     Returns ``{}`` for non-isobaric or unresolvable input (caller falls back to
     the raw value / ``"LFQ"``).
@@ -379,15 +380,15 @@ def resolve_channel_labels(
     # NB: channel_indices may be a numpy array (df[col].values), so test for
     # None explicitly — `channel_indices or ()` raises on array truthiness.
     indices = _channel_indices(channel_indices)
-    if not indices:
-        return {}
-    max_index = max(indices)
+    return _smallest_plex(prefix, max(indices), sdrf_labels or ()) if indices else {}
 
-    family = {plex: labels for plex, labels in _channel_map().labels.items() if plex.startswith(prefix)}
-    for plex in sorted(family, key=lambda p: len(family[p])):
-        if len(family[plex]) >= max_index:
-            return family[plex]
-    return {}
+
+def _smallest_plex(prefix: str, max_index: int, sdrf_labels: Iterable[str]) -> dict[int, str]:
+    """The smallest plex of a family with channel *max_index* and every channel of the family among *sdrf_labels*."""
+    family = sorted((labels for plex, labels in _channel_map().labels.items() if plex.startswith(prefix)), key=len)
+    channels = {label for labels in family for label in labels.values()}
+    declared = channels & {normalize_label(label) for label in sdrf_labels}
+    return next((labels for labels in family if len(labels) >= max_index and declared <= set(labels.values())), {})
 
 
 def is_ms1_label(text: str) -> bool:
