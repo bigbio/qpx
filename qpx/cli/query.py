@@ -371,18 +371,28 @@ def _json_records(names, rows) -> str:
     field as strings, also those of a repeated column numbered ``feature_id_1``. A float keeps every
     digit, and NaN and infinities, which JSON cannot hold, become null. Other
     values take the Python form DuckDB gives them, as a DataFrame did: a map is
-    an object, its keys as text, and a decimal is a number, whole when its scale
-    is 0. A map whose keys repeat as text keeps its keys and values, as DuckDB
-    gives a map with list keys.
+    an object, its keys as text, and a decimal is a number of its own digits,
+    which a float rounds past 15 to 17, whole when its value is. A map whose
+    keys repeat as text keeps its keys and values, as DuckDB gives a map with
+    list keys.
     """
     import json
     import math
+    import re
+    import uuid
     from decimal import Decimal
+
+    # json writes a float, so a decimal goes in as a placeholder string that its digits replace.
+    token, decimals = uuid.uuid4().hex, []
 
     def whole(value):
         return (isinstance(value, int) and not isinstance(value, bool)) or (
-            isinstance(value, Decimal) and value.as_tuple().exponent >= 0
+            isinstance(value, Decimal) and value == value.to_integral_value()
         )
+
+    def digits(value):
+        decimals.append(str(value))
+        return f"{token}{len(decimals) - 1}"
 
     def text(value):
         # A map key, or a value JSON has no type for: bytes as UTF-8, a date or time in ISO format as a value.
@@ -394,7 +404,7 @@ def _json_records(names, rows) -> str:
         if isinstance(value, float):
             return value if math.isfinite(value) else None
         if isinstance(value, Decimal):
-            return int(value) if whole(value) else float(value)
+            return int(value) if whole(value) else digits(value)
         if isinstance(value, (list, tuple)):
             return [plain(item) for item in value]
         if isinstance(value, dict):
@@ -413,12 +423,13 @@ def _json_records(names, rows) -> str:
 
     keys = unique_names(names)
     records = [{key: cell(name, value) for key, name, value in zip(keys, names, row)} for row in rows]
-    return json.dumps(
+    written = json.dumps(
         records,
         indent=2,
         allow_nan=False,
         default=lambda value: value.isoformat() if hasattr(value, "isoformat") else text(value),
     )
+    return re.sub(f'"{token}(\\d+)"', lambda match: decimals[int(match.group(1))], written) if decimals else written
 
 
 def _require_file_for_parquet(output: Optional[Path], fmt: str) -> None:
@@ -429,7 +440,7 @@ def _require_file_for_parquet(output: Optional[Path], fmt: str) -> None:
 
 def _json(result):
     """The query result as JSON text, made from the rows DuckDB fetches, and its row count."""
-    rows = result.fetchall()
+    rows = result.fetchall_exact()
     return _json_records(result.columns, rows), len(rows)
 
 
