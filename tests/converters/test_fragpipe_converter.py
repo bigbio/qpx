@@ -358,13 +358,14 @@ def _write_feature_inputs(tmp_path, *, experiment, spectrum_source, protein="sp|
     return ion, psm
 
 
-def test_feature_psm_enrichment_uses_experiment_annotation(tmp_path):
+@pytest.mark.parametrize("run", ["mc38_p1", "mc38_1.5ug", "mc38_p.1"])
+def test_feature_psm_enrichment_uses_experiment_annotation(tmp_path, run):
     """A one-run experiment resolves to the exact raw-file PSM through FragPipe metadata."""
     from qpx.converters.fragpipe.converter import FragPipeConverter
 
-    ion, psm = _write_feature_inputs(tmp_path, experiment="mc38_p_1", spectrum_source="mc38_p1")
+    ion, psm = _write_feature_inputs(tmp_path, experiment="mc38_p_1", spectrum_source=run)
     annotation = tmp_path / "experiment_annotation.tsv"
-    annotation.write_text("file\tsample\nD:\\data\\mc38_p1.mzML\tmc38_p_1\n")
+    annotation.write_text(f"file\tsample\nD:\\data\\{run}.mzML\tmc38_p_1\n")
     output = tmp_path / "converted"
     FragPipeConverter(output_directory=output).convert(
         ion_file=ion,
@@ -381,6 +382,8 @@ def test_feature_psm_enrichment_uses_experiment_annotation(tmp_path):
     theoretical = compute_precursor_mz("PEPTIDEK", 2)
     assert rec["mass_error_ppm"] == pytest.approx(1e6 * (500.001 - theoretical) / theoretical, rel=1e-4)
     assert bool(rec["is_decoy"]) is True
+    psms = pq.read_table(output / "fragpipe.psm.parquet").to_pylist()
+    assert [(row["run_file_name"], row["scan"]) for row in psms] == [(run, [500])]
 
 
 def test_feature_takes_the_best_psm_of_its_run(tmp_path):

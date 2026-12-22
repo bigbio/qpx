@@ -41,13 +41,13 @@ logger = logging.getLogger(__name__)
 _PSM_MAP = get_field_mappings("fragpipe", "psm")
 
 
-def _parse_spectrum_id(identifier: str) -> Tuple[str, int]:
-    """Parse FragPipe Spectrum identifier into (source_file, scan_number).
+def parse_spectrum_id(identifier: str) -> Tuple[str, int]:
+    """Parse FragPipe Spectrum identifier into (source_file, scan_number), a scan of 0 when it does not parse.
 
-    Format: ``<source_file>.<scan>.<scan>.<charge>``
+    Format: ``<source_file>.<scan>.<scan>.<charge>``, where the name of the source file may hold dots.
     """
-    tokens = str(identifier).split(".")
-    source_file = tokens[0] if tokens else ""
+    tokens = str(identifier or "").rsplit(".", 3)
+    source_file = tokens[0]
     scan_number = 0
     if len(tokens) >= 2:
         try:
@@ -229,7 +229,7 @@ class FragPipePsmAdapter(BaseConverter):
         r = self._resolved
         # Parse Spectrum column for source file and scan
         spectrum_raw = str(row.get("Spectrum", ""))
-        source_file, scan_number = _parse_spectrum_id(spectrum_raw)
+        source_file, scan_number = parse_spectrum_id(spectrum_raw)
 
         # run_file_name is the source file stem
         run_file_name = source_file
