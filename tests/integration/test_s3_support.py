@@ -1,10 +1,10 @@
 """S3 support tests; the datasets they read are on a local server."""
 
+import contextlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-import duckdb
 import pyarrow.parquet as pq
 import pytest
 
@@ -55,17 +55,23 @@ class _S3Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
 
+@contextlib.contextmanager
+def _s3_server(root):
+    """The configuration of an S3 server whose buckets are the folders of *root*."""
+    with ThreadingHTTPServer(("127.0.0.1", 0), _S3Handler) as server:
+        server.root = root
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield {"endpoint": f"127.0.0.1:{server.server_port}", "use_ssl": False, "anonymous": True}
+        finally:
+            server.shutdown()
+
+
 @pytest.fixture
 def s3(tmp_path):
     """The configuration of an S3 server whose buckets are the folders of ``tmp_path``."""
-    with ThreadingHTTPServer(("127.0.0.1", 0), _S3Handler) as server, duckdb.connect() as other:
-        # DuckDB 1.5.0 may take the endpoint of the last database it queried for that of a new one at the same address, so
-        # the last is one that stays open.
-        other.execute("SELECT 1")
-        server.root = tmp_path
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        yield {"endpoint": f"127.0.0.1:{server.server_port}", "use_ssl": False, "anonymous": True}
-        server.shutdown()
+    with _s3_server(tmp_path) as config:
+        yield config
 
 
 class TestS3EngineConfig:
@@ -190,6 +196,20 @@ def test_datasets_are_read_and_merged(tmp_path, s3):
     footers = [table.schema.metadata.get(b"qpx.unique_definition") for table in merged]
     assert [table["run_file_name"].to_pylist() for table in merged] == [["a"], ["b"]]
     assert footers == [b"1.4", None]
+
+
+def test_a_dataset_is_read_from_its_own_server(tmp_path):
+    """The servers have one bucket and key; DuckDB 1.5.0 read about one such dataset in four from the server before."""
+    names = ["first", "second"]
+    for name in names:
+        with FeatureWriter(tmp_path / name / "bucket" / "dataset" / "x.feature.parquet") as writer:
+            writer.write_batch([make_feature_record(run_file_name=name)])
+    read = []
+    with _s3_server(tmp_path / "first") as first, _s3_server(tmp_path / "second") as second:
+        for server in [first, second] * 20:
+            with Dataset("s3://bucket/dataset/", structures=["feature"], s3_config=server) as dataset:
+                read += [run for (run,) in dataset.sql("SELECT run_file_name FROM feature").fetchall()]
+    assert read == names * 20
 
 
 @pytest.mark.parametrize(
