@@ -279,7 +279,7 @@ class MaxQuantConverter(BaseOrchestrator):
         *converted*, when given, is called with the map before the feature file closes.
         *options*, ``peptides_path``, ``link_evidence``, ``loaded`` and ``pool``, go to :meth:`MaxQuantFeatureAdapter.convert`.
         """
-        pepmap_path = str(output_path).replace(".feature.parquet", ".pepmap.parquet")
+        pepmap_path = f"{str(output_path).removesuffix('feature.parquet')}pepmap.parquet"
 
         def written(evidence_feature_ids: dict) -> None:
             # The pepmap is written while the last features are encoded.
@@ -320,7 +320,7 @@ class MaxQuantConverter(BaseOrchestrator):
             )
             entries = score_ontology_entries(adapter.get_discovered_scores(), view=PG)
             mappings = adapter.get_resolved_columns()
-        write_protein_view(str(protein_groups_file), str(output_path).replace(".pg.parquet", ".protein.parquet"))
+        write_protein_view(str(protein_groups_file), f"{str(output_path).removesuffix('pg.parquet')}protein.parquet")
         return entries, mappings
 
     def _convert_sites(self, sites_files, evidence_file, sdrf_file, output_path, experiment_runs=None) -> None:

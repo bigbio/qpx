@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import glob
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -149,9 +148,9 @@ def reconcile_ontology_entries(entries: list[dict], output_folder: Path, prefix:
     CV parameter, intensity name or CV-mapped column without a row gets one, so
     the view stays true however the converter assembled its mappings.
     """
-    views = {}
-    for path in sorted(Path(output_folder).glob(f"{glob.escape(prefix)}.*.parquet")):
-        view = path.name[len(prefix) + 1 : -len(".parquet")]
-        if view not in _NON_DATA_VIEWS:
-            views[view] = path
+    from qpx.dataset import Dataset
+
+    # By the names of the views: x.a.psm.parquet is one of the dataset x.a, and none of the dataset x.
+    files = {view: Path(output_folder) / f"{prefix}.{view}.parquet" for view in Dataset.structure_names()}
+    views = {view: path for view, path in files.items() if view not in _NON_DATA_VIEWS and path.is_file()}
     return describe_views([entry for entry in entries if entry["view"] in views], views)
