@@ -246,6 +246,7 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         super().__init__(duckdb_memory, duckdb_threads, conn)
         self._resolved_feature: dict[str, str] = {}
         self._mod_masses = mod_masses
+        self.additional_maxlfq_from_matrix = False
 
     def convert(
         self,
@@ -262,7 +263,7 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         Args:
             diann_report: Path to the DIA-NN ``report.tsv``.
             pg_matrix_path: Optional DIA-NN ``pg_matrix.tsv``. A label-free group
-                without PG.MaxLFQ in the report takes the matrix value; the
+                without a positive PG.MaxLFQ in the report takes the matrix value; the
                 report alone gives the pg view, and DIA-NN writes no matrix for
                 a channel (plexDIA) report.
             output_path: Destination Parquet path.
@@ -296,6 +297,7 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         runs = self._get_unique_runs()
 
         quantified = 0
+        self.additional_maxlfq_from_matrix = False
         batches = list(self._run_batches(validate_identifier(self._resolved_pg["run_file_name"]), runs, batch_rows))
         # A worker thread queries the next batch's rows, on its own cursor, while this one is aggregated and written.
         with (
@@ -484,8 +486,12 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         if pg_matrix_indexed is not None and not channel_col:
             fallback = _matrix_fallback(
                 [codes.keys[k] for k in group_key], [codes.run_names[r] for r in group_run], pg_matrix_indexed
+            )[owner]
+            missing_lfq = np.isnan(values["lfq"])
+            self.additional_maxlfq_from_matrix = self.additional_maxlfq_from_matrix or bool(
+                np.any(missing_lfq & ~np.isnan(fallback) & ~np.isnan(values["pg_quantity_raw"]))
             )
-            values["lfq"] = np.where(np.isnan(values["lfq"]), fallback[owner], values["lfq"])
+            values["lfq"] = np.where(missing_lfq, fallback, values["lfq"])
         labels = pa.array(codes.labels, pa.string()).take(channels.column("_label").to_numpy())
         columns = {
             **_record_columns(schema, report, groups, channels, codes, owner),

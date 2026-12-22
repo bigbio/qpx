@@ -1267,6 +1267,76 @@ class TestDiaNNOntologyConversion:
         }
         assert rows[("feature", "anchor_protein")]["source_column_name"] is None
 
+    @pytest.mark.parametrize(
+        ("report_run", "fallback_quantity", "expected_source"),
+        [
+            pytest.param(None, 10.0, (None, None), id="matrix-only-maxlfq"),
+            pytest.param("run_C", 10.0, (None, None), id="mixed-sources"),
+            pytest.param("run_A", 10.0, (None, None), id="matrix-in-second-batch"),
+            pytest.param("run_A", None, ("PG.MaxLFQ", "DIA-NN"), id="matrix-only-for-primary"),
+        ],
+    )
+    def test_maxlfq_source_column_with_pg_matrix(self, tmp_path, monkeypatch, report_run, fallback_quantity, expected_source):
+        """Only matrix values emitted as additional MaxLFQ clear the ontology source column."""
+        from click.testing import CliRunner
+
+        from qpx.cli.convert import convert
+
+        monkeypatch.setattr("qpx.converters.diann.converter.report_batch_rows", lambda _: 1)
+        report = tmp_path / "report.tsv"
+        rows = [
+            _diann_row(**{"Run": "run_B", "Modified.Sequence": "PEPTIDEK", "PG.Quantity": fallback_quantity, "PG.MaxLFQ": 0.0})
+        ]
+        if report_run is not None:
+            rows.append(
+                _diann_row(
+                    **{
+                        "Run": report_run,
+                        "Protein.Group": "P2",
+                        "Stripped.Sequence": "PEPTIDER",
+                        "Modified.Sequence": "PEPTIDER",
+                        "Precursor.Id": "PEPTIDER2",
+                        "PG.Quantity": 15.0,
+                        "PG.MaxLFQ": 35.0,
+                    }
+                )
+            )
+        pd.DataFrame(rows).to_csv(report, sep="\t", index=False)
+        matrix = tmp_path / "pg_matrix.tsv"
+        pd.DataFrame([{"Protein.Group": "P1", "Protein.Names": "N1", "Genes": "G1", "run_B": 20.0}]).to_csv(
+            matrix, sep="\t", index=False
+        )
+        out = tmp_path / "out"
+        result = CliRunner().invoke(
+            convert,
+            ["diann", "--report-path", str(report), "--pg-matrix-path", str(matrix), "--output-folder", str(out), "--no-mudata"],
+        )
+        assert result.exit_code == 0, result.output
+
+        pg = {row["anchor_protein"]: row for row in read_view_table(out / "diann.pg.parquet").to_pylist()}
+        assert pg["P1"]["intensity"] == (20.0 if fallback_quantity is None else fallback_quantity)
+        maxlfq = {
+            group: entry["intensity_value"]
+            for group, row in pg.items()
+            for channel in row["additional_intensities"] or []
+            for entry in channel["intensities"]
+            if entry["intensity_name"] == "maxlfq"
+        }
+        expected_maxlfq = {"P1": 20.0} if fallback_quantity is not None else {}
+        if report_run is not None:
+            expected_maxlfq["P2"] = 35.0
+        assert maxlfq == expected_maxlfq
+
+        features = {row["sequence"]: row for row in read_view_table(out / "diann.feature.parquet").to_pylist()}
+        assert features["PEPTIDEK"]["additional_intensities"] is None
+        ontology = {
+            (row["view"], row["field_name"]): (row["source_column_name"], row["source_tool"])
+            for row in pq.read_table(out / "diann.ontology.parquet").to_pylist()
+        }
+        if report_run is not None:
+            assert ontology["feature", "pg_maxlfq"] == ("PG.MaxLFQ", "DIA-NN")
+        assert ontology["pg", "maxlfq"] == expected_source
+
     def test_pg_qvalue_column_keeps_its_cv_term(self, converted_output):
         """PG.Q.Value is only the pg_qvalue column, and its row still names the PSI-MS term (#377)."""
         table = pq.read_table(str(converted_output / "diann_test.ontology.parquet"))

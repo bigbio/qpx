@@ -128,9 +128,10 @@ class DiaNNConverter(BaseOrchestrator):
             )
             self._ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=PG))
             cols = adapter.get_table_columns("report")
-            self._resolved_mappings_by_view[PG] = resolve_columns(
-                {**get_field_mappings("diann", "pg"), **PG_SOURCE_COLUMNS}, cols
-            )
+            resolved = resolve_columns({**get_field_mappings("diann", "pg"), **PG_SOURCE_COLUMNS}, cols)
+            if adapter.additional_maxlfq_from_matrix:
+                resolved.pop("maxlfq", None)
+            self._resolved_mappings_by_view[PG] = resolved
         if earlier is not None and pg_path.stat().st_ino == earlier:
             pg_path.unlink()
         # The adapter writes a few dozen runs at a time, fewer rows than a row group: a
