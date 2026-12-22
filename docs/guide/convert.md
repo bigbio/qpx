@@ -316,7 +316,8 @@ distinguishes them. The file footer records `xic_selection`, `xic_window`,
 folder of a `qpxc convert diann` conversion with the same prefix (`diann` when
 neither command is given `--output-prefix`), the view joins that dataset: its
 ontology rows and a provenance step are added and a recorded integrity is
-refreshed.
+refreshed. The export of a run `run1` has the name of the view of a dataset
+`run1`, so the command stops where the view would replace one of the exports.
 
 ### Output Files {#diann-xic-output}
 

@@ -111,6 +111,19 @@ def test_diann_xic_cli(tmp_path):
     assert (output / "PXD000001.xic.parquet").exists()
 
 
+def test_diann_xic_cli_does_not_replace_the_export_of_a_run(tmp_path):
+    """In one folder, the export of run1 and the xic view of a dataset run1 are the same file."""
+    export = tmp_path / "run1.xic.parquet"
+    _write_xic(export)
+    before = export.read_bytes()
+    arguments = ["--xic-folder", str(tmp_path), "--output-folder", str(tmp_path), "--output-prefix"]
+    result = CliRunner().invoke(convert_diann_xic_cmd, [*arguments, "run1"])
+    assert result.exit_code == 1
+    assert "would replace run1.xic.parquet, which it reads" in result.output
+    assert export.read_bytes() == before
+    assert CliRunner().invoke(convert_diann_xic_cmd, [*arguments, "x"]).exit_code == 0
+
+
 def test_diann_xic_cli_adds_the_xic_rows_to_the_ontology_of_a_dataset(tmp_path):
     """Written beside the ontology view of a dataset, the xic view gets its rows; the other rows stay."""
     from qpx.writers.ontology import OntologyWriter

@@ -21,7 +21,7 @@ from .options import (
     _project_accession_option,
     _verbose_option,
 )
-from .output import _conversion_folder
+from .output import _conversion_folder, _refuse_to_replace
 from .postprocess import _describe_in_dataset, _finish_conversion
 
 
@@ -309,14 +309,12 @@ def convert_diann_xic_cmd(**options):
     output_folder = options["output_folder"]
     output_folder.mkdir(parents=True, exist_ok=True)
     prefix = options["output_prefix"] or "diann"
+    output = output_folder / f"{prefix}.xic.parquet"
+    # DIA-NN names the export of a run as QPX names the view of a dataset.
+    _refuse_to_replace([output], xic_files)
 
     from qpx.converters.diann.xic_adapter import convert_diann_xic
 
-    traces = convert_diann_xic(
-        xic_files, output_folder / f"{prefix}.xic.parquet", label=options["label"], extraction=_xic_extraction(options)
-    )
-    _describe_in_dataset(output_folder / f"{prefix}.xic.parquet", "xic")
-    click.echo(
-        f"XIC conversion complete: {traces} traces from {len(xic_files)} run(s). "
-        f"Output: {output_folder / f'{prefix}.xic.parquet'}"
-    )
+    traces = convert_diann_xic(xic_files, output, label=options["label"], extraction=_xic_extraction(options))
+    _describe_in_dataset(output, "xic")
+    click.echo(f"XIC conversion complete: {traces} traces from {len(xic_files)} run(s). Output: {output}")
