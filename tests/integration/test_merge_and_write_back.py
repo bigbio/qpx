@@ -617,6 +617,9 @@ class TestMergeOutput:
         assert len(composites) == 2
         with qpx.open_dataset(str(tmp_path / "merged")) as merged:
             assert merged.feature.count() == 2
+            for prefix in (None, "merged-2", "../merged/merged-2"):
+                with pytest.raises(ValueError, match="one of the 2 files feature is read from"):
+                    merged.save_structure(merged.feature.to_arrow(), "feature", prefix=prefix)
 
 
 class TestOpening:

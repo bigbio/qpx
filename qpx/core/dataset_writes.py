@@ -172,6 +172,12 @@ class _DatasetWriteMixin:
         -------
         Path
             Path to the written Parquet file.
+
+        Raises
+        ------
+        ValueError
+            If the file is one of several that the view is read from: open the
+            dataset with its ``file_prefix`` to replace it.
         """
         import pyarrow as pa
 
@@ -184,6 +190,12 @@ class _DatasetWriteMixin:
         path = Path(self.path)
         file_prefix = prefix or self._dataset_prefix(structure)
         output_path = path / f"{file_prefix}{suffix}"
+        files = self._structures[structure].file_paths if structure in self._structures else []
+        if len(files) > 1 and output_path.exists() and any(map(output_path.samefile, files)):
+            raise ValueError(
+                f"{output_path.name} is one of the {len(files)} files {structure} is read from, and replacing it would count "
+                "the rows of the others twice: open the dataset with the file_prefix of the file to replace"
+            )
 
         with writer_cls(output_path, **self._source_writer_options(structure)) as writer:
             if isinstance(data, list):

@@ -1,5 +1,7 @@
 """Tests for QPX Dataset class: auto-discovery, SQL, partial loading, register_external."""
 
+import shutil
+
 import pandas as pd
 import pyarrow as pa
 import pytest
@@ -589,6 +591,15 @@ class TestSaveAnndata:
 
             loaded = anndata.read_h5ad(path)
             assert loaded.shape == (1, 2)
+
+    def test_save_anndata_of_a_dataset_with_two_prefixes(self, dataset_dir):
+        """It replaces no file that a view is read from, so it takes the first prefix."""
+        anndata = pytest.importorskip("anndata")
+        import numpy as np
+
+        shutil.copy(dataset_dir / "exp.dataset.parquet", dataset_dir / "other.dataset.parquet")
+        with Dataset(dataset_dir) as ds:
+            assert ds.save_anndata(anndata.AnnData(X=np.array([[1.0]])), view="ae").name == "exp.ae.h5ad"
 
 
 # ---------------------------------------------------------------------------
