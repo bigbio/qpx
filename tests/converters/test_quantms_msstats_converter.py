@@ -132,6 +132,29 @@ def test_peptide_under_several_protein_names_is_not_group_unique(tmp_path):
     assert table.column("is_group_unique").to_pylist() == [False]
 
 
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        (("P55011", "sp|P55011|S12A2_HUMAN"), (True, None)),
+        (("P55011;P02768", "P02768;P55011"), (False, None)),
+        (("P55011;P55011", "P55011"), (True, None)),
+        (("P55011;P02768", "P02768;P55012"), (False, False)),
+        (("P55011", "contam_P55011"), (False, False)),
+        (("P55011", "P55011-2"), (False, False)),
+    ],
+)
+def test_protein_names_of_one_group_are_one_group(tmp_path, names, expected):
+    """Two ProteinName values naming the same accessions, in any form or order, are one group, not two."""
+    sdrf = tmp_path / "lfq.sdrf.tsv"
+    msstats = tmp_path / "lfq_msstats_in.csv"
+    _write_sdrf(sdrf, {"run1.mzML": ["label free sample"]})
+    row = {"PeptideSequence": "PEPTIDEK", "PrecursorCharge": 2, "Run": 1, "Intensity": 100.0, "Reference": "run1.mzML"}
+    pd.DataFrame([{**row, "ProteinName": name} for name in names]).to_csv(msstats, index=False)
+
+    (feature,) = pq.read_table(_convert(msstats, sdrf, tmp_path / "output"), columns=["unique", "is_group_unique"]).to_pylist()
+    assert (feature["unique"], feature["is_group_unique"]) == expected
+
+
 def test_quoted_comma_after_csv_sniff_sample_is_parsed(tmp_path):
     """A late quoted comma must not change the inferred CSV dialect."""
     sdrf = tmp_path / "lfq.sdrf.tsv"

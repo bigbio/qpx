@@ -231,6 +231,31 @@ def test_pg_counts_are_null_without_mapping_evidence_or_for_decoys(tmp_path, evi
     assert pg["feature_counts"] is None
 
 
+@pytest.mark.parametrize(
+    ("other_group", "qvalue_threshold", "expected_runs", "shared"),
+    [
+        pytest.param("P1;P2", None, {"run_A", "run_B"}, True, id="overlapping"),
+        pytest.param("P2", None, {"run_A", "run_B"}, False, id="disjoint"),
+        pytest.param("P1;P2", 0.01, {"run_A"}, False, id="overlap-filtered"),
+    ],
+)
+def test_pg_counts_use_known_group_overlap_without_protein_ids(tmp_path, other_group, qvalue_threshold, expected_runs, shared):
+    """Without Protein.Ids, overlap among retained target groups proves sharing."""
+    rows = [
+        _row(),
+        _row(**{"Run": "run_B.raw", "Protein.Group": other_group, "Q.Value": 0.02}),
+    ]
+    for row in rows:
+        del row["Protein.Ids"]
+
+    pg = {row["anchor_run"]: row for row in _pg(tmp_path, rows, qvalue_threshold=qvalue_threshold)}
+
+    assert set(pg) == expected_runs
+    for row in pg.values():
+        assert row["peptide_counts"] == ({"total_sequences": 1, "unique_sequences": 0} if shared else None)
+        assert row["feature_counts"] == ({"total_features": 1, "unique_features": 0} if shared else None)
+
+
 def test_pg_counts_combine_specificity_per_object_across_runs(tmp_path):
     """The dataset's groups determine specificity, and a shared form makes its sequence shared."""
     rows = [

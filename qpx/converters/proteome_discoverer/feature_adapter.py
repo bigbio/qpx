@@ -38,6 +38,16 @@ def _feature_scores(scores: list[dict] | None) -> tuple[list[dict] | None, float
     return kept or None, fraction
 
 
+def _precursor_proteins(row: dict) -> tuple[set[str], list[str]]:
+    """The master proteins of a precursor's PSMs, and the proteins it maps to: none when no PSM lists any."""
+    masters, mapped = (
+        {accession for accessions in row[name] or () for accession in split_accessions(accessions)}
+        for name in ("_masters", "_mapped")
+    )
+    # A master protein of any PSM is one the peptide maps to, also where that PSM lists no proteins.
+    return masters, sorted(mapped | masters) if mapped else []
+
+
 def reporter_channels(columns) -> dict[str, str]:
     """Reporter abundance column of a PSM export -> canonical label of its channel."""
     return {column: normalize_label(match.group(1)) for column in columns if (match := _REPORTER_COLUMN.match(column))}
@@ -100,10 +110,12 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
             for position, column in enumerate(self._channels)
         ]
         ms1_sql = f'MAX(TRY_CAST("{ms1}" AS DOUBLE)) OVER g' if ms1 else "CAST(NULL AS DOUBLE)"
-        # Every protein a PSM of the precursor maps to, as one PSM may map to more than another.
-        mapped = self._resolved.get("protein_accessions")
-        mapped_sql = f'list("{mapped}") OVER g' if mapped else "CAST(NULL AS VARCHAR[])"
-        aggregates = [*sums, f"{ms1_sql} AS _ms1", "COUNT(*) OVER g AS _psm_count", f"{mapped_sql} AS _mapped"]
+        # Every protein a PSM of the precursor maps to, and every master protein, as one PSM may map to more than another.
+        lists = []
+        for field, alias in (("protein_accessions", "_mapped"), ("anchor_protein", "_masters")):
+            column = self._resolved.get(field)
+            lists.append(f'list("{column}") OVER g AS {alias}' if column else f"CAST(NULL AS VARCHAR[]) AS {alias}")
+        aggregates = [*sums, f"{ms1_sql} AS _ms1", "COUNT(*) OVER g AS _psm_count", *lists]
         ambiguity = self._resolved.get("psm_ambiguity")
         used = [f"COALESCE(\"{ambiguity}\", '') <> 'Rejected'"] if ambiguity else []
         quan_info = self._resolved.get("quan_info")
@@ -144,7 +156,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
         sequence, charge = row["_sequence"], row["_charge"]
         peptidoform, modifications = peptide_identity(sequence, row["_modifications"])
         masters = split_accessions(row.get(self._resolved.get("anchor_protein")))
-        mapped = sorted({accession for accessions in row["_mapped"] or () for accession in split_accessions(accessions)})
+        known, mapped = _precursor_proteins(row)
         anchor = masters[0] if masters else None
         if mapped:
             self._pepmap.setdefault(peptidoform, (sequence, set()))[1].update(mapped)
@@ -153,7 +165,7 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
         if apex_minutes is not None:
             spectrum["rt"] = apex_minutes * 60
         members = self._protein_groups.get(anchor) or masters
-        unique, specific = peptide_specificity(mapped, members, self._groups_of, known=masters)
+        unique, specific = peptide_specificity(mapped, members, self._groups_of, known=known)
         gene = self._genes.get(anchor)
         scores, interference = _feature_scores(self.search_scores(row))
         return {

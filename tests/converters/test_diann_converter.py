@@ -1777,11 +1777,11 @@ def test_diann_one_protein_group_another_group_shares_is_not_unique_without_prot
         for row in _precursor_rows([("AAAK", "A", "A", 0), ("CCCK", "A;C", "A;C", 0), ("DDDK", "D", "D", 0)])
     ]
     flags = {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in _feature_rows_single_run(tmp_path, rows)}
-    assert flags == {"AAAK": (False, None), "CCCK": (False, None), "DDDK": (None, None)}
+    assert flags == {"AAAK": (False, False), "CCCK": (False, False), "DDDK": (None, None)}
 
 
-def test_diann_group_unique_is_null_without_protein_ids(tmp_path):
-    """Without Protein.Ids the proteins a precursor maps to are unknown."""
+def test_diann_group_unique_is_null_for_disjoint_groups_without_protein_ids(tmp_path):
+    """Without Protein.Ids, disjoint protein groups leave group specificity unknown."""
     rows = [{k: v for k, v in row.items() if k != "Protein.Ids"} for row in _group_unique_rows()]
     assert {row["is_group_unique"] for row in _feature_rows_single_run(tmp_path, rows)} == {None}
 

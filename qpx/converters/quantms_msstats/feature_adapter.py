@@ -144,6 +144,7 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
         if channel_map is not None:
             self._register_frame("_channel_map", channel_map)
         self._register_peptides()
+        self._register_proteins()
         self._create_normalized_table(channel_map is not None)
         self._validate_normalized_rows()
         self._validate_run_labels()
@@ -325,6 +326,21 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
                 }
             )
         self._register_frame("_peptide_lookup", pd.DataFrame(records))
+
+    def _register_proteins(self) -> None:
+        """Each ProteinName with its group: the distinct accessions it names, sorted, and how many there are."""
+        protein_column = validate_identifier(self._columns["protein"])
+        rows = self._conn.execute(
+            sql_build(
+                "SELECT DISTINCT trim(CAST($protein AS VARCHAR)) FROM _msstats_input WHERE $protein IS NOT NULL",
+                protein=protein_column,
+            )
+        ).fetchall()
+        records = []
+        for (raw,) in rows:
+            members = sorted(_split_proteins([raw]))
+            records.append({"protein_raw": raw, "protein_group": ";".join(members), "protein_count": len(members)})
+        self._register_frame("_protein_lookup", pd.DataFrame(records, columns=["protein_raw", "protein_group", "protein_count"]))
 
     def _create_normalized_table(self, is_isobaric: bool) -> None:
         protein = validate_identifier(self._columns["protein"])
