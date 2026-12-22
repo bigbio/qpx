@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pyarrow as pa
 
 from qpx.core.lazy_pandas import pd
@@ -73,6 +75,33 @@ class QueryResult:
                 table = table.set_column(index, table.field(index).name, table.column(index).cast(pa.duration("us")))
         pq.write_table(table, str(path), compression=compression)
         return table.num_rows
+
+    def to_csv(self, path_or_buf, sep: str = ",") -> int:
+        """Write as CSV to a path or text buffer, as a DataFrame writes it, and return the row count.
+
+        An array keeps every element and each float the digits that read back as it, where numpy shortens an array
+        past 1,000 elements and floats to 8 digits. A HUGEINT, UHUGEINT or DECIMAL, and a list or array of them, is
+        written as DuckDB's text of it: a DataFrame holds a HUGEINT or DECIMAL as a float, which keeps 15 to 17
+        digits, and refuses a UHUGEINT.
+        """
+        import numpy as np
+
+        df = pd.DataFrame()
+        if self._relation is not None:
+            kinds = self._relation.types
+            if any(_holds_wide_number(kind) for kind in kinds):
+                columns = []
+                for index, (name, kind) in enumerate(zip(unique_names(self._relation.columns), kinds)):
+                    expression = f"#{index + 1}"
+                    if _holds_wide_number(kind):
+                        expression = f"CAST({expression} AS VARCHAR)"
+                    columns.append(f"{expression} AS {_quoted(name)}")
+                df = self._relation.project(", ".join(columns)).df()
+            else:
+                df = self._relation.df()
+        with np.printoptions(threshold=sys.maxsize, floatmode="unique"):
+            df.to_csv(path_or_buf, index=False, sep=sep)
+        return len(df)
 
     def to_polars(self):
         """Materialize as a Polars DataFrame."""
@@ -146,6 +175,13 @@ def _quoted(name: str) -> str:
 
 def _literal(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
+
+
+def _holds_wide_number(kind) -> bool:
+    """Whether a column is, or lists, numbers that numpy turns into floats: a struct or map holds them as Python values."""
+    while kind.id in ("list", "array"):
+        kind = kind.children[0][1]
+    return kind.id in ("hugeint", "uhugeint", "decimal")
 
 
 def _parquet_column(expression: str, column: str, kind) -> tuple[str, bool]:

@@ -10,6 +10,7 @@ Subcommands:
     qpxc query head    — Show first N rows of a structure
 """
 
+import io
 import logging
 import sys
 from pathlib import Path
@@ -341,16 +342,18 @@ def query_head_cmd(
             col_list = [c.strip() for c in columns.split(",")]
             query = query.select(*col_list)
 
-        df = query.to_df()
-
         if output_format == "table":
+            df = query.to_df()
+            shown = len(df)
             click.echo(df.to_string(index=False))
-        elif output_format in ("csv", "tsv"):
-            click.echo(_csv(df, output_format))
+        else:
+            text = io.StringIO()
+            shown = ds.sql(query.query.build_sql()).to_csv(text, _separator(output_format))
+            click.echo(text.getvalue())
 
         total = struct.count()
         click.echo(
-            f"\n--- Showing {len(df)} of {total} rows in {structure} ---",
+            f"\n--- Showing {shown} of {total} rows in {structure} ---",
             err=True,
         )
 
@@ -430,13 +433,8 @@ def _json(result):
     return _json_records(result.columns, rows), len(rows)
 
 
-def _csv(df, fmt: str, path: Optional[Path] = None):
-    """A DataFrame as CSV or TSV, written to *path* or returned: with every element of an array, and each float
-    with the digits that read back as it, where numpy shortens an array past 1,000 elements and floats to 8 digits."""
-    import numpy as np
-
-    with np.printoptions(threshold=sys.maxsize, floatmode="unique"):
-        return df.to_csv(path, index=False, sep="\t" if fmt == "tsv" else ",")
+def _separator(fmt: str) -> str:
+    return "\t" if fmt == "tsv" else ","
 
 
 def _write_output(result, path: Path, fmt: str) -> int:
@@ -451,17 +449,13 @@ def _write_output(result, path: Path, fmt: str) -> int:
         text, count = _json(result)
         path.write_text(text)
         return count
-    df = result.to_df()
-    _csv(df, fmt, path)
-    return len(df)
+    return result.to_csv(path, _separator(fmt))
 
 
 def _print_table(result, fmt: str) -> int:
     """Print a query result to stdout in the requested format, and return its row count."""
-    if fmt == "json":
-        text, count = _json(result)
-    else:
-        df = result.to_df()
-        text, count = _csv(df, fmt), len(df)
+    if fmt != "json":
+        return result.to_csv(sys.stdout, _separator(fmt))
+    text, count = _json(result)
     sys.stdout.write(text)
     return count
