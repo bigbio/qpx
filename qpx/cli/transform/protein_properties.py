@@ -37,6 +37,9 @@ def annotate_dataset_protein_properties(
     ``--fasta``. Views are staged and moved into place, so an in-place run never
     truncates a parquet that is still being read. The MuData view carries none of
     these fields, so it is left as is.
+
+    A converter gives the ``prefix`` of the flat views it just wrote, which another
+    dataset in the folder, partitioned views included, has no part in.
     """
     from tempfile import TemporaryDirectory
 
@@ -45,14 +48,16 @@ def annotate_dataset_protein_properties(
     from qpx.transforms.protein_properties import annotate_protein_properties
 
     dataset = dataset.resolve()
-    prefix = _gene_map_dataset_prefix(dataset, command="protein-properties", prefix=prefix)
+    converted = prefix is not None
+    if not converted:
+        prefix = _gene_map_dataset_prefix(dataset, command="protein-properties")
     out_dir = dataset if in_place else Path(output_folder).resolve()
     if not in_place:
         _copy_dataset_files(dataset, out_dir)
 
     with TemporaryDirectory(prefix=".protein_properties_tmp-", dir=out_dir) as temporary:
         staging = Path(temporary)
-        report, names = annotate_protein_properties(dataset, prefix, fasta, staging, fasta_uri)
+        report, names = annotate_protein_properties(dataset, prefix, fasta, staging, fasta_uri, partitioned=not converted)
         if not any(name.endswith((".pg.parquet", ".feature.parquet")) for name in names):
             raise click.ClickException(f"No pg or feature Parquet file found in {dataset}")
         protein, ontology = f"{prefix}.protein.parquet", f"{prefix}.ontology.parquet"

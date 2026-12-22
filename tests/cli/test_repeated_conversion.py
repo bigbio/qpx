@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
@@ -384,6 +385,23 @@ def test_another_fasta_fills_the_protein_view_anew(tmp_path):
     alone = _converted([*_ANDES, "--fasta", new], tmp_path / "alone")
     assert _contents(_converted([*_ANDES, "--fasta", new], output)) == _contents(alone)
     assert "MKLSSVPR" in pq.read_table(output / "x.protein.parquet").column("sequence").to_pylist()
+
+
+@pytest.mark.parametrize("view", ["psm", "feature"])
+def test_a_partitioned_view_in_the_folder_is_no_evidence_for_a_protein(tmp_path, view):
+    """Its files name no dataset: the sequence coverage is that of the peptides in this one, the first time and the next."""
+    fasta = _file(tmp_path, "in.fasta", ">sp|P09669|COX6C_HUMAN Test GN=TEST\nPEPTIDEKMAPEVLPKPR\n")
+    arguments = [*_DIANN, "--fasta", fasta]
+    alone = _contents(_converted(arguments, tmp_path / "alone"))
+    output, aside = tmp_path / "out", tmp_path / view
+    for folder in (output, aside):
+        folder.mkdir()
+    pq.write_table(pa.table({"sequence": ["PEPTIDEK"], "protein_accessions": [["P09669"]]}), aside / "part-0.parquet")
+    for _ in range(2):
+        aside.rename(output / view)
+        _converted(arguments, output)
+        (output / view).rename(aside)
+        assert _contents(output) == alone
 
 
 @pytest.mark.parametrize("step", ["_preserve_sdrf", "_log_summary"])

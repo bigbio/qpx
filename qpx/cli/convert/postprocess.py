@@ -91,11 +91,11 @@ def _write_mudata(output_folder: Path, prefix: str) -> None:
         click.echo(f"MuData view: {written.name}")
 
 
-def _annotate_protein_properties(output_folder: Path, fasta: Optional[Path], prefix: Optional[str] = None) -> None:
+def _annotate_protein_properties(output_folder: Path, fasta: Optional[Path], prefix: str) -> None:
     """Fill null protein properties from an optional FASTA after a conversion.
 
     The conversion has already succeeded, so a dataset this step cannot handle
-    (e.g. partitioned views) is reported and left as converted rather than failed.
+    (e.g. without a feature or pg view) is reported and left as converted rather than failed.
     """
     if fasta is None:
         return

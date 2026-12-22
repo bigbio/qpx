@@ -263,14 +263,15 @@ def _evidence_query(column: str, has_decoy_flag: bool) -> str:
     return template.replace("{decoy}", _TARGET_ONLY if has_decoy_flag else "")
 
 
-def _view_files(dataset_dir: Path, prefix: str, view: str) -> list[Path]:
-    """The flat ``<prefix>.<view>.parquet`` file, else the files of a partitioned ``<view>/`` directory, if there are any.
+def _view_files(dataset_dir: Path, prefix: str, view: str, partitioned: bool) -> list[Path]:
+    """The flat ``<prefix>.<view>.parquet`` file, else, if *partitioned*, the files of a ``<view>/`` directory, if there are any.
 
     ``Dataset`` reads either layout, so evidence must too: a partitioned PSM view
     that is skipped leaves coverage built from group membership alone, the
     undercount PSM evidence exists to prevent.
     """
-    return local_parquet_files([dataset_dir / f"{prefix}.{view}.parquet"]) or local_parquet_files([dataset_dir / view])
+    flat = local_parquet_files([dataset_dir / f"{prefix}.{view}.parquet"])
+    return flat if flat or not partitioned else local_parquet_files([dataset_dir / view])
 
 
 def _peptide_protein_candidates(
@@ -522,11 +523,14 @@ def annotate_protein_properties(
     fasta_path: str | Path,
     staging: str | Path,
     fasta_uri: str | None = None,
+    partitioned: bool = True,
 ) -> tuple[ProteinPropertiesReport, list[str]]:
     """Write FASTA-annotated pg/feature (and provenance) views for a dataset into ``staging``.
 
     Returns the report and the file names written, which the caller moves into
-    place. Nothing in ``dataset_dir`` is modified here.
+    place. Nothing in ``dataset_dir`` is modified here. A view that the dataset
+    has no flat file of is read from the partitioned ``<view>/`` directory, unless
+    ``partitioned`` is false: that directory names no dataset.
     """
     dataset_dir, staging, fasta_path = Path(dataset_dir), Path(staging), Path(fasta_path)
     fasta = FastaSequences.from_path(fasta_path)
@@ -537,8 +541,8 @@ def annotate_protein_properties(
     pg_path = dataset_dir / f"{prefix}.pg.parquet"
     feature_path = dataset_dir / f"{prefix}.feature.parquet"
     candidates = _peptide_protein_candidates(
-        _view_files(dataset_dir, prefix, "feature"),
-        _view_files(dataset_dir, prefix, "psm"),
+        _view_files(dataset_dir, prefix, "feature", partitioned),
+        _view_files(dataset_dir, prefix, "psm", partitioned),
         used=report.coverage_evidence,
     )
 

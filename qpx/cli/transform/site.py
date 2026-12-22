@@ -73,7 +73,7 @@ def transform_site_cmd(dataset: Path, modifications: tuple, in_place: bool, outp
         logging.getLogger().setLevel(logging.DEBUG)
     _validate_destination(dataset, in_place, output_folder)
     dataset = dataset.resolve()
-    prefix = _gene_map_dataset_prefix(dataset, command="site", prefix=None)
+    prefix = _gene_map_dataset_prefix(dataset, command="site")
     feature = dataset / f"{prefix}.feature.parquet"
     if not feature.is_file():
         raise click.ClickException(f"No feature Parquet file found in {dataset}")

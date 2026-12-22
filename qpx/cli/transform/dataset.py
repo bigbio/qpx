@@ -1,7 +1,6 @@
 """Transform CLI dataset implementation."""
 
 from pathlib import Path
-from typing import Optional
 
 import click
 
@@ -15,20 +14,13 @@ def _copy_dataset_files(dataset: Path, out_dir: Path) -> None:
     shutil.copytree(dataset, out_dir, dirs_exist_ok=True)
 
 
-def _gene_map_dataset_prefix(dataset: Path, command: str = "gene-map", prefix: Optional[str] = None) -> str:
-    """Reject unsupported quantification layouts before copying or annotation.
-
-    ``prefix`` skips discovery when the caller already knows it (a converter that
-    just wrote the files), so a second dataset in the same folder cannot make the
-    prefix ambiguous.
-    """
+def _gene_map_dataset_prefix(dataset: Path, command: str = "gene-map") -> str:
+    """Reject unsupported quantification layouts before copying or annotation."""
     from qpx.transforms.utils import discover_qpx_file_prefix
 
     for view in ("pg", "feature"):
         if any((dataset / view).rglob("*.parquet")):
             raise click.ClickException(f"Partitioned {view} data is not supported by {command}; use flat Parquet views")
-    if prefix:
-        return prefix
     try:
         return discover_qpx_file_prefix(dataset)
     except ValueError as exc:
