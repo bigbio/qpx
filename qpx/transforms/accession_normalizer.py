@@ -130,14 +130,13 @@ def accession_view_files(dataset_dir: Path, prefix: str) -> list[Path]:
 
 
 def normalize_dataset_accessions(dataset_dir: Path, prefix: str) -> int:
-    """Strip every view of a dataset to bare accessions in place; returns the files rewritten or written bare.
+    """Strip the views a conversion wrote under *prefix* to bare accessions in place; returns the files rewritten or written bare.
 
     A file whose writer stored bare accessions (see :func:`written_bare`) has none left to change, so is not read.
+    A partitioned view in the folder is not the conversion's, and stays as it is.
     """
-    return sum(
-        f.resolve() in _wrote_bare or bool(normalize_parquet(f, f)["distinct_changed"])
-        for f in accession_view_files(dataset_dir, prefix)
-    )
+    views = (Path(dataset_dir) / f"{prefix}.{view}.parquet" for view in ACCESSION_VIEWS)
+    return sum(f.resolve() in _wrote_bare or bool(normalize_parquet(f, f)["distinct_changed"]) for f in views if f.is_file())
 
 
 @contextlib.contextmanager

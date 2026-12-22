@@ -81,8 +81,8 @@ def test_psm_and_pepmap_accessions_are_normalized_and_a_pg_file_keeps_its_ids(tm
     assert pq.read_table(tmp_path / "out.pg.parquet").column("pg_id").to_pylist() == pq.read_table(pg).column("pg_id").to_pylist()
 
 
-def test_dataset_normalization_covers_psm_lists_and_partitioned_views(tmp_path):
-    """Every view is stripped in place, PSM protein lists and partitioned parts included."""
+def test_the_views_of_a_conversion_are_normalized_and_no_partitioned_one(tmp_path):
+    """Every view under the prefix is stripped in place, PSM protein lists included; a site/ folder was there before it."""
     pq.write_table(
         pa.table(
             {
@@ -93,9 +93,11 @@ def test_dataset_normalization_covers_psm_lists_and_partitioned_views(tmp_path):
         ),
         tmp_path / "openms.pg.parquet",
     )
-    part = tmp_path / "psm" / "run_file_name=a" / "part-0.parquet"
+    psm = tmp_path / "openms.psm.parquet"
+    pq.write_table(pa.table({"protein_accessions": [["sp|Q15149|PLEC_HUMAN", "tr|A0A0C4DGB6|A0A0C4DGB6_HUMAN"], None]}), psm)
+    part = tmp_path / "site" / "run_file_name=a" / "part-0.parquet"
     part.parent.mkdir(parents=True)
-    pq.write_table(pa.table({"protein_accessions": [["sp|Q15149|PLEC_HUMAN", "tr|A0A0C4DGB6|A0A0C4DGB6_HUMAN"], None]}), part)
+    pq.write_table(pa.table({"anchor_protein": ["sp|Q15149|PLEC_HUMAN"]}), part)
 
     assert normalize_dataset_accessions(tmp_path, "openms") == 2
 
@@ -103,7 +105,8 @@ def test_dataset_normalization_covers_psm_lists_and_partitioned_views(tmp_path):
     assert pg.column("anchor_protein").to_pylist() == ["CONTAM_P05787"]
     assert pg.column("pg_accessions").to_pylist() == [["CONTAM_P05787", "Q15149"]]
     assert pg.column("pg_names").to_pylist() == [["CONTAM_K2C8_HUMAN", "PLEC_HUMAN"]]
-    assert pq.read_table(part).column("protein_accessions").to_pylist() == [["Q15149", "A0A0C4DGB6"], None]
+    assert pq.read_table(psm).column("protein_accessions").to_pylist() == [["Q15149", "A0A0C4DGB6"], None]
+    assert pq.read_table(part).column("anchor_protein").to_pylist() == ["sp|Q15149|PLEC_HUMAN"]
 
 
 def test_decoy_header_keeps_its_prefix_on_the_bare_accession():
