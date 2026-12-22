@@ -172,7 +172,7 @@ def _build_provenance(structures: list[str], consensusxml_paths: list[str]) -> t
             tool_name="qpx",
             tool_version=__version__,
             parameters=[{"key": "consensusxml", "value": Path(path).name} for path in consensusxml_paths],
-            output_views=[v for v in (SAMPLE, RUN) if v in structures] + [ONTOLOGY],
+            output_views=[v for v in (SAMPLE, RUN, ONTOLOGY) if v in structures],
         )
     )
     for order, step in enumerate(steps, start=1):

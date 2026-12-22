@@ -14,6 +14,8 @@ from typing import Optional
 
 import click
 
+from qpx.core.constants import DATASET, PROVENANCE
+
 from .options import _DatasetMetadata
 
 logger = logging.getLogger("qpx.cli.convert")
@@ -258,11 +260,13 @@ def _record_conversion_options(output_folder: Path, prefix: str) -> None:
         steps = ds.provenance.to_arrow().to_pylist() if ds.provenance is not None else []
         conversion = next((step for step in reversed(steps) if step["step_category"] == "format_conversion"), None)
         if conversion is None:
+            views = [view for view in Dataset.structure_names() if (output_folder / f"{prefix}.{view}.parquet").is_file()]
             conversion = build_provenance_step(
                 step_category="format_conversion",
                 step_name="qpx_conversion",
                 tool_name="qpx",
                 tool_version=__version__,
+                output_views=[view for view in views if view not in (DATASET, PROVENANCE)],
                 step_order=len(steps) + 1,
             )
             steps.append(conversion)

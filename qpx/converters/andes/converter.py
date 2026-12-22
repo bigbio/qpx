@@ -36,7 +36,7 @@ from qpx.converters.andes.psm_records import psm_row
 from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
 from qpx.converters.sdrf import convert_sdrf_views
 from qpx.converters.utils import canonical_accession, group_unique, protein_groups_of
-from qpx.core.constants import FEATURE, PEPMAP, PG, PROTEIN, PSM, RUN, SAMPLE, SITE
+from qpx.core.constants import FEATURE, ONTOLOGY, PEPMAP, PG, PROTEIN, PSM, RUN, SAMPLE, SITE
 from qpx.core.engine import create_connection
 from qpx.core.scan import scan_format_from_native_id
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
@@ -234,12 +234,13 @@ class AndesConverter(BaseOrchestrator):
             ontology_entries += field_ontology_entries(view=PSM, resolved_mappings=sources, tool_name=TOOL_NAME)
         if sdrf_path is None:
             logger.warning("No SDRF given: no sample or run view is written")
-        elif convert_sdrf_views(str(sdrf_path), output_folder, output_prefix, ontology_entries):
-            views += [SAMPLE, RUN]
+        else:
+            views += convert_sdrf_views(str(sdrf_path), output_folder, output_prefix, ontology_entries)
         # A view of an earlier conversion into this folder that this one did not write would be read with it.
         for view in {FEATURE, PG, PSM, SAMPLE, RUN}.difference(views):
             (output_folder / f"{output_prefix}.{view}.parquet").unlink(missing_ok=True)
-        self._write_ontology(output_folder, output_prefix, ontology_entries)
+        if self._write_ontology(output_folder, output_prefix, ontology_entries) is not None:
+            views.append(ONTOLOGY)
         provenance = self.provenance_records(params, views)
         self._write_provenance(output_folder, output_prefix, provenance)
         version = params.get("search_engine_version")

@@ -8,12 +8,12 @@ from pathlib import Path
 from qpx._version import __version__
 from qpx.converters.base import resolve_columns
 from qpx.converters.mappings import get_field_mappings, get_tool_meta
-from qpx.converters.orchestrator import BaseOrchestrator
+from qpx.converters.orchestrator import BaseOrchestrator, newly_written_views, view_inodes
 from qpx.converters.sdrf import convert_sdrf_views
 from qpx.converters.spectronaut.feature_adapter import SpectronautFeatureAdapter
 from qpx.converters.spectronaut.pg_adapter import SpectronautPgAdapter
 from qpx.converters.spectronaut.report_layout import long_columns, report_header, unavailable_views
-from qpx.core.constants import FEATURE, ONTOLOGY, PG, RUN, SAMPLE
+from qpx.core.constants import FEATURE, FRAGMENT, ONTOLOGY, PG
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,8 @@ class SpectronautConverter(BaseOrchestrator):
         self._threads = max_cpus
         self._ontology_entries: list[dict] = []
         self._resolved_mappings_by_view: dict[str, dict] = {}
+        # Views written by this run, in write order; provenance lists only these.
+        self._written_views: list[str] = []
 
     def available_views(self) -> list[str]:
         """The views this report can produce, warning about the others; raises when it produces none."""
@@ -57,6 +59,7 @@ class SpectronautConverter(BaseOrchestrator):
         """Convert Spectronaut features to feature.parquet."""
         output_folder = Path(output_folder)
         prefix = output_prefix or "spectronaut"
+        earlier = view_inodes(output_folder, prefix)
         with SpectronautFeatureAdapter(
             duckdb_memory=self._memory,
             duckdb_threads=self._threads,
@@ -72,6 +75,7 @@ class SpectronautConverter(BaseOrchestrator):
             self._resolved_mappings_by_view[FEATURE] = resolve_columns(get_field_mappings("spectronaut", "feature"), cols)
             if fragments:
                 adapter.write_fragments(str(output_folder / f"{prefix}.fragment.parquet"))
+        self._written_views += newly_written_views(output_folder, prefix, earlier)
         logger.info("Spectronaut feature conversion complete")
 
     def convert_pg(
@@ -82,6 +86,7 @@ class SpectronautConverter(BaseOrchestrator):
         """Convert Spectronaut protein groups to pg.parquet."""
         output_folder = Path(output_folder)
         prefix = output_prefix or "spectronaut"
+        earlier = view_inodes(output_folder, prefix)
         with SpectronautPgAdapter(
             duckdb_memory=self._memory,
             duckdb_threads=self._threads,
@@ -94,6 +99,7 @@ class SpectronautConverter(BaseOrchestrator):
             self._ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=PG))
             cols = adapter.get_table_columns("report")
             self._resolved_mappings_by_view[PG] = resolve_columns(get_field_mappings("spectronaut", "pg"), cols)
+        self._written_views += newly_written_views(output_folder, prefix, earlier)
         logger.info("Spectronaut PG conversion complete")
 
     def convert_sdrf(
@@ -106,7 +112,9 @@ class SpectronautConverter(BaseOrchestrator):
         if not self.sdrf_path:
             logger.warning("No SDRF path provided — skipping sample/run conversion")
             return
-        if convert_sdrf_views(self.sdrf_path, output_folder, prefix, self._ontology_entries):
+        written = convert_sdrf_views(self.sdrf_path, output_folder, prefix, self._ontology_entries)
+        self._written_views += written
+        if written:
             logger.info("SDRF conversion complete (sample + run)")
 
     def write_ontology(
@@ -125,7 +133,8 @@ class SpectronautConverter(BaseOrchestrator):
                     tool_name=tool_name,
                 )
             )
-        self._write_ontology(Path(output_folder), prefix, entries)
+        if self._write_ontology(Path(output_folder), prefix, entries) is not None:
+            self._written_views.append(ONTOLOGY)
 
     def write_provenance(
         self,
@@ -143,7 +152,7 @@ class SpectronautConverter(BaseOrchestrator):
                 "tool_uri": None,
                 "parameters": None,
                 "config": None,
-                "output_views": list(self._resolved_mappings_by_view),
+                "output_views": [view for view in self._written_views if view in (FEATURE, FRAGMENT, PG)],
             },
             {
                 "step_order": 2,
@@ -159,7 +168,7 @@ class SpectronautConverter(BaseOrchestrator):
                     },
                 ],
                 "config": None,
-                "output_views": [*self._resolved_mappings_by_view, SAMPLE, RUN, ONTOLOGY],
+                "output_views": list(self._written_views),
             },
         ]
         self._write_provenance(Path(output_folder), prefix, records)

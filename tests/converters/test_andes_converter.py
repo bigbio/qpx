@@ -241,7 +241,7 @@ def test_a_quantification_that_kept_no_row_writes_no_feature_view(tmp_path):
     steps = pq.read_table(out / "andes.provenance.parquet").to_pylist()
     assert [(step["step_name"], step["output_views"]) for step in steps] == [
         ("andes database search and quantification", ["pg", "psm"]),
-        ("andes_to_qpx", ["pg", "psm"]),
+        ("andes_to_qpx", ["pg", "psm", "ontology"]),
     ]
 
 

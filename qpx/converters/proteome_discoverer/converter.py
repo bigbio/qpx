@@ -8,12 +8,12 @@ from pathlib import Path
 from qpx._version import __version__
 from qpx.converters.channel_labels import experiment_runs_from_sdrf, normalize_label, read_sdrf_labels
 from qpx.converters.mappings import get_tool_meta
-from qpx.converters.orchestrator import BaseOrchestrator
+from qpx.converters.orchestrator import BaseOrchestrator, newly_written_views, view_inodes
 from qpx.converters.proteome_discoverer.feature_adapter import ProteomeDiscovererFeatureAdapter, reporter_channels
 from qpx.converters.proteome_discoverer.pg_adapter import ProteomeDiscovererPgAdapter, master_groups, read_proteins
 from qpx.converters.proteome_discoverer.psm_adapter import ProteomeDiscovererPsmAdapter
 from qpx.converters.proteome_discoverer.reports import runs_by_file_id
-from qpx.core.constants import FEATURE, ONTOLOGY, PEPMAP, PG, PSM, RUN, SAMPLE
+from qpx.core.constants import FEATURE, PEPMAP, PG, PSM
 from qpx.core.engine import set_command_resources
 from qpx.core.files import decompressed_sizes, is_gzip
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
@@ -58,9 +58,9 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
         if limit is not None:
             self._fit_to_limit(limit, psm_file)
         prefix = output_prefix or _TOOL
+        earlier = view_inodes(out, prefix)
         runs = runs_by_file_id(input_files) if input_files else None
         ontology_entries: list[dict] = []
-        produced = [PSM]
         groups, genes = {}, {}
         proteins = read_proteins(str(proteins_file)) if proteins_file else None
         if proteins is not None:
@@ -80,21 +80,18 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
             feature_adapter.load_psms(str(psm_file), runs)
             feature_adapter.load_protein_groups(groups, genes)
             if feature_adapter.convert(str(out / f"{prefix}.feature.parquet")):
-                produced.append(FEATURE)
                 ontology_entries.extend(score_ontology_entries(feature_adapter.get_discovered_scores(), view=FEATURE))
-                if feature_adapter.write_pepmap(str(out / f"{prefix}.pepmap.parquet")):
-                    produced.append(PEPMAP)
+                feature_adapter.write_pepmap(str(out / f"{prefix}.pepmap.parquet"))
 
         if proteins is not None:
             with ProteomeDiscovererPgAdapter(**self._adapter_options) as pg_adapter:
                 pg_adapter.convert(proteins, str(out / f"{prefix}.pg.parquet"), psm_runs)
                 ontology_entries.extend(score_ontology_entries(pg_adapter.get_discovered_scores(), view=PG))
                 self._resolved_mappings_by_view[PG] = pg_adapter.get_resolved_columns()
-            produced.append(PG)
 
         if sdrf_file:
             ontology_entries.extend(self.convert_sdrf(sdrf_file, prefix))
-        self._write_metadata(out, prefix, produced, ontology_entries, options.get("project_accession"))
+        self._write_metadata(out, prefix, earlier, ontology_entries, options.get("project_accession"))
 
     def _fit_to_limit(self, limit: MemoryLimit, psm_file) -> None:
         """Give the adapters the DuckDB memory and threads that the PSM export *psm_file*, plain or gzipped, leaves under *limit*.
@@ -132,16 +129,17 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
             )
             return conv.run_ontology_entries()
 
-    def _write_metadata(self, out, prefix, produced, ontology_entries, project_accession):
+    def _write_metadata(self, out, prefix, earlier, ontology_entries, project_accession):
         tool_name = get_tool_meta(_TOOL)["tool_name"]
         for view_name, mappings in self._resolved_mappings_by_view.items():
             ontology_entries.extend(field_ontology_entries(view=view_name, resolved_mappings=mappings, tool_name=tool_name))
         self._write_ontology(out, prefix, ontology_entries)
-        self._write_provenance(out, prefix, self._provenance(produced))
+        self._write_provenance(out, prefix, self._provenance(newly_written_views(out, prefix, earlier)))
         self._write_dataset(out, prefix, project_accession, software_name=tool_name, software_version=None)
 
     @staticmethod
-    def _provenance(structures: list[str]) -> list[dict]:
+    def _provenance(written: list[str]) -> list[dict]:
+        """The steps that gave the *written* views."""
         common = {"tool_version": None, "tool_uri": None, "parameters": None, "config": None}
         return [
             {
@@ -150,7 +148,7 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
                 "step_category": "database_search",
                 "step_name": "spectrum_identification",
                 "tool_name": "Proteome Discoverer",
-                "output_views": structures,
+                "output_views": [view for view in written if view in (FEATURE, PEPMAP, PG, PSM)],
             },
             {
                 **common,
@@ -159,7 +157,7 @@ class ProteomeDiscovererConverter(BaseOrchestrator):
                 "step_name": "proteome_discoverer_to_qpx",
                 "tool_name": "qpx",
                 "tool_version": __version__,
-                "output_views": structures + [SAMPLE, RUN, ONTOLOGY],
+                "output_views": written,
             },
         ]
 

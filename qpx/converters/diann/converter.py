@@ -14,9 +14,9 @@ from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
 from qpx.converters.diann.feature_sql import SCORE_SOURCE_COLUMNS
 from qpx.converters.diann.pg_adapter import PG_SOURCE_COLUMNS, DiannPgAdapter
 from qpx.converters.mappings import get_field_mappings, get_tool_meta
-from qpx.converters.orchestrator import BaseOrchestrator
+from qpx.converters.orchestrator import BaseOrchestrator, newly_written_views, view_inodes
 from qpx.converters.sdrf import convert_sdrf_views
-from qpx.core.constants import FEATURE, MZ, ONTOLOGY, PEPMAP, PG, RUN, SAMPLE
+from qpx.core.constants import FEATURE, MZ, ONTOLOGY, PEPMAP, PG
 from qpx.core.engine import create_connection
 from qpx.core.files import decompressed_sizes
 from qpx.core.memory import active_limit, hold_less_freed_memory
@@ -76,6 +76,7 @@ class DiaNNConverter(BaseOrchestrator):
     ):
         output_folder = Path(output_folder)
         prefix = output_prefix or "diann"
+        earlier = view_inodes(output_folder, prefix)
         with DiannFeatureAdapter(
             duckdb_memory=self._memory,
             duckdb_threads=self._threads,
@@ -93,11 +94,10 @@ class DiaNNConverter(BaseOrchestrator):
             cols = adapter.get_table_columns("report")
             mappings = {**get_field_mappings("diann", "feature"), **SCORE_SOURCE_COLUMNS}
             self._resolved_mappings_by_view[FEATURE] = resolve_columns(mappings, cols)
-            self._written_views.append(FEATURE)
-            if adapter.write_pepmap(str(output_folder / f"{prefix}.pepmap.parquet")):
-                self._written_views.append(PEPMAP)
-            if fragments and adapter.write_fragments(str(output_folder / f"{prefix}.fragment.parquet"), qvalue_threshold):
-                self._written_views.append("fragment")
+            adapter.write_pepmap(str(output_folder / f"{prefix}.pepmap.parquet"))
+            if fragments:
+                adapter.write_fragments(str(output_folder / f"{prefix}.fragment.parquet"), qvalue_threshold)
+        self._written_views += newly_written_views(output_folder, prefix, earlier)
         logger.info("DIA-NN feature conversion complete")
 
     def convert_pg(
@@ -145,7 +145,7 @@ class DiaNNConverter(BaseOrchestrator):
                 ("anchor_protein", "anchor_run", "label", "pg_id"),
                 memory=None if limit is None else limit.room(),
             )
-        self._written_views.append(PG)
+            self._written_views.append(PG)
         logger.info("DIA-NN PG conversion complete")
 
     def convert_features_and_pg(
@@ -301,8 +301,9 @@ class DiaNNConverter(BaseOrchestrator):
         if not self.sdrf_path:
             logger.warning("No SDRF given: no sample or run view is written, and missed_cleavages stays null without its enzyme")
             return
-        if convert_sdrf_views(self.sdrf_path, output_folder, prefix, self._ontology_entries):
-            self._written_views.extend([SAMPLE, RUN])
+        written = convert_sdrf_views(self.sdrf_path, output_folder, prefix, self._ontology_entries)
+        self._written_views += written
+        if written:
             logger.info("SDRF conversion complete (sample + run)")
 
     def write_ontology(self, output_folder: str | Path, prefix: str = "diann") -> None:

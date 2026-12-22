@@ -15,6 +15,8 @@ from pathlib import Path
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import is_ms1_label, normalize_label
+from qpx.converters.orchestrator import newly_written_views, view_inodes
+from qpx.core.constants import RUN, SAMPLE
 from qpx.core.files import mzml_acquisition_start, resolve_mzml_path, run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.ontology import PublicOntology
@@ -33,12 +35,13 @@ from qpx.writers.sample import SampleWriter
 logger = logging.getLogger(__name__)
 
 
-def convert_sdrf_views(sdrf_path: str, output_folder: Path, prefix: str, ontology_entries: list[dict]) -> bool:
-    """Write the sample and run views and add the run ontology terms to ``ontology_entries``.
+def convert_sdrf_views(sdrf_path: str, output_folder: Path, prefix: str, ontology_entries: list[dict]) -> list[str]:
+    """Write the sample and run views and add the run ontology terms to ``ontology_entries``; returns the views written.
 
-    An SDRF the converter cannot handle (value, key, OS or type error) is logged
-    and its partial files removed; returns whether both views were written.
+    An SDRF without a row gives none, and nor does one the converter cannot handle (value, key,
+    OS or type error), which is logged and its partial files removed.
     """
+    earlier = view_inodes(output_folder, prefix)
     try:
         with SdrfConverter() as sdrf_conv:
             sdrf_conv.convert(
@@ -54,8 +57,10 @@ def convert_sdrf_views(sdrf_path: str, output_folder: Path, prefix: str, ontolog
             if corrupt.exists():
                 corrupt.unlink()
                 logger.debug("Removed corrupt %s", corrupt)
-        return False
-    return True
+        return []
+    # Another view may be written meanwhile, on a thread of its own.
+    written = newly_written_views(output_folder, prefix, earlier)
+    return [view for view in (SAMPLE, RUN) if view in written]
 
 
 # Standard SDRF column names (lower-cased)
