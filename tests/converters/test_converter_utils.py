@@ -10,7 +10,7 @@ import pytest
 
 from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
 from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
-from qpx.converters.utils import canonical_accession, group_unique, parse_uniprot_id, protein_groups_of
+from qpx.converters.utils import canonical_accession, group_unique, protein_groups_of
 from qpx.core.files import run_file_stem
 
 
@@ -221,24 +221,6 @@ class TestLookupPgMetadata:
 # ---------------------------------------------------------------------------
 
 
-class TestParseUniprotId:
-    """``db|ACCESSION|NAME`` -> ``(accession, name)`` with graceful fallbacks."""
-
-    @pytest.mark.parametrize(
-        ("entry", "expected"),
-        [
-            ("sp|P12345|PROT_HUMAN", ("P12345", "PROT_HUMAN")),
-            ("tr|A0A3B3IS91|X_HUMAN", ("A0A3B3IS91", "X_HUMAN")),
-            ("A|B", ("B", "B")),  # 2 fields: accession doubles as name
-            ("P12345", ("P12345", "P12345")),  # no pipes: entry is both
-            ("A|", ("", "")),  # trailing empty field preserved
-            ("db|X|Y|Z", ("X", "Y")),  # >3 fields: first two used
-        ],
-    )
-    def test_parse(self, entry, expected):
-        assert parse_uniprot_id(entry) == expected
-
-
 class TestStripUniprotPrefix:
     """Only ``sp|``/``tr|`` ids of a UniProtKB accession are stripped; everything else is verbatim."""
 
@@ -251,6 +233,8 @@ class TestStripUniprotPrefix:
             ("P55011", "P55011"),  # bare accession untouched
             ("CON__P1", "CON__P1"),  # contaminant prefix, no sp|/tr| -> verbatim
             ("REV__sp|P55011|N", "REV__P55011"),  # the decoy marker stays on the bare accession
+            ("REV_sp|P55011|N", "REV_P55011"),
+            ("decoy_sp|P55011|N", "decoy_P55011"),
             ("XXX_sp|P04066|FUCO_HUMAN", "XXX_P04066"),  # the MS-GF+ and andes decoy marker
             ("CONTAM_sp|CONTAM_P02768|N", "CONTAM_P02768"),  # the marker is not doubled
             ("sp|Cont_Q7SIH1|A2MG_BOVIN", "Cont_Q7SIH1"),  # the quantms contaminant marker

@@ -282,8 +282,7 @@ def test_maxlfq_falls_back_when_total_intensity_is_zero(tmp_path):
 
 
 def test_pg_decoy_detected_from_raw_prefix(tmp_path):
-    """#247 (H): decoy prefixes (incl. REV_) are detected on the raw accession, not
-    after parse_uniprot_id strips them."""
+    """#247 (H): decoy prefixes (incl. REV_) are detected on the raw accession."""
     tsv = (
         "Protein\tIndistinguishable Proteins\tGene\tDescription\tProtein FDR\t"
         "expA Total Intensity\tCombined Total Peptides\tCombined Unique Peptides\n"
@@ -453,8 +452,8 @@ def test_feature_psm_enrichment_does_not_cross_experiments(tmp_path):
 
 
 def test_feature_decoy_from_raw_accession_without_psm(tmp_path):
-    """#247 (H): without a psm.tsv, is_decoy falls back to the raw protein prefix,
-    which must survive parse_uniprot_id (rev_sp|..| -> still a decoy)."""
+    """#247 (H): without a psm.tsv, is_decoy falls back to the raw protein prefix
+    (rev_sp|..| -> still a decoy)."""
     ion = tmp_path / "combined_ion.tsv"
     ion.write_text(
         "Peptide Sequence\tModified Sequence\tProtein\tGene\tM/Z\tCharge\tAssigned Modifications\t"
@@ -719,6 +718,26 @@ def test_a_marker_on_the_accession_field_too_is_not_doubled(field, expected):
     from qpx.converters.utils import canonical_accession
 
     assert protein_accessions(field) == [expected] == [canonical_accession(field)]
+
+
+@pytest.mark.parametrize(
+    ("marker", "sequence"),
+    [
+        *((marker, "PEPTIDEK") for marker in ("contam_", "Cont_", "ConTam_")),
+        *((marker, None) for marker in ("rev_", "REV_", "decoy_")),
+    ],
+)
+def test_a_marked_custom_id_does_not_take_the_target_of_the_same_id(tmp_path, marker, sequence):
+    """A contaminant is found as the FragPipe rows name it; the lookup leaves out decoys."""
+    from qpx.converters.fragpipe.constants import protein_accessions
+    from qpx.transforms.protein_properties import FastaSequences
+
+    header = f"{marker}sp|CUSTOM1|NAME"
+    fasta = tmp_path / "x.fasta"
+    fasta.write_text(f">{header}\nPEPTIDEK\n>sp|CUSTOM1|NAME\nTARGETK\n")
+    sequences = FastaSequences.from_path(fasta)
+    assert protein_accessions(header) == [f"{marker}CUSTOM1"]
+    assert (sequences.get(f"{marker}CUSTOM1"), sequences.get("CUSTOM1")) == (sequence, "TARGETK")
 
 
 def test_missing_mapped_proteins_does_not_hide_known_nonunique_groups(tmp_path):
