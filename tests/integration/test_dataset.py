@@ -532,6 +532,14 @@ class TestSaveStructure:
             reloaded = pq.read_table(path)
             assert reloaded.num_rows == table.num_rows
 
+    @pytest.mark.parametrize("prefix", [None, "new"])
+    def test_an_empty_list_makes_a_view_without_rows(self, dataset_dir, prefix):
+        """It replaced nothing, and the path it returned could be that of no file."""
+        import pyarrow.parquet as pq
+
+        with Dataset(dataset_dir) as ds:
+            assert pq.read_metadata(ds.save_structure([], "feature", prefix=prefix)).num_rows == 0
+
     def test_save_unknown_structure_raises(self, dataset_dir):
         """Unknown structure name raises ValueError."""
         with Dataset(dataset_dir) as ds:

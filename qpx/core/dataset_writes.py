@@ -198,8 +198,11 @@ class _DatasetWriteMixin:
             )
 
         with writer_cls(output_path, **self._source_writer_options(structure)) as writer:
-            if isinstance(data, list):
+            if isinstance(data, list) and data:
                 writer.write_batch(data)
+            elif isinstance(data, list):
+                # The writer makes no file of an empty batch.
+                writer.write_table(writer.arrow_schema.empty_table())
             elif isinstance(data, pa.Table):
                 # Project onto the writer's schema (adds any absent columns such
                 # as a derived id or optional cross-refs, then casts to normalize
