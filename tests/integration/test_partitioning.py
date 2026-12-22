@@ -147,6 +147,16 @@ class TestPartitionedWriting:
         dirs = sorted(d.name for d in out.iterdir() if d.is_dir())
         assert any("run_file_name=" in d for d in dirs)
 
+    def test_write_partitioned_keeps_the_row_order(self, tmp_path):
+        """The footer kept from a sorted file declares its order, also when the table has many chunks."""
+        from qpx.writers.base import BaseWriter
+
+        chunks = [pa.table({"run_file_name": ["run_01", "run_02"], "rank": [rank, rank]}) for rank in range(50)]
+        BaseWriter.write_partitioned(pa.concat_tables(chunks), tmp_path / "parts")
+        for run in ("run_01", "run_02"):
+            (path,) = (tmp_path / "parts" / f"run_file_name={run}").iterdir()
+            assert pq.ParquetFile(path).read()["rank"].to_pylist() == list(range(50))
+
     def test_write_partitioned_via_subclass_derives_id_and_validates(self, tmp_path, caplog):
         """bigbio/qpx#252: called on a concrete writer subclass, write_partitioned
         must derive the identity id (when absent) and run schema validation,

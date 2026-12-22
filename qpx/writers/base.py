@@ -29,7 +29,7 @@ from qpx.writers.encoding import ROW_GROUP_BYTES, ROW_GROUP_ROWS, RowGroupQueue,
 from qpx.writers.identity import IdentityMixin
 from qpx.writers.parallel_parquet import ParallelParquetWriter
 from qpx.writers.staging import StagedParquet
-from qpx.writers.struct_lists import pack_struct_lists, struct_schema
+from qpx.writers.struct_lists import pack_struct_lists, struct_schema, unpack_struct_lists
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -213,11 +213,13 @@ class BaseWriter(IdentityMixin):
     def align_table_to_schema(self, table: pa.Table) -> pa.Table:
         """Project *table* onto the schema: keep matching columns, fill absent ones
         (e.g. the derived id or the optional cross-ref columns) with nulls, then
-        cast. The id is left nullable here so a not-yet-derived (null) id is valid;
-        :meth:`write_table` is the single place that derives it, so the id is never
-        derived twice (which in override mode would double-stash the provided id).
+        cast. Structs that its footer metadata declares become lists again. The id is
+        left nullable here so a not-yet-derived (null) id is valid; :meth:`write_table`
+        is the single place that derives it, so the id is never derived twice (which in
+        override mode would double-stash the provided id).
         """
         relaxed = self._relaxed_id_schema()
+        table = unpack_struct_lists(table, relaxed)
         present = set(table.schema.names)
         self._warn_about_dropped_columns(present)
         n = table.num_rows

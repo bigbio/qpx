@@ -121,7 +121,7 @@ A missing entry is a NULL field. A null list is a null struct, and an empty list
 
 QPX restores the logical list for `Dataset`, `DatasetCollection`, `qpxc query`, `qpxc validate` and MuData. It omits NULL fields and takes names, order and score direction from each file's footer. Within a view it reads files in groups of one layout and storage type, then unions the groups. Use `ORDER BY` when row order matters. A file that holds such a struct without the footer key, as a DuckDB `COPY` or a pandas round trip leaves it, reads as the struct, and QPX refuses to read it in one view with files that hold the column as a list or with a footer layout.
 
-`qpxc transform relayout` preserves each column's layout and copies the `qpx.struct_lists` footer. Gene-map does the same for a single file or a dataset view whose files share a fixed layout. When a view's files declare different layouts, gene-map writes the combined view as lists. Migrate and `DatasetCollection.merge()` write lists. Run relayout after `gene-map --dataset` or migrate to record the rewritten view's sort order.
+`qpxc transform relayout` preserves each column's layout and copies the `qpx.struct_lists` footer. Gene-map does the same for a single file or a dataset view whose files share a fixed layout. When a view's files declare different layouts, gene-map writes the combined view as lists. Migrate and `DatasetCollection.merge()` write lists, and so do `write_table()`, `write_partitioned()` and `save_structure()` for a table that `pq.read_table()` returned with structs. Run relayout after `gene-map --dataset` or migrate to record the rewritten view's sort order.
 
 DuckDB, Polars or PyArrow opening the file see the struct; a reader that expects the list must turn the struct back first. In DuckDB a value is a field, `additional_scores.diann_cscore` (DIA-NN feature), and a name that is not a plain identifier is quoted, as MaxQuant psm `cv_params."mass analyzer"`. List functions such as `list_filter` and `len` fail on the struct, and so does `unnest` in a `FROM` clause or under a field access; at the root of a `SELECT`, `unnest` raises no error but returns the fields as columns, one row per row of the file instead of one per entry. Field access fails on the list. Which form a column has depends on its converter and view, as the table gives it. In the struct, the `higher_better` of a score is only in the footer, whose values DuckDB returns as BLOBs:
 
@@ -218,7 +218,7 @@ import pyarrow.parquet as pq
 # Read existing data
 table = pq.read_table("exp.feature.parquet")
 
-# Write as Hive-partitioned; ids, the identity composite and the footer are kept
+# Write as Hive-partitioned; ids, the identity composite, the row order and the footer are kept
 FeatureWriter.write_partitioned(table, "feature/", partition_cols=["run_file_name"])
 ```
 

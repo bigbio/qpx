@@ -165,6 +165,7 @@ def write_partitioned_table(
         basename_template=f"part-{uuid.uuid4().hex[:8]}-{{i}}.parquet",
         existing_data_behavior=_PARTITIONED_MODES[mode],
         file_options=file_options,
+        preserve_order=True,  # The footer may declare a sort order.
         min_rows_per_group=_PARTITIONED_MIN_ROWS_PER_GROUP,
         max_rows_per_group=_PARTITIONED_MAX_ROWS_PER_GROUP,
     )
