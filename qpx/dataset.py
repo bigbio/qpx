@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import glob
 import logging
+from copy import copy
 from pathlib import Path
 
 import duckdb
@@ -161,11 +162,13 @@ class Dataset(_OptionalViews, _DatasetValidationMixin, _DatasetQueryMixin, _Data
             _require_local_directory(path)
         self.path = path if self._is_s3 else Path(path)
         self._file_prefix = file_prefix
+        # A copy, as the caller may change the dict for the next dataset.
+        self._s3_config = copy(s3_config) if self._is_s3 else None
         self._engine = DuckDBEngine(
             memory_limit=duckdb_memory,
             threads=duckdb_threads,
             temp_directory=duckdb_temp_dir,
-            s3_config=s3_config if self._is_s3 else None,
+            s3_config=self._s3_config,
         )
 
         self._structures: dict[str, BaseStructure] = {}
