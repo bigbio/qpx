@@ -353,7 +353,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
             info_files = []
 
         if info_files:
-            run_names = [f.stem.replace("_ms_info", "") for f in info_files]
+            run_names = [f.name.removesuffix("_ms_info.parquet") for f in info_files]
             self.logger.info(f"Found {len(run_names)} MS info files")
             # The feature SQL filters `run IN (run_names)`, so any report Run
             # without a matching *_ms_info.parquet is silently dropped from
@@ -522,11 +522,8 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         scans: list = []
 
         for run_name, group_df in df.groupby("run_file_name", sort=False):
-            ms_info_path = next(
-                Path(mzml_info_folder).glob(f"*{run_name}_ms_info.parquet"),
-                None,
-            )
-            if ms_info_path:
+            ms_info_path = Path(mzml_info_folder) / f"{run_name}_ms_info.parquet"
+            if ms_info_path.is_file():
                 group_df = self._merge_scan_info(group_df, ms_info_path)
             rows.append(group_df.index.to_numpy())
             scans.extend(group_df["scan"])

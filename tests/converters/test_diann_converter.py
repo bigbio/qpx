@@ -1158,6 +1158,27 @@ def test_diann_hybrid_prm_run_without_ms_info_is_dropped_but_still_named_for_the
     assert missing.endswith(": run_A-PRM")
 
 
+@pytest.mark.parametrize("own", [{"13": 1300, "3": 300}, {"a": 1, "a_ms_info": 2}])
+def test_diann_run_takes_its_own_ms_info(tmp_path, own):
+    """Run 3 takes no scan of run 13, whose MS-info file name ends with the name of its own, nor run a of a_ms_info."""
+    from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
+
+    quantified, _ = _two_precursor_report_rows()
+    report_path = tmp_path / "report.tsv"
+    pd.DataFrame([{**quantified, "Run": run, "RT": 10.0} for run in own]).to_csv(report_path, sep="\t", index=False)
+    ms_info_dir = tmp_path / "ms_info"
+    ms_info_dir.mkdir()
+    for run, scan in own.items():
+        pd.DataFrame({"rt": [600.0], "scan": [str(scan)], "precursor_mz": [500.0]}).to_parquet(
+            ms_info_dir / f"{run}_ms_info.parquet", index=False
+        )
+    output_path = tmp_path / "out.feature.parquet"
+    with DiannFeatureAdapter() as adapter:
+        adapter.convert(diann_report=str(report_path), output_path=str(output_path), mzml_info_folder=str(ms_info_dir))
+    scans = {row["run_file_name"]: row["scan"] for row in pq.read_table(output_path).to_pylist()}
+    assert scans == {run: [scan] for run, scan in own.items()}
+
+
 def test_diann_feature_warns_on_runs_missing_ms_info(tmp_path, caplog):
     """A report Run without a matching *_ms_info.parquet must be warned about.
 
