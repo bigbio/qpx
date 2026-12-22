@@ -151,12 +151,11 @@ def test_convert_mz_rejects_duplicate_run_names(tmp_path, monkeypatch, extension
     output = tmp_path / "out.mz.parquet"
     result = CliRunner().invoke(convert_mz_cmd, ["--mzml-dir", str(directory), "--output", str(output)])
 
-    assert result.exit_code != 0
-    assert isinstance(result.exception, ValueError)
+    assert result.exit_code == 1
     for run in ("run_a", "run_b"):
-        assert f"{run}:" in str(result.exception)
-        assert f"{run}.mzML" in str(result.exception)
-        assert f"{run}{extension}" in str(result.exception)
+        assert f"{run}:" in result.output
+        assert f"{run}.mzML" in result.output
+        assert f"{run}{extension}" in result.output
     assert not output.exists()
 
 
@@ -167,6 +166,18 @@ def test_from_dir_empty_raises(tmp_path):
     empty.mkdir()
     with pytest.raises(FileNotFoundError):
         SpectraMappingTransform(mzml_directory=empty).write_mz_parquet_from_dir(tmp_path / "x.mz.parquet")
+
+
+def test_files_without_a_spectrum_of_the_requested_levels_stop_the_conversion(mzml_dir, tmp_path):
+    """No file is written, so an earlier one is not passed off as the conversion's."""
+    from qpx.cli.convert.mz import convert_mz_cmd
+
+    out = tmp_path / "x.mz.parquet"
+    out.write_bytes(b"earlier")
+    result = CliRunner().invoke(convert_mz_cmd, ["--mzml-dir", str(mzml_dir), "--output", str(out), "--ms-levels", "3,4"])
+    assert result.exit_code == 1
+    assert result.output == f"Error: The mzML files in {mzml_dir} have no spectrum of MS level 3, 4\n"
+    assert out.read_bytes() == b"earlier"
 
 
 @pytest.mark.parametrize(
