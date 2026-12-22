@@ -109,10 +109,14 @@ def mzml_acquisition_start(path: str | Path) -> str | None:
     return None
 
 
+def file_basename(value: str) -> str:
+    """The last part of a path, of Windows too."""
+    return PurePosixPath(str(value).strip().replace("\\", "/")).name
+
+
 def run_file_stem(value: str) -> str:
     """Return a run basename without its acquisition-file suffix."""
-    name = PurePosixPath(str(value).strip().replace("\\", "/")).name
-    return _RUN_FILE_SUFFIX.sub("", name)
+    return _RUN_FILE_SUFFIX.sub("", file_basename(value))
 
 
 def sha256_file(path: str | Path) -> str:

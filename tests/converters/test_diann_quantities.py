@@ -434,6 +434,40 @@ def test_quantify_finds_a_run_by_its_name_before_an_extension_is_taken_off(tmp_p
     assert list(samples) == ["S1", "S2", "S3", "S3"]
 
 
+def test_a_run_that_the_sdrf_names_with_an_extension_keeps_it(tmp_path):
+    """DIA-NN and the MS-info files name the run of run_A.DIA.raw run_A.DIA, as in IPX0003407000; run_B.wiff is that of run_B.wiff."""
+    sdrf = tmp_path / "x.sdrf.tsv"
+    pd.DataFrame(
+        [
+            {"source name": f"S{number}", "comment[data file]": file, "comment[label]": "label free sample"}
+            for number, file in enumerate(("run_A.DIA.raw", "run_B.wiff"))
+        ]
+    ).to_csv(sdrf, sep="\t", index=False)
+    rows = [_row(Run=run, **{"PG.MaxLFQ": 0.0, "Fragment.Quant.Raw": "5;"}) for run in ("run_A.DIA", "run_B.wiff")]
+    report = tmp_path / "report.tsv"
+    pd.DataFrame(rows).to_csv(report, sep="\t", index=False)
+    for run, scan in (("run_A.DIA", 7), ("run_B", 8)):
+        pd.DataFrame({"rt": [600.0], "scan": [scan], "precursor_mz": [_MZ]}).to_parquet(tmp_path / f"{run}_ms_info.parquet")
+    with DiannFeatureAdapter() as adapter:
+        paths = {"diann_report": str(report), "output_path": str(tmp_path / "out.feature.parquet"), "sdrf_path": str(sdrf)}
+        adapter.convert(**paths, mzml_info_folder=str(tmp_path))
+        assert adapter.write_fragments(str(tmp_path / "out.fragment.parquet"), None)
+    features = pq.read_table(tmp_path / "out.feature.parquet").to_pylist()
+    assert {row["run_file_name"]: row["scan"] for row in features} == {"run_A.DIA": [7], "run_B": [8]}
+    assert {row["id_run_file_name"] for row in features} == {"run_A.DIA", "run_B"}
+    assert set(pq.read_table(tmp_path / "out.fragment.parquet")["run_file_name"].to_pylist()) == {"run_A.DIA", "run_B"}
+    matrix = tmp_path / "report.pg_matrix.tsv"
+    quantities = {"D:\\data\\run_A.DIA.raw": 7200.0, "D:\\data\\run_B.wiff.dia": 8200.0}
+    pd.DataFrame([{"Protein.Group": "P1", "Protein.Names": "N1", "Genes": "G1", **quantities}]).to_csv(
+        matrix, sep="\t", index=False
+    )
+    with DiannPgAdapter() as adapter:
+        paths = {"diann_report": str(report), "output_path": str(tmp_path / "out.pg.parquet"), "sdrf_path": str(sdrf)}
+        adapter.convert(**paths, pg_matrix_path=str(matrix))
+    groups = read_view_table(tmp_path / "out.pg.parquet").to_pylist()
+    assert {row["grouped_runs"][0]: row["intensity"] for row in groups} == {"run_A.DIA": 7200.0, "run_B": 8200.0}
+
+
 def test_pepmap_lists_every_protein_of_the_converted_peptidoforms(tmp_path):
     """Protein.Ids reaches the pepmap view: all mapped proteins, target rows within the q-value cut only."""
     rows = [
@@ -513,14 +547,21 @@ def test_pg_counts_are_null_for_a_group_of_decoy_proteins_the_report_does_not_fl
     assert (pg["peptide_counts"], pg["feature_counts"]) == (None, None)
 
 
-def test_pg_matrix_keeps_numeric_identifiers(tmp_path):
-    """The PG matrix intensity of a group whose identifier is all digits is found, its leading zeros kept."""
+@pytest.mark.parametrize(
+    ("run", "column"),
+    [("run_A.raw", "run_A.raw"), ("run_A", "D:\\data\\run_A.raw"), ("run_A", "/data/run_A.mzML"), ("run_A", "run_A")],
+)
+def test_pg_matrix_keeps_numeric_identifiers(tmp_path, run, column):
+    """The PG matrix intensity of a group whose identifier is all digits is found, its leading zeros kept.
+
+    DIA-NN names the column of a run by the path it was given.
+    """
     report = tmp_path / "report.tsv"
-    pd.DataFrame([_row(**{"Protein.Group": "00123", "Protein.Ids": "00123", "PG.MaxLFQ": 0.0})]).to_csv(
+    pd.DataFrame([_row(**{"Run": run, "Protein.Group": "00123", "Protein.Ids": "00123", "PG.MaxLFQ": 0.0})]).to_csv(
         report, sep="\t", index=False
     )
     matrix = tmp_path / "report.pg_matrix.tsv"
-    pd.DataFrame([{"Protein.Group": "00123", "Protein.Names": "N1", "Genes": "G1", "run_A.raw": 7200.0}]).to_csv(
+    pd.DataFrame([{"Protein.Group": "00123", "Protein.Names": "N1", "Genes": "G1", column: 7200.0}]).to_csv(
         matrix, sep="\t", index=False
     )
     output = tmp_path / "out.pg.parquet"
@@ -528,3 +569,41 @@ def test_pg_matrix_keeps_numeric_identifiers(tmp_path):
         adapter.convert(diann_report=str(report), pg_matrix_path=str(matrix), output_path=str(output))
     [pg] = read_view_table(output).to_pylist()
     assert (pg["anchor_protein"], pg["intensity"]) == ("00123", 7200.0)
+
+
+@pytest.mark.parametrize(
+    ("runs", "files", "columns"),
+    [
+        (["X.raw", "X.DIA.raw"], [], {"/data/X.DIA.raw": "X.DIA"}),
+        (["X.DIA", "Y"], ["X.DIA.raw", "Y.raw"], {"X.DIA": "X.DIA", "Y": "Y"}),
+        (["X", "X.raw"], ["X.raw", "X.raw.raw"], {"X": "X", "X.raw": "X.raw"}),
+        (["X", "X.raw"], ["X.raw", "X.raw.raw"], {"X.raw": "X", "X.raw.raw": "X.raw"}),
+        (["X"], [], {"X.raw": "X", "X.DIA.raw": None}),
+        (["X.raw"], [], {"X.raw": None, "X.raw.raw": "X"}),
+    ],
+)
+def test_a_pg_matrix_column_is_that_of_the_run_the_report_has(tmp_path, runs, files, columns):
+    """It is named by the file of the run, or as the run is, whichever the report has; the report may lack a run."""
+    report, matrix, sdrf = (tmp_path / name for name in ("report.tsv", "report.pg_matrix.tsv", "x.sdrf.tsv"))
+    pd.DataFrame([_row(Run=run, **{"PG.MaxLFQ": 0.0}) for run in runs]).to_csv(report, sep="\t", index=False)
+    quantities = {column: 1000.0 * number for number, column in enumerate(columns, start=1)}
+    header = {"Protein.Group": "P1", "Protein.Names": "N1", "Genes": "G1"}
+    pd.DataFrame([{**header, **quantities}]).to_csv(matrix, sep="\t", index=False)
+    sdrf.write_text("source name\tcomment[data file]\n" + "".join(f"S\t{file}\n" for file in files))
+    output = tmp_path / "out.pg.parquet"
+    with DiannPgAdapter() as adapter:
+        adapter.convert(str(report), str(matrix), str(output), sdrf_path=str(sdrf))
+    read = {row["grouped_runs"][0]: row["intensity"] for row in read_view_table(output).to_pylist()}
+    expected = {run: quantities[column] for column, run in columns.items() if run}
+    assert {run: value for run, value in read.items() if value} == expected
+
+
+@pytest.mark.parametrize("folders", ["ab", "aa"])
+def test_pg_matrix_with_two_columns_of_a_run_is_rejected(tmp_path, folders):
+    """Files of one name in two folders are one Run in the report, and so is a file given twice."""
+    report, matrix = tmp_path / "report.tsv", tmp_path / "report.pg_matrix.tsv"
+    pd.DataFrame([_row()]).to_csv(report, sep="\t", index=False)
+    columns = ["Protein.Group", "Protein.Names", "Genes", *(f"{folder}/run_A.raw" for folder in folders)]
+    matrix.write_text("\t".join(columns) + "\nP1\tN1\tG1\t1.0\t2.0\n")
+    with DiannPgAdapter() as adapter, pytest.raises(ValueError, match="several columns of the same run: run_A"):
+        adapter.convert(diann_report=str(report), pg_matrix_path=str(matrix), output_path=str(tmp_path / "out.pg.parquet"))

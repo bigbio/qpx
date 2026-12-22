@@ -195,7 +195,9 @@ qpxc convert diann \
 #### Protein Groups with the PG Matrix {#diann-example-pg}
 
 The pg view comes from the report. The pg_matrix file is optional: it fills the
-MaxLFQ quantity of a label-free group the report has none for.
+MaxLFQ quantity of a label-free group the report has none for. Its columns, which
+DIA-NN names by the path of each raw file, are matched to the runs by file name, or
+by the name the report gives the run.
 
 ```bash
 qpxc convert diann \

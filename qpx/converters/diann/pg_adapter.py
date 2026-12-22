@@ -14,7 +14,7 @@ Key schema changes:
 from __future__ import annotations
 
 import logging
-import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
@@ -45,7 +45,7 @@ from qpx.converters.diann.pg_columns import (
     _text,
 )
 from qpx.converters.mappings import get_field_mappings
-from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
+from qpx.core.files import file_basename, run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.query import _escape_sql_string
 from qpx.core.sql import sql_build, validate_identifier
@@ -63,8 +63,6 @@ _BATCH_SQL = """
               AND r.$pg_col IS NOT NULL
               $qvalue_filter
             """
-
-_EXT_RE = re.compile(RUN_FILE_SUFFIX_PATTERN)
 
 # Extra columns needed for PG aggregation but not in the field mappings
 _PG_EXTRA_COLS = [
@@ -280,7 +278,7 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         runs = self._load_diann_report(diann_report, sdrf_path)
 
         # Step 2: Load PG matrix and pre-index for O(1) lookups
-        pg_matrix_indexed = self._load_pg_matrix(pg_matrix_path).set_index("pg_accessions") if pg_matrix_path else None
+        pg_matrix_indexed = self._load_pg_matrix(pg_matrix_path, runs).set_index("pg_accessions") if pg_matrix_path else None
 
         # Step 3: Cache report columns and resolve mappings (once, not per batch)
         report_cols = {
@@ -330,10 +328,10 @@ class DiannPgAdapter(DiaNNBaseAdapter):
     # Data loading
     # ------------------------------------------------------------------
 
-    def _load_pg_matrix(self, path: str) -> pd.DataFrame:
-        """Load the DIA-NN PG matrix TSV."""
-        # Resolve against TSV header columns (may differ from report)
-        header = pd.read_csv(path, sep="\t", nrows=0).columns.tolist()
+    def _load_pg_matrix(self, path: str, reported: dict[str, str]) -> pd.DataFrame:
+        """Load the DIA-NN PG matrix TSV, with the name of each *reported* run for its column, and no other run columns."""
+        # Resolve against TSV header columns (may differ from report), read as a row: pandas renames a repeated column
+        header = pd.read_csv(path, sep="\t", header=None, nrows=1, dtype=str, keep_default_na=False).iloc[0].tolist()
         header_set = set(header)
         pg_matrix_resolved = resolve_columns(get_field_mappings("diann", "pg"), header_set)
         pg_col = pg_matrix_resolved["pg_accessions"]
@@ -341,19 +339,25 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         genes_col = pg_matrix_resolved["gg_accessions"]
 
         meta_cols = {pg_col, names_col, genes_col, "Protein.Ids", "First.Protein.Description"}
-        run_cols = [c for c in header if c not in meta_cols]
-        usecols = [pg_col, names_col, genes_col] + run_cols
+        run_cols = [c for c in header if c and c not in meta_cols]
+        # A run's column has the path of its raw file, which the report names without the extension, or with it as given
+        names = [run_file_stem(c) for c in run_cols], [file_basename(c) for c in run_cols]
+        named = max(names, key=lambda columns: len(reported.keys() & columns))
+        repeated = sorted(run for run, count in Counter(reported[run] for run in named if run in reported).items() if count > 1)
+        if repeated:
+            raise ValueError("DIA-NN PG matrix has several columns of the same run: " + ", ".join(repeated[:10]))
+        runs = {column: reported[run] for column, run in zip(run_cols, named) if run in reported}
+        usecols = [pg_col, names_col, genes_col, *runs]
         df = pd.read_csv(path, sep="\t", usecols=usecols, dtype={pg_col: str})
         df.rename(
             columns={
                 pg_col: "pg_accessions",
                 names_col: "pg_names",
                 genes_col: "gg_accessions",
+                **runs,
             },
             inplace=True,
         )
-        # Strip common file extensions from run column names
-        df.columns = [_EXT_RE.sub("", c) for c in df.columns]
         df["pg_accessions"] = df["pg_accessions"].map(_canonical_pg_membership)
         duplicate_keys = sorted(df.loc[df["pg_accessions"].duplicated(keep=False), "pg_accessions"].unique())
         if duplicate_keys:
