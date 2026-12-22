@@ -42,7 +42,7 @@ def _scalar(dataset: Dataset, sql: str) -> int | None:
     return int(row[0])
 
 
-def conversion_summary(dataset: Dataset | str | Path) -> dict:
+def conversion_summary(dataset: Dataset | str | Path, file_prefix: str | None = None) -> dict:
     """Compute a conversion summary for a QPX dataset.
 
     Parameters
@@ -50,6 +50,8 @@ def conversion_summary(dataset: Dataset | str | Path) -> dict:
     dataset:
         An open :class:`~qpx.dataset.Dataset`, or a path (local folder or
         ``s3://`` prefix) that is opened for the duration of the summary.
+    file_prefix:
+        The dataset of a path that holds several, by the prefix of its files.
 
     Returns
     -------
@@ -60,7 +62,7 @@ def conversion_summary(dataset: Dataset | str | Path) -> dict:
         ``n_proteoform_compositions``. ``n_protein_groups`` counts the pg rows: a group
         has one per label and quantification unit.
     """
-    ds, opened = _as_dataset(dataset)
+    ds, opened = _as_dataset(dataset, file_prefix)
     try:
         return _collect(ds)
     finally:
@@ -72,12 +74,12 @@ def conversion_summary(dataset: Dataset | str | Path) -> dict:
 _SUMMARY_STRUCTURES = ["dataset", "psm", "feature", "pg", "xic", "prsm", "proteoform_composition"]
 
 
-def _as_dataset(dataset: Dataset | str | Path):
+def _as_dataset(dataset: Dataset | str | Path, file_prefix: str | None = None):
     """Return ``(dataset, opened)`` — opening a path if one was given."""
     from qpx.dataset import Dataset as _Dataset
 
     if isinstance(dataset, (str, Path)):
-        return _Dataset(dataset, structures=_SUMMARY_STRUCTURES), True
+        return _Dataset(dataset, structures=_SUMMARY_STRUCTURES, file_prefix=file_prefix), True
     return dataset, False
 
 
@@ -168,9 +170,12 @@ def format_conversion_summary(summary: dict) -> str:
 
 
 def log_conversion_summary(
-    output_folder: Path | str, logger: logging.Logger | None = None, summary: Future | None = None
+    output_folder: Path | str,
+    logger: logging.Logger | None = None,
+    summary: Future | None = None,
+    file_prefix: str | None = None,
 ) -> None:
-    """Open ``output_folder`` and log its conversion summary at INFO.
+    """Open ``output_folder`` and log its conversion summary, that of the dataset *file_prefix* if given, at INFO.
 
     Wrapped so a summary failure NEVER fails an otherwise-successful conversion:
     any exception is logged as a warning and swallowed. Intended to be called by
@@ -181,7 +186,7 @@ def log_conversion_summary(
     log = logger or _log
     try:
         if summary is None:
-            summary = conversion_summary(output_folder)
+            summary = conversion_summary(output_folder, file_prefix)
         else:
             summary = summary.result()
         log.info("%s", format_conversion_summary(summary))
