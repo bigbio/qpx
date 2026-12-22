@@ -123,7 +123,7 @@ DIA-NN writes one `*.xic.parquet` per run with the columns `pr`, `feature`, `inf
 | `rt` | `rt` | multiply by 60 (DIA-NN reports minutes; QPX stores seconds) |
 | `value` | `intensity` | copy |
 | — | `label` | set to `"LFQ"` for label-free DIA-NN output |
-| — | `xic_id` | `<run_file_name>|<pr>|<feature>|<isotope>|<compensation_voltage>` |
+| — | `xic_id` | <code>&lt;run_file_name&gt;&#124;&lt;pr&gt;&#124;&lt;feature&gt;&#124;&lt;isotope&gt;&#124;&lt;compensation_voltage&gt;</code> |
 | — | `feature_ids` | optional; null unless the converter also links the trace to feature rows |
 | — | `target_mz`, `target_rt`, windows, IM | not reported by DIA-NN XIC; null |
 | — | `is_decoy` | optional, from the DIA-NN report/feature row |

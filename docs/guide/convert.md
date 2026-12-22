@@ -1238,7 +1238,7 @@ qpxc convert openms-consensus \
 
 - `<prefix>.feature.parquet` — one row per `(peptidoform, charge, run, rt)` with per-run/channel intensities.
 - `<prefix>.psm.parquet` — one row per spectrum match (scan, PEP, q-value, decoy).
-- `<prefix>.pg.parquet` — protein groups (`pg_accessions`, `grouped_runs`, peptide/feature counts, `global_qvalue`, decoy, genes); one row per channel with a populated `label` and an `intensity` = OpenMS' protein abundance when the file records one, else the unnormalized sum of the peptides that map only to the group's proteins (stamped with a `quantification_method` cv_param; null where a group has neither).
+- `<prefix>.pg.parquet` — protein groups (`pg_accessions`, `grouped_runs`, peptide/feature counts, `global_qvalue`, decoy, genes); one row per channel with a populated `label` and an `intensity` = OpenMS' protein abundance where the file records abundances for the quantification unit, null for a group it records none for (whose peptide sum is then the `unnormalized_unique_peptide_sum` additional intensity); else the unnormalized sum of the peptides that map only to the group's proteins, null where there is none. A `quantification_method` cv_param names which.
 - `<prefix>.run.parquet`, `<prefix>.sample.parquet` — from the SDRF (when provided).
 - `<prefix>.h5mu` — the dataset's MuData view, written by default; disable with `--no-mudata`. Best-effort: a view that cannot be built is reported and the conversion still succeeds, because the Parquet views are the dataset's source of truth. A build that runs out of memory stops the command instead, as the rest of the conversion would under `--max-memory`.
 
