@@ -102,7 +102,7 @@ def generate_example(command, default_text=""):
 
 The `convert` command group provides converters for multiple proteomics software outputs, enabling standardization of data formats for downstream analysis. All commands generate parquet-format output files following the QPX specification.
 
-**Shared metadata options.** The commands `diann`, `maxquant`, `fragpipe`, `mzidentml`, `toppic`, `andes`, `openms-consensus`, `quantms-msstats`, `spectronaut` and `cdap` accept `--software-name`, `--software-version`, `--software-config`, `--enrich-pride` and `--compute-integrity`. `--software-version` and `--software-config` require `--software-name`. `--enrich-pride` needs `--project-accession`. Without it, or when PRIDE cannot be reached, the command prints a warning and continues. `--compute-integrity` covers the Parquet and h5ad files, not the `.h5mu` file. The steps run in this order: conversion, `--fasta`, `--software-name`, `--enrich-pride`, MuData, `--compute-integrity`. The `--fasta` option and MuData exist only on `diann`, `openms-consensus` and `andes`.
+**Shared metadata options.** The commands `diann`, `maxquant`, `fragpipe`, `mzidentml`, `toppic`, `andes`, `openms-consensus`, `proteome-discoverer`, `quantms-msstats`, `spectronaut` and `cdap` accept `--software-name`, `--software-version`, `--software-config`, `--enrich-pride` and `--compute-integrity`. `--software-version` and `--software-config` require `--software-name`. `--enrich-pride` needs `--project-accession`. Without it, or when PRIDE cannot be reached, the command prints a warning and continues. `--compute-integrity` covers the Parquet and h5ad files of the whole output folder, those of other datasets too, but not the `.h5mu` file; give a dataset that is to be verified on its own a folder of its own. The steps run in this order: conversion, `--fasta`, `--software-name`, `--enrich-pride`, MuData, `--compute-integrity`. The `--fasta` option and MuData exist only on `diann`, `openms-consensus` and `andes`.
 
 **Converting into the folder of an earlier conversion.** When the output folder holds a dataset of the same `--output-prefix`, `andes`, `cdap`, `diann`, `fragpipe`, `maxquant`, `mzidentml`, `openms-consensus`, `proteome-discoverer`, `quantms-msstats`, `spectronaut` and `toppic` replace it, or stop. On success, the dataset has the same views as a fresh conversion.
 
@@ -403,8 +403,9 @@ view.
 
 Output files generated:
 
-- **Feature**: `{output-prefix}.feature.parquet` (always produced)
-- **Protein Group**: `{output-prefix}.pg.parquet` (always produced)
+- **Feature**: `{output-prefix}.feature.parquet`
+- **Protein Group**: `{output-prefix}.pg.parquet`
+- **Fragment**: `{output-prefix}.fragment.parquet` (with `--fragments`, the fragments of the features in the feature view)
 - **Ontology**: `{output-prefix}.ontology.parquet` (score CV terms)
 - **Provenance**: `{output-prefix}.provenance.parquet` (conversion metadata)
 
@@ -421,7 +422,7 @@ The converter auto-detects column names from the Spectronaut report, supporting 
 | `FG.Quantity` | `intensities[0].intensity` | Raw precursor intensity |
 | `EG.Qvalue` | `precursor_qvalue` | Run-level precursor q-value, filtered by `--qvalue-threshold` |
 | `PG.ProteinGroups` | `pg_accessions` | Semicolon-delimited protein groups |
-| `PG.Quantity` | PG `intensities` | Protein group quantity |
+| `PG.Quantity` | `pg.intensity` | Protein group quantity |
 
 ### Common Issues {#spectronaut-issues}
 
