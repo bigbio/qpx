@@ -6,7 +6,7 @@ from typing import Optional
 
 import pyarrow as pa
 
-from qpx.converters.diann.base_adapter import decoy_protein_group_sql, run_name_sql
+from qpx.converters.diann.base_adapter import decoy_protein_group_sql
 from qpx.converters.diann.group_specificity import build_group_specificity_sql, group_join_sql, specificity_selects
 from qpx.core.sql import sql_build, validate_identifier
 
@@ -201,7 +201,7 @@ def _build_acquisition_select_parts(resolved: dict, report_cols: set[str]) -> li
     )
 
     run_col = "r." + validate_identifier(resolved["run_file_name"])
-    parts.append(f"{run_name_sql(run_col)} AS run_file_name")
+    parts.append(f"run_name({run_col}) AS run_file_name")
 
     # MS2.Scan (Ms2.Scan in 2.x --export-quant) is a 0-based position among the run's MS2 spectra,
     # not a native scan number: it becomes a scan only through the MS-info table.
@@ -406,7 +406,7 @@ def _build_metadata_select_parts(
     parts.append(f"{genes_expr} AS gg_names")
 
     run_col = "r." + validate_identifier(resolved["run_file_name"])
-    parts.append(f"{run_name_sql(run_col)} AS id_run_file_name")
+    parts.append(f"run_name({run_col}) AS id_run_file_name")
 
     for field in ("rt_start", "rt_stop"):
         column = resolved.get(field)

@@ -89,6 +89,7 @@ class SpectronautConverter(BaseOrchestrator):
             adapter.convert(
                 spectronaut_report=self.report_path,
                 output_path=str(output_folder / f"{prefix}.pg.parquet"),
+                sdrf_path=self.sdrf_path,
             )
             self._ontology_entries.extend(score_ontology_entries(adapter.get_discovered_scores(), view=PG))
             cols = adapter.get_table_columns("report")

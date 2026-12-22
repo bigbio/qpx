@@ -28,7 +28,6 @@ from qpx.converters.diann.base_adapter import (
     BATCH_ROWS,
     DiaNNBaseAdapter,
     decoy_protein_group_sql,
-    run_name_sql,
 )
 from qpx.converters.diann.constants import to_proforma
 from qpx.converters.diann.feature_sql import _qvalue_filter_sql, decoy_flag_sql, register_group_specificity
@@ -278,7 +277,7 @@ class DiannPgAdapter(DiaNNBaseAdapter):
                 carried for every group and never filtered (bigbio/qpx#342).
         """
         # Step 1: Load report into DuckDB
-        self._load_diann_report(diann_report)
+        runs = self._load_diann_report(diann_report, sdrf_path)
 
         # Step 2: Load PG matrix and pre-index for O(1) lookups
         pg_matrix_indexed = self._load_pg_matrix(pg_matrix_path).set_index("pg_accessions") if pg_matrix_path else None
@@ -293,12 +292,10 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         register_group_specificity(self._conn, self._resolved_feature, report_cols, qvalue_threshold)
         channel_col = self._register_channel_labels(report_cols, sdrf_path)
 
-        # Step 4: Get unique runs and process in batches
-        runs = self._get_unique_runs()
-
+        # Step 4: Process in batches of runs
         quantified = 0
         self.additional_maxlfq_from_matrix = False
-        batches = list(self._run_batches(validate_identifier(self._resolved_pg["run_file_name"]), runs, batch_rows))
+        batches = list(self._run_batches(validate_identifier(self._resolved_pg["run_file_name"]), list(runs), batch_rows))
         # A worker thread queries the next batch's rows, on its own cursor, while this one is aggregated and written.
         with (
             PgWriter(output_path, creator=creator, struct_tables="diann") as writer,
@@ -365,18 +362,6 @@ class DiannPgAdapter(DiaNNBaseAdapter):
             )
         return df
 
-    def _get_unique_runs(self) -> list[str]:
-        """Get sorted list of unique Run values from the report."""
-        run_col = self._resolved_pg["run_file_name"]
-        qcol = validate_identifier(run_col)
-        rows = self._conn.execute(
-            sql_build(
-                "SELECT DISTINCT $col FROM report ORDER BY $col",
-                col=qcol,
-            )
-        ).fetchall()
-        return [r[0] for r in rows]
-
     # ------------------------------------------------------------------
     # Batch processing
     # ------------------------------------------------------------------
@@ -407,9 +392,7 @@ class DiannPgAdapter(DiaNNBaseAdapter):
             select_parts.append("cl.canonical_label AS channel_label")
         select_parts.append("r.file_row_number AS report_row")
 
-        # Push run_file_name extension stripping into SQL
-        run_col = r["run_file_name"]
-        select_parts.append(f"{run_name_sql('r.' + validate_identifier(run_col))} AS run_file_name_clean")
+        select_parts.append(f"run_name(r.{validate_identifier(r['run_file_name'])}) AS run_file_name_clean")
 
         return select_parts
 

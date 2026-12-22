@@ -252,12 +252,10 @@ class TestRunNameNormalization:
 
     @staticmethod
     def _run_expr(part: str) -> str:
-        # part looks like "regexp_replace(...) AS <alias>"; return the expression.
+        # part looks like "run_name(...) AS <alias>"; return the expression.
         return part.rsplit(" AS ", 1)[0]
 
     def test_feature_and_pg_use_same_extension_strip(self):
-        import duckdb
-
         from qpx.converters.spectronaut.feature_adapter import SpectronautFeatureAdapter as FeatureAdapter
         from qpx.converters.spectronaut.pg_adapter import SpectronautPgAdapter as PgAdapter
 
@@ -277,9 +275,10 @@ class TestRunNameNormalization:
         feat_id_run = next(self._run_expr(p) for p in meta if p.endswith("AS id_run_file_name"))
         pg_run = next(self._run_expr(p) for p in pg if p.endswith("AS run_file_name"))
 
-        con = duckdb.connect()
-        try:
-            for name in ("sample.mzML", "sample.RAW", "sample.wiff", "sample.HTRMS", "sample.d"):
+        with FeatureAdapter() as adapter:
+            adapter._define_run_name([], None)
+            con = adapter._conn
+            for name in ("sample.mzML", "sample.RAW", "sample.wiff", "sample.wiff2", "sample.HTRMS", "sample.d"):
                 # Evaluate each adapter's expression against the same input value.
                 feat_val = con.execute(f'SELECT {feat_run} FROM (SELECT ? AS "RUN") r', [name]).fetchone()[0]
                 feat_id_val = con.execute(f'SELECT {feat_id_run} FROM (SELECT ? AS "RUN") r', [name]).fetchone()[0]
@@ -288,8 +287,6 @@ class TestRunNameNormalization:
                 assert feat_id_val == "sample", f"feature id_run did not strip {name}: {feat_id_val}"
                 assert pg_val == "sample", f"pg did not strip {name}: {pg_val}"
                 assert feat_val == pg_val == feat_id_val
-        finally:
-            con.close()
 
 
 def test_ptm_localization_probabilities_become_scores_and_candidates(tmp_path):

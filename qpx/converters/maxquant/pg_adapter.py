@@ -29,7 +29,6 @@ from qpx.converters.maxquant.base_adapter import READ_RUN_TABLE, MaxQuantBaseAda
 from qpx.converters.maxquant.silac import multiplet_labels, ratio_columns, ratio_letters
 from qpx.converters.maxquant.sites import convert_sites_file
 from qpx.converters.utils import mq_flag_to_bool, safe_float
-from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.writers.pg import PgWriter
 
@@ -180,8 +179,6 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         self._sdrf_experiment_to_runs: dict[str, list[str]] | None = None
         # Dropped-TMT-channel warnings already emitted (once per experiment).
         self._warned_tmt_channels: set = set()
-        # Canonical labels the SDRF assigns a sample, per run file stem.
-        self._run_labels: dict[str, set[str]] = {}
 
     def convert(
         self,
@@ -313,7 +310,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
     def _has_sample(self, experiment: str, label: str) -> bool:
         """Whether the SDRF assigns ``label`` a sample in any run of ``experiment``."""
         runs = self._lookup_runs(experiment) or []
-        return any(label in self._run_labels.get(run_file_stem(run), ()) for run in runs)
+        return any(label in (self._sdrf_labels(run) or ()) for run in runs)
 
     def _runs_for(self, experiment: str) -> list[str]:
         """Expand an Experiment token to its member run files.

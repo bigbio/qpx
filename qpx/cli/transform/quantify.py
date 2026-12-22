@@ -233,13 +233,16 @@ def _sdrf_samples(pairs, sdrf_path: Path, factor: Optional[str] = None):
     from qpx.converters.channel_labels import normalize_label
     from qpx.core.files import run_file_stem
 
+    mapping = _quantify_sdrf_mapping(sdrf_path, factor)
+    runs = set(mapping["_run_key"])
     resolved = pd.DataFrame(
         {
-            "_run_key": pairs["run_file_name"].map(run_file_stem),
+            # The run of X.raw.raw is X.raw, which has no extension left to take.
+            "_run_key": pairs["run_file_name"].map(lambda run: run if run in runs else run_file_stem(run)),
             "_label_key": pairs["label"].map(normalize_label),
         }
     ).merge(
-        _quantify_sdrf_mapping(sdrf_path, factor),
+        mapping,
         on=["_run_key", "_label_key"],
         how="left",
         validate="many_to_one",

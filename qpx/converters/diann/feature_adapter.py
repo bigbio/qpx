@@ -25,8 +25,8 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from qpx.converters.base import resolve_columns
-from qpx.converters.channel_labels import experiment_runs_from_sdrf
-from qpx.converters.diann.base_adapter import BATCH_ROWS, DiaNNBaseAdapter, run_name_sql
+from qpx.converters.channel_labels import sdrf_runs
+from qpx.converters.diann.base_adapter import BATCH_ROWS, DiaNNBaseAdapter
 from qpx.converters.diann.constants import occupancy_sites, to_proforma
 from qpx.converters.diann.feature_sql import (
     _SCORE_MAPPINGS,
@@ -179,7 +179,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         Runs are converted in batches of about ``batch_rows`` report rows.
         """
         # 1. Create VIEW over report (lazy — no data loaded into memory)
-        self._load_diann_report(diann_report)
+        self._load_diann_report(diann_report, sdrf_path)
 
         # 2. SDRF for sample mapping and enzyme info
         enzyme_name: str | None = None
@@ -374,7 +374,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         run_col = validate_identifier(self._resolved["run_file_name"])
         by_name: dict[str, list[str]] = {}
         rows = self._conn.execute(
-            sql_build("SELECT DISTINCT $run, $name FROM report ORDER BY 1", run=run_col, name=run_name_sql(run_col))
+            sql_build("SELECT DISTINCT $run, $name FROM report ORDER BY 1", run=run_col, name=f"run_name({run_col})")
         ).fetchall()
         for raw, name in rows:
             by_name.setdefault(name, []).append(raw)
@@ -383,9 +383,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
     def _report_run_names(self) -> set[str]:
         """Return the distinct extension-stripped Run values in the report."""
         run_col = validate_identifier(self._resolved["run_file_name"])
-        rows = self._conn.execute(
-            sql_build("SELECT DISTINCT $run AS run_file_name FROM report", run=run_name_sql(run_col))
-        ).fetchall()
+        rows = self._conn.execute(sql_build("SELECT DISTINCT run_name($run) FROM report", run=run_col)).fetchall()
         return {row[0] for row in rows}
 
     def _warn_on_dropped_runs(self, kept_runs: set[str]) -> None:
@@ -413,8 +411,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         reports the PRM identifications of each raw file as a virtual run named after
         it with '-PRM' added, which an SDRF listing the raw files lacks.
         """
-        sdrf_runs = {run for runs in (experiment_runs_from_sdrf(sdrf_path) or {}).values() for run in runs}
-        missing = sorted(self._report_run_names() - sdrf_runs)
+        missing = sorted(self._report_run_names() - sdrf_runs(sdrf_path))
         if missing:
             self.logger.warning(
                 "%d report run(s) are not in the SDRF, so no run or sample row describes them; "

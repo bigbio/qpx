@@ -259,6 +259,7 @@ Output files generated:
 - See [Memory](#memory) for large reports, and [Hive partitioning](../spec/serialization.md#hive-partitioning) for partitioning the output afterwards
 - Use verbose mode during initial testing to diagnose issues
 - Ensure SDRF file correctly matches sample names in DIA-NN report
+- DIA-NN names the run of a `.dia` file after the file it converted: `X.wiff` for `X.wiff.dia`. The SDRF can list either file: the run is `X` if it lists `X.wiff`, and `X.wiff` if it lists `X.wiff.dia`
 - When passing a pg_matrix, ensure it comes from the same DIA-NN run as the report
 
 ---
@@ -369,10 +370,11 @@ qpxc convert spectronaut \
 
 Both Spectronaut layouts are read: the long report and the pivot report, whose
 columns are one per run and quantity (`[1] run.raw.EG.Channel1Quantity`). A
-pivot report is melted to one row per precursor and run, and a run where all of
-a precursor's quantities are `Filtered` has no feature row. Pivot reports
-usually carry no scores, so `--qvalue-threshold` warns and applies no filter
-when `EG.Qvalue` is absent.
+pivot report is melted to one row per precursor and run, whose name is that of
+the file in the column without its extension, and a run where all of a
+precursor's quantities are `Filtered` has no feature row. Pivot reports usually
+carry no scores, so `--qvalue-threshold` warns and applies no filter when
+`EG.Qvalue` is absent.
 
 `EG.Channel<N>Quantity` columns become one `intensities` entry per label.
 Spectronaut does not name its channels: they are assumed lightest first, and
@@ -400,7 +402,7 @@ The converter auto-detects column names from the Spectronaut report, supporting 
 
 | Spectronaut Column | QPX Field | Notes |
 | --- | --- | --- |
-| `R.FileName` | `run_file_name` | File extensions auto-stripped |
+| `R.FileName` | `run_file_name` | File extension stripped, unless the SDRF has the run under that name |
 | `PEP.StrippedSequence` | `sequence` | Bare amino acid sequence |
 | `EG.ModifiedSequence` | `peptidoform` | Converted to ProForma notation |
 | `FG.Charge` | `charge` | Precursor charge state |

@@ -121,7 +121,7 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
         """
         # 1. Create VIEW over report (lazy — no data loaded into memory)
         self._require_view(spectronaut_report, FEATURE)
-        self._load_spectronaut_report(spectronaut_report)
+        run_names = self._load_spectronaut_report(spectronaut_report, sdrf_path)
 
         # 2. SDRF for enzyme info
         enzyme_name: str | None = None
@@ -149,10 +149,7 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
         # 7. Build SQL template (once, reused for all batches)
         sql_template = self._build_batch_sql(report_cols, qvalue_threshold)
 
-        # 8. Discover runs
-        run_names = self._discover_runs()
-
-        # 9. Process in batches → Arrow tables → write directly
+        # 8. Process in batches → Arrow tables → write directly
         with FeatureWriter(
             output_path,
             creator=creator,
@@ -206,12 +203,6 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
                 list(labels.values()),
             )
 
-    def _discover_runs(self) -> list[str]:
-        """Discover raw run values from the report for SQL filtering."""
-        raw_runs = self._query_distinct_runs(self._resolved["run_file_name"])
-        self.logger.info("Discovered %d runs from report", len(raw_runs))
-        return raw_runs
-
     # ------------------------------------------------------------------
     # SQL template builder
     # ------------------------------------------------------------------
@@ -261,9 +252,7 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
         parts.append(f"{_safe_float_sql(irt_col)} AS irt" if irt_col and _has(irt_col) else "NULL::FLOAT AS irt")
 
         run_col = r["run_file_name"]
-        # Match the pg adapter's case-insensitive, extended extension strip so
-        # feature / pg / run keys agree on .wiff / .htrms / .RAW (bigbio/qpx#252).
-        parts.append(f"regexp_replace(FIRST(r.\"{run_col}\"), '\\.(mzML|raw|d|wiff|htrms)$', '', 'i') AS run_file_name")
+        parts.append(f'run_name(FIRST(r."{run_col}")) AS run_file_name')
         parts.append("[]::INTEGER[] AS scan")
 
         rt_col = r.get("rt")
@@ -342,7 +331,7 @@ class SpectronautFeatureAdapter(SpectronautBaseAdapter):
     def _build_identification_select_parts(self, r: dict, report_cols: set[str]) -> list[str]:
         """Build SQL for the identifying run, and how the tool arrived at it when ``EG.IsImputed`` says."""
         run_col = r["run_file_name"]
-        run_name = f"regexp_replace(FIRST(r.\"{run_col}\"), '\\.(mzML|raw|d|wiff|htrms)$', '', 'i')"
+        run_name = f'run_name(FIRST(r."{run_col}"))'
         imputed_col = r.get("is_imputed")
         if not imputed_col or imputed_col not in report_cols:
             return [f"{run_name} AS id_run_file_name"]

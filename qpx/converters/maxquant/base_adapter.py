@@ -47,6 +47,12 @@ class MaxQuantBaseAdapter(BaseConverter):
     _fixed: FixedMods = ()
     # SILAC multiplet letter -> label, lightest first; set by ``convert``.
     _multiplet: dict[str, str] = {}
+    # Canonical labels the SDRF assigns a sample, per run file stem; set by ``convert``.
+    _run_labels: dict[str, set[str]] = {}
+
+    def _sdrf_labels(self, run: str) -> set[str] | None:
+        """The labels the SDRF gives a *Raw file*, which has no extension: that of ``X.raw.raw`` is ``X.raw``."""
+        return self._run_labels.get(run) or self._run_labels.get(run_file_stem(run))
 
     @staticmethod
     def _norm_uniprot_id(pid: str) -> str:

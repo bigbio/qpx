@@ -7,7 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from qpx.cli.transform.quantify import _quantify_sdrf_mapping
+from qpx.cli.transform.quantify import _quantify_sdrf_mapping, _sdrf_samples
 from qpx.converters.diann.converter import parse_diann_mod_masses
 from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
 from qpx.converters.diann.pg_adapter import DiannPgAdapter
@@ -422,6 +422,16 @@ def test_quantify_keeps_a_sample_named_na(tmp_path):
     path = tmp_path / "na.sdrf.tsv"
     path.write_text("source name\tcomment[data file]\tcomment[label]\nNA\trun_A.raw\tlabel free sample\n")
     assert _quantify_sdrf_mapping(path)["SampleID"].tolist() == ["NA"]
+
+
+def test_quantify_finds_a_run_by_its_name_before_an_extension_is_taken_off(tmp_path):
+    """The run of A.wiff.dia is A.wiff, beside the run A of A.wiff, as in PXD054417."""
+    path = tmp_path / "runs.sdrf.tsv"
+    files = {"S1": "A.wiff", "S2": "A.wiff.dia", "S3": "B.raw"}
+    header = "source name\tcomment[data file]\tcomment[label]\n"
+    path.write_text(header + "".join(f"{sample}\t{file}\tlabel free sample\n" for sample, file in files.items()))
+    samples, _ = _sdrf_samples(pd.DataFrame({"run_file_name": ["A", "A.wiff", "B", "B.raw"], "label": "LFQ"}), path)
+    assert list(samples) == ["S1", "S2", "S3", "S3"]
 
 
 def test_pepmap_lists_every_protein_of_the_converted_peptidoforms(tmp_path):

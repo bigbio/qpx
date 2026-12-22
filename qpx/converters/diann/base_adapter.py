@@ -21,7 +21,6 @@ import pyarrow.parquet as pq
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import normalize_label, read_sdrf_labels
 from qpx.core.engine import TempFile, memory_limit_bytes, set_command_resources
-from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
 from qpx.core.lazy_pandas import pd
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
 from qpx.core.sql import escape_path, sql_build, validate_identifier
@@ -101,8 +100,6 @@ _GZIP_COPY_THREADS = 4
 
 # Names, text even when every value of a column is digits (runs 13 and 3, a custom FASTA's numeric ids).
 _TEXT_COLUMNS = ("Run", "Protein.Group", "Protein.Ids", "Protein.Names", "Genes")
-
-# Raw-file extensions stripped from a report ``Run`` to give ``run_file_name``.
 
 
 def copy_report(conn: duckdb.DuckDBPyConnection, path: str, by_column: bool = False) -> TempFile | None:
@@ -332,11 +329,6 @@ def fit_to_limit(report: str, limit: MemoryLimit, matrix_bytes: int = 0) -> tupl
     return f"{low}B", threads, by_column
 
 
-def run_name_sql(run_expr: str) -> str:
-    """SQL for a report ``Run`` value without its raw-file extension."""
-    return f"regexp_replace(CAST({run_expr} AS VARCHAR), '{RUN_FILE_SUFFIX_PATTERN}', '')"
-
-
 def decoy_protein_group_sql(pg_expr: str, decoy_expr: str) -> str:
     """SQL for a report row's ``;``-separated protein group, ``DECOY_``-prefixed on decoy rows.
 
@@ -417,8 +409,8 @@ class DiaNNBaseAdapter(BaseConverter):
     # Temporary copy of the report (see copy_report), removed on close.
     _report_copy: TempFile | None = None
 
-    def _load_diann_report(self, path: str) -> None:
-        """Expose a DIA-NN report to DuckDB as the ``report`` view.
+    def _load_diann_report(self, path: str, sdrf_path: str | None) -> dict[str, str]:
+        """Expose a DIA-NN report to DuckDB as the ``report`` view, and return the run name of each of its ``Run`` values.
 
         The view reads the report, or the copy that :func:`copy_report` makes of a
         report DuckDB would scan slowly, removed when the adapter closes. It numbers
@@ -428,15 +420,17 @@ class DiaNNBaseAdapter(BaseConverter):
         """
         if self._table_exists("report"):
             self.logger.debug("report already loaded -- skipping reload")
-            return
-        self._report_copy = copy_report(self._conn, path, by_column=active_limit() is not None)
-        self._conn.execute(
-            sql_build(
-                "CREATE VIEW report AS SELECT * FROM read_parquet('$path', file_row_number=true)",
-                path=escape_path(self._report_copy.path if self._report_copy else path),
+        else:
+            self._report_copy = copy_report(self._conn, path, by_column=active_limit() is not None)
+            self._conn.execute(
+                sql_build(
+                    "CREATE VIEW report AS SELECT * FROM read_parquet('$path', file_row_number=true)",
+                    path=escape_path(self._report_copy.path if self._report_copy else path),
+                )
             )
-        )
-        self.logger.info("DIA-NN report view created")
+            self.logger.info("DIA-NN report view created")
+        runs = [run for (run,) in self._conn.execute("SELECT DISTINCT Run FROM report ORDER BY Run").fetchall()]
+        return self._define_run_name(runs, sdrf_path)
 
     def close(self):
         """Close the connection and remove the temporary copy of the report."""

@@ -14,7 +14,7 @@ _REPORT = Path(__file__).parents[1] / "examples" / "spectronaut" / "small" / "sp
 _RUNS = ("runA.raw", "runB.raw")
 
 
-def _pivot_report(path, metric_values):
+def _pivot_report(path, metric_values, runs=_RUNS):
     """A pivot report of one precursor, as Spectronaut exports it; *metric_values* maps a metric to its per-run values."""
     row = {
         "PG.ProteinAccessions": "P12345;P67890",
@@ -24,7 +24,7 @@ def _pivot_report(path, metric_values):
         "EG.ModifiedSequence": "_PEPTIDEM[Oxidation (M)]K_",
     }
     for metric, values in metric_values.items():
-        for number, (run, value) in enumerate(zip(_RUNS, values), start=1):
+        for number, (run, value) in enumerate(zip(runs, values), start=1):
             row[f"[{number}] {run}.{metric}"] = value
     pd.DataFrame([row]).to_csv(path, sep="\t", index=False)
     return path
@@ -49,6 +49,37 @@ def test_run_names_that_look_like_numbers_stay_text(tmp_path):
     table["R.FileName"] = table["R.FileName"].map(names)
     table.to_csv(tmp_path / "report.tsv", sep="\t", index=False)
     assert {row["run_file_name"] for row in _features(tmp_path, tmp_path / "report.tsv")} == {"10E1", "11E1"}
+
+
+def test_a_run_that_the_sdrf_names_with_an_extension_keeps_it_in_every_view(tmp_path):
+    """The files of PXD077257 end in .raw.raw, and a report without extensions names their runs with one .raw."""
+    table = pd.read_csv(_REPORT, sep="\t", dtype=str)
+    names = dict(zip(table["R.FileName"].unique(), ("A.raw", "B.raw")))
+    table["R.FileName"] = table["R.FileName"].map(names)
+    table.to_csv(tmp_path / "report.tsv", sep="\t", index=False)
+    sdrf = tmp_path / "sdrf.tsv"
+    sdrf.write_text(
+        "source name\tcomment[data file]\tcomment[label]\nS1\tA.raw.raw\tlabel free sample\nS2\tB.raw\tlabel free sample\n"
+    )
+    converter = SpectronautConverter(report_path=str(tmp_path / "report.tsv"), sdrf_path=str(sdrf))
+    converter.convert_features(output_folder=str(tmp_path), output_prefix="sn", fragments=True)
+    converter.convert_pg(output_folder=str(tmp_path), output_prefix="sn")
+    runs = {
+        view: {run for value in pq.read_table(tmp_path / f"sn.{view}.parquet")[column].to_pylist() for run in value}
+        if view == "pg"
+        else set(pq.read_table(tmp_path / f"sn.{view}.parquet")[column].to_pylist())
+        for view, column in (("feature", "run_file_name"), ("pg", "grouped_runs"), ("fragment", "run_file_name"))
+    }
+    assert runs == {view: {"A.raw", "B"} for view in runs}
+
+
+def test_the_columns_of_a_pivot_report_name_files(tmp_path):
+    """A.wiff is that of the run A, also beside a run A.wiff, of the file A.wiff.dia (PXD054417)."""
+    report = _pivot_report(tmp_path / "pivot.tsv", {"FG.Quantity": ["1.5", "2.5"]}, runs=("A.wiff", "B.wiff"))
+    sdrf = tmp_path / "sdrf.tsv"
+    files = ("A.wiff", "A.wiff.dia", "B.wiff", "B.wiff.dia")
+    sdrf.write_text("source name\tcomment[data file]\n" + "".join(f"S\t{file}\n" for file in files))
+    assert {row["run_file_name"] for row in _features(tmp_path, report, str(sdrf))} == {"A", "B"}
 
 
 def test_pivot_channels_melt_to_one_feature_per_run_with_labels(tmp_path):

@@ -189,6 +189,11 @@ def experiment_runs_from_sdrf(sdrf_path: Optional[str]) -> Optional[dict[str, li
     return mapping or None
 
 
+def sdrf_runs(sdrf_path: Optional[str]) -> set[str]:
+    """The runs of every ``source name`` of the SDRF (see :func:`experiment_runs_from_sdrf`), none without one."""
+    return {run for runs in (experiment_runs_from_sdrf(sdrf_path) or {}).values() for run in runs}
+
+
 def _sdrf_unit_columns(df) -> Optional[dict[str, Optional[str]]]:
     """Resolve the SDRF columns that define a quantification unit, or None."""
     if "comment[data file]" not in df or "source name" not in df:

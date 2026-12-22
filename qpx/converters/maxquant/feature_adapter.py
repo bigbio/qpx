@@ -52,7 +52,6 @@ from qpx.converters.maxquant.silac import identified_states, multiplet_labels, r
 from qpx.converters.ptm import from_proforma
 from qpx.converters.utils import mq_flag_to_bool
 from qpx.core.engine import _command_resources, release_freed_memory
-from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.writers.encoding import ROW_GROUP_ROWS
@@ -136,8 +135,6 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         )
         self._key_dedup = conn is None and not (duckdb_memory or _command_resources.get("memory_limit"))
         self._warned_tmt_channels: set[str] = set()
-        # Canonical labels the SDRF assigns a sample, per run file stem.
-        self._run_labels: dict[str, set[str]] = {}
         # evidence.txt ``id`` -> feature_id, filled when ``convert`` links evidence.
         self.evidence_feature_ids: dict[int, int] = {}
         # SILAC: evidence ``id`` -> labeling states identified by MS/MS.
@@ -670,7 +667,7 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             None if evidence_type == "MULTI-MATCH" else run_file_name,
             identification_type(evidence_type),
             mq_flag_to_bool(row.get(r.get("is_decoy", "Reverse"), "")),
-            self._run_labels.get(run_file_stem(run_file_name)),
+            self._sdrf_labels(run_file_name),
         )
 
     def experiment_runs(self) -> dict[str, list[str]]:

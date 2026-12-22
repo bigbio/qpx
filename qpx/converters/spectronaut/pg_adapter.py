@@ -10,7 +10,6 @@ group per run.
 from __future__ import annotations
 
 import logging
-import re
 from typing import Optional
 
 from qpx.converters.base import resolve_columns
@@ -24,7 +23,6 @@ from qpx.writers.pg import PgWriter
 
 logger = logging.getLogger(__name__)
 
-_EXT_RE = re.compile(r"\.(mzML|raw|d|wiff|htrms)$", re.IGNORECASE)
 _IS_IMPUTED_COLUMN = "EG.IsImputed"
 
 
@@ -51,15 +49,14 @@ class SpectronautPgAdapter(SpectronautBaseAdapter):
         output_path: str,
         file_num: int = 20,
         creator: str = "spectronaut",
+        sdrf_path: Optional[str] = None,
     ) -> None:
         """Run the Spectronaut report -> pg.parquet conversion."""
         self._require_view(spectronaut_report, PG)
-        self._load_spectronaut_report(spectronaut_report)
+        runs = self._load_spectronaut_report(spectronaut_report, sdrf_path)
 
         report_cols = self._get_report_columns()
         self._resolved_pg = resolve_columns(get_field_mappings("spectronaut", "pg"), report_cols)
-
-        runs = self._get_unique_runs()
 
         with PgWriter(output_path, creator=creator, struct_tables="spectronaut") as writer:
             for i in range(0, len(runs), file_num):
@@ -70,14 +67,6 @@ class SpectronautPgAdapter(SpectronautBaseAdapter):
                     writer.write_batch(records)
 
         self.logger.info("Spectronaut PG conversion complete -> %s", output_path)
-
-    # ------------------------------------------------------------------
-    # Data loading
-    # ------------------------------------------------------------------
-
-    def _get_unique_runs(self) -> list[str]:
-        """Get sorted list of unique run values from the report."""
-        return self._query_distinct_runs(self._resolved_pg["run_file_name"])
 
     # ------------------------------------------------------------------
     # Batch processing
@@ -95,7 +84,7 @@ class SpectronautPgAdapter(SpectronautBaseAdapter):
 
         parts = [
             f'FIRST(r."{pg_col}") AS pg_accessions',
-            f"regexp_replace(FIRST(r.\"{run_col}\"), '\\.(mzML|raw|d|wiff|htrms)$', '', 'i') AS run_file_name",
+            f'run_name(FIRST(r."{run_col}")) AS run_file_name',
             f'FIRST(CAST(r."{int_col}" AS DOUBLE)) AS pg_quantity',
         ]
 
@@ -191,7 +180,7 @@ class SpectronautPgAdapter(SpectronautBaseAdapter):
         pg_acc_str = str(row["pg_accessions"])
         pg_accessions = pg_acc_str.split(";")
         anchor_protein = pg_accessions[0] if pg_accessions else ""
-        run_file_name = _EXT_RE.sub("", str(row["run_file_name"]))
+        run_file_name = str(row["run_file_name"])
 
         pg_names, gg_accessions = self._extract_pg_names_genes(row)
 

@@ -56,7 +56,7 @@ def fragment_sql(resolved: dict, report_cols: set[str], labelled: bool) -> str |
     sequence = validate_identifier(resolved["sequence"])
     label = "NULL::VARCHAR" if labelled else "'LFQ'"
     parts = [
-        f"regexp_replace(r.{run}, '\\.(mzML|raw|d|wiff|htrms)$', '', 'i') AS run_file_name",
+        f"run_name(r.{run}) AS run_file_name",
         "lk.peptidoform AS peptidoform",
         f"CAST(r.{charge} AS SMALLINT) AS charge",
         f"{label} AS label",

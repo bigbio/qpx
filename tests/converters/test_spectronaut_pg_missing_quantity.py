@@ -25,7 +25,9 @@ def test_pg_conversion_preserves_missing_and_zero_quantities(tmp_path):
     )
 
     with SpectronautPgAdapter(duckdb_threads=1) as adapter:
-        adapter.convert(str(source), str(output))
+        # file_num and creator, in this order, are the third and fourth argument.
+        adapter.convert(str(source), str(output), 1, "lab")
+    assert pq.read_metadata(output).metadata[b"creator"] == b"lab"
     rows = pq.read_table(output).to_pylist()
 
     assert len(rows) == 4
