@@ -12,6 +12,8 @@ from pathlib import Path, PurePosixPath
 import yaml
 from defusedxml.ElementTree import iterparse
 
+from qpx.core.lazy_pandas import pd
+
 try:
     # libyaml's parser, which PyYAML is usually built with, reads QPX's schemas ten times faster.
     from yaml import CSafeLoader as SafeLoader
@@ -124,3 +126,13 @@ def sha256_file(path: str | Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def read_sdrf(sdrf_file) -> pd.DataFrame:
+    """An SDRF as strings, with lower-case column names and the old ``comment[datafile]`` read as ``comment[data file]``."""
+    sdrf_table = pd.read_csv(sdrf_file, sep="\t", header=0, dtype=str, keep_default_na=False, na_values=[""])
+    sdrf_table.columns = sdrf_table.columns.str.strip().str.lower()
+    # An SDRF may keep the old column beside the current one.
+    if "comment[data file]" in sdrf_table.columns:
+        return sdrf_table
+    return sdrf_table.rename(columns={"comment[datafile]": "comment[data file]"})

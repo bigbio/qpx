@@ -10,7 +10,9 @@ import pytest
 from qpx.converters.channel_labels import (
     experiment_runs_from_sdrf,
     experiment_type_from_labels,
+    fraction_groups_from_sdrf,
     normalize_label,
+    read_sdrf_labels,
     resolve_channel_labels,
 )
 
@@ -25,6 +27,39 @@ def test_experiment_runs_from_sdrf_groups_by_source_name(tmp_path):
     assert mapping == {"S1": ["F1", "F2"], "S2": ["G1"]}
 
 
+def test_experiment_runs_from_sdrf_keeps_a_source_name_of_na(tmp_path):
+    """A source name of NA is a sample, as the SDRF converter reads it; an empty one is missing."""
+    sdrf = tmp_path / "x.sdrf.tsv"
+    sdrf.write_text("source name\tcomment[data file]\nNA\tF1.raw\n\tF2.raw\n")
+    assert experiment_runs_from_sdrf(str(sdrf)) == {"NA": ["F1"]}
+
+
+@pytest.mark.parametrize(
+    "header", ["source name\tcomment[label]\tcomment[datafile]", "Source Name \t Comment[Label]\tComment[DataFile] "]
+)
+def test_every_sdrf_lookup_reads_the_old_data_file_column(tmp_path, header):
+    """``comment[datafile]`` names the runs of the labels, samples and units alike, as in the SDRF converter."""
+    sdrf = tmp_path / "x.sdrf.tsv"
+    sdrf.write_text(f"{header}\nS1\tTMT126\tF1.raw\nS2\tTMT127N\tF2.raw\n")
+    assert experiment_runs_from_sdrf(str(sdrf)) == {"S1": ["F1"], "S2": ["F2"]}
+    assert read_sdrf_labels(str(sdrf), {"F1"}) == {"TMT126"}
+    assert fraction_groups_from_sdrf(str(sdrf)) == {"F1": ["F1"], "F2": ["F2"]}
+
+
+def test_an_old_data_file_column_beside_the_current_one_is_left_alone(tmp_path):
+    """PXD040224 has both: two columns of one name would break every lookup."""
+    sdrf = tmp_path / "x.sdrf.tsv"
+    sdrf.write_text("source name\tcomment[datafile]\tcomment[data file]\nS1\told.raw\tF1.raw\n")
+    assert experiment_runs_from_sdrf(str(sdrf)) == {"S1": ["F1"]}
+
+
+def test_samples_named_na_and_null_are_two_units(tmp_path):
+    """Both were read as missing values, which put the runs of two samples in one quantification unit."""
+    sdrf = tmp_path / "x.sdrf.tsv"
+    sdrf.write_text("source name\tcomment[label]\tcomment[data file]\nNA\tLFQ\tF1.raw\nNULL\tLFQ\tF2.raw\n")
+    assert fraction_groups_from_sdrf(str(sdrf)) == {"F1": ["F1"], "F2": ["F2"]}
+
+
 def test_experiment_runs_from_sdrf_missing_or_absent():
     """None for no path; None when required columns are absent."""
     assert experiment_runs_from_sdrf(None) is None
@@ -33,8 +68,6 @@ def test_experiment_runs_from_sdrf_missing_or_absent():
 def test_fraction_groups_from_sdrf_groups_fractions_not_techreps(tmp_path):
     """Files that differ only in fraction group into one quantification unit;
     technical replicates (differ in tech rep) stay separate."""
-    from qpx.converters.channel_labels import fraction_groups_from_sdrf
-
     sdrf = tmp_path / "frac.sdrf.tsv"
     # S1 has 3 fractions (one unit); S1 tech-rep 2 is a separate unit; S2 unfractionated.
     sdrf.write_text(
@@ -57,7 +90,6 @@ def test_fraction_groups_from_sdrf_groups_fractions_not_techreps(tmp_path):
 
 def test_multi_dot_run_names_match_sdrf_conversion(tmp_path):
     """SDRF mappings and run output preserve meaningful dots in run names."""
-    from qpx.converters.channel_labels import fraction_groups_from_sdrf
     from qpx.converters.sdrf import SdrfConverter
     from qpx.core.sdrf import SDRFHandler
 

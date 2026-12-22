@@ -190,11 +190,10 @@ def _quantify_sdrf_mapping(sdrf_path: Path, factor: Optional[str] = None):
 
     from qpx.converters.channel_labels import normalize_label
     from qpx.core.files import run_file_stem
-    from qpx.core.sdrf import validate_sdrf_data_files
+    from qpx.core.sdrf import read_sdrf, validate_sdrf_data_files
 
     # Read as text: plexDIA labels such as 0/4/8 would otherwise become numbers.
-    sdrf = pd.read_csv(sdrf_path, sep="\t", header=0, dtype=str)
-    sdrf.columns = sdrf.columns.str.lower()
+    sdrf = read_sdrf(sdrf_path)
     validate_sdrf_data_files(sdrf)
 
     source_col = "source name"

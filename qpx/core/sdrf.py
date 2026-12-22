@@ -13,19 +13,12 @@ import re
 from pathlib import Path
 from typing import Callable, Optional, Union
 
-from qpx.core.files import run_file_stem
+from qpx.core.files import read_sdrf, run_file_stem
 from qpx.core.lazy_pandas import pd
 
 logger = logging.getLogger(__name__)
 
 _UNIMOD_ACCESSION = re.compile(r"(?i)UNIMOD:(\d+)")
-
-
-def read_sdrf(sdrf_file) -> pd.DataFrame:
-    """An SDRF as strings, with lower-case column names and the old ``comment[datafile]`` read as ``comment[data file]``."""
-    sdrf_table = pd.read_csv(sdrf_file, sep="\t", header=0, dtype=str, keep_default_na=False, na_values=[""])
-    sdrf_table.columns = sdrf_table.columns.str.lower()
-    return sdrf_table.rename(columns={"comment[datafile]": "comment[data file]"})
 
 
 def validate_sdrf_data_files(sdrf_table: pd.DataFrame) -> None:

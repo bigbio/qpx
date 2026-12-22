@@ -417,6 +417,13 @@ def test_quantify_reads_numeric_plexdia_labels(tmp_path):
     assert mapping["_label_key"].tolist() == ["0", "4", "8"]
 
 
+def test_quantify_keeps_a_sample_named_na(tmp_path):
+    """A source name of NA is a sample, not the missing value that stopped the command."""
+    path = tmp_path / "na.sdrf.tsv"
+    path.write_text("source name\tcomment[data file]\tcomment[label]\nNA\trun_A.raw\tlabel free sample\n")
+    assert _quantify_sdrf_mapping(path)["SampleID"].tolist() == ["NA"]
+
+
 def test_pepmap_lists_every_protein_of_the_converted_peptidoforms(tmp_path):
     """Protein.Ids reaches the pepmap view: all mapped proteins, target rows within the q-value cut only."""
     rows = [

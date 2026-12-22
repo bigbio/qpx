@@ -21,7 +21,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Iterable, NamedTuple, Optional
 
-from qpx.core.files import load_yaml, run_file_stem
+from qpx.core.files import load_yaml, read_sdrf, run_file_stem
 from qpx.core.lazy_pandas import pd
 
 _MS1_LABEL = re.compile(r"(?i)^(?:silac|dimethyl|mtraq)")
@@ -140,18 +140,17 @@ def read_sdrf_labels(sdrf_path: Optional[str], runs: Optional[set[str]] = None) 
     if not sdrf_path:
         return None
     try:
-        df = pd.read_csv(sdrf_path, sep="\t", dtype=str)
+        df = read_sdrf(sdrf_path)
     except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError):
         # Unreadable, malformed, or otherwise invalid SDRF -> no ground truth;
         # fall back to count-based inference rather than aborting the conversion.
         return None
-    col = next((c for c in df.columns if c.strip().lower() == "comment[label]"), None)
-    if col is None:
+    if "comment[label]" not in df:
         return None
     if runs is not None:
-        file_col = next((c for c in df.columns if c.strip().lower() == "comment[data file]"), None)
-        df = df[df[file_col].map(lambda value: run_file_stem(str(value)) in runs)] if file_col else df.iloc[:0]
-    labels = {str(v).strip() for v in df[col].dropna() if str(v).strip()}
+        files = df["comment[data file]"] if "comment[data file]" in df else None
+        df = df.iloc[:0] if files is None else df[files.map(lambda value: run_file_stem(str(value)) in runs)]
+    labels = {str(v).strip() for v in df["comment[label]"].dropna() if str(v).strip()}
     return labels or None
 
 
@@ -164,21 +163,20 @@ def experiment_runs_from_sdrf(sdrf_path: Optional[str]) -> Optional[dict[str, li
     own experiment->runs result mapping (FragPipe ``experiment_annotation.tsv`` /
     MaxQuant ``evidence.txt``) is absent. Files are returned distinct and in SDRF
     row order (fraction order preserved, not sorted). Returns ``None`` when no
-    SDRF is available or it lacks ``source name`` / ``comment[data file]``.
+    SDRF is available or it lacks ``source name`` / ``comment[data file]``. The
+    SDRF is read as the SDRF converter reads it: a ``source name`` of ``NA`` is a
+    sample, and only an empty value is missing.
     """
     if not sdrf_path:
         return None
     try:
-        df = pd.read_csv(sdrf_path, sep="\t", dtype=str)
+        df = read_sdrf(sdrf_path)
     except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError):
         return None
-    cols = {c.strip().lower(): c for c in df.columns}
-    source_col = cols.get("source name")
-    file_col = cols.get("comment[data file]")
-    if source_col is None or file_col is None:
+    if "source name" not in df or "comment[data file]" not in df:
         return None
     mapping: dict[str, list[str]] = {}
-    for source, file_value in zip(df[source_col], df[file_col]):
+    for source, file_value in zip(df["source name"], df["comment[data file]"]):
         if pd.isna(source) or pd.isna(file_value):
             continue
         experiment = str(source).strip()
@@ -193,18 +191,15 @@ def experiment_runs_from_sdrf(sdrf_path: Optional[str]) -> Optional[dict[str, li
 
 def _sdrf_unit_columns(df) -> Optional[dict[str, Optional[str]]]:
     """Resolve the SDRF columns that define a quantification unit, or None."""
-    cols = {c.strip().lower(): c for c in df.columns}
-    file_col = cols.get("comment[data file]")
-    source_col = cols.get("source name")
-    if file_col is None or source_col is None:
+    if "comment[data file]" not in df or "source name" not in df:
         return None
     return {
-        "file": file_col,
-        "source": source_col,
-        "label": cols.get("comment[label]"),
-        "fraction": cols.get("comment[fraction identifier]"),
-        "brep": next((cols[k] for k in cols if "biological replicate" in k), None),
-        "trep": next((cols[k] for k in cols if "technical replicate" in k), None),
+        "file": "comment[data file]",
+        "source": "source name",
+        "label": "comment[label]" if "comment[label]" in df else None,
+        "fraction": "comment[fraction identifier]" if "comment[fraction identifier]" in df else None,
+        "brep": next((column for column in df if "biological replicate" in column), None),
+        "trep": next((column for column in df if "technical replicate" in column), None),
     }
 
 
@@ -250,7 +245,7 @@ def fraction_groups_from_sdrf(sdrf_path: Optional[str]) -> Optional[dict[str, li
     if not sdrf_path:
         return None
     try:
-        df = pd.read_csv(sdrf_path, sep="\t", dtype=str)
+        df = read_sdrf(sdrf_path)
     except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError):
         return None
     cols = _sdrf_unit_columns(df)

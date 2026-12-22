@@ -18,7 +18,7 @@ from qpx.converters.quantms_msstats.queries import _NORMALIZED_SQL
 from qpx.converters.utils import canonical_accession
 from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
-from qpx.core.sdrf import validate_sdrf_data_files
+from qpx.core.sdrf import read_sdrf, validate_sdrf_data_files
 from qpx.core.sql import escape_path, sql_build, validate_identifier, validate_table
 from qpx.writers.feature import FeatureWriter
 
@@ -206,8 +206,7 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
 
     @staticmethod
     def _load_sdrf_context(path: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-        sdrf = pd.read_csv(path, sep="\t", dtype=str)
-        sdrf.columns = sdrf.columns.str.strip().str.lower()
+        sdrf = read_sdrf(path)
         required = {"source name", "comment[data file]", "comment[label]"}
         missing = sorted(required - set(sdrf.columns))
         if missing:

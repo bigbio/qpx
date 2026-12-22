@@ -508,6 +508,22 @@ def test_an_sdrf_that_lists_none_of_the_runs_of_a_reporter_export_stops_the_conv
     _check_sdrf(sdrf, ["Precursor Abundance"], {_RUN})
 
 
+def test_an_sdrf_sample_named_na_lists_its_run(tmp_path, caplog):
+    """A source name of NA is a sample, as the SDRF converter reads it: its run is listed, not missing."""
+    sdrf = _sdrf(tmp_path, ["TMT126"])
+    sdrf.write_text(sdrf.read_text().replace("s0", "NA"))
+    _check_sdrf(sdrf, ["Abundance 126"], {_RUN})
+    assert "not in the SDRF" not in caplog.text
+
+
+def test_labels_of_an_sdrf_with_the_old_data_file_column_are_checked(tmp_path):
+    """An SDRF naming its runs in ``comment[datafile]`` gets the same check of its labels."""
+    sdrf = _sdrf(tmp_path, ["TMT131C"])
+    sdrf.write_text(sdrf.read_text().replace("comment[data file]", "comment[datafile]"))
+    with pytest.raises(ValueError, match="SDRF labels TMT131C are not reporter channels"):
+        _check_sdrf(sdrf, ["Abundance 126"], {_RUN})
+
+
 @pytest.mark.parametrize("labels", [None, ["TMT126"]], ids=["no sdrf", "sdrf"])
 def test_runs_of_spectrum_file_need_no_file_id(tmp_path, labels):
     """The runs come from Spectrum File; File ID only joins InputFiles, which the pg file groups are read from."""
