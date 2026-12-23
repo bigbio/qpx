@@ -131,6 +131,12 @@ def _table(records, writer_class=FeatureWriter):
     return pa.Table.from_pylist(records, schema=relaxed)
 
 
+def _numpy_memory():
+    """The bytes that numpy arrays hold, of those allocated since tracemalloc started."""
+    arrays = tracemalloc.DomainFilter(True, np.lib.tracemalloc_domain)
+    return sum(trace.size for trace in tracemalloc.take_snapshot().filter_traces([arrays]).traces)
+
+
 @pytest.mark.parametrize(
     "writer_class,make_record,column",
     [(FeatureWriter, make_feature_record, "global_qvalue"), (PsmWriter, make_psm_record, "qvalue")],
@@ -139,15 +145,18 @@ def test_derived_columns_hold_no_numpy_memory(writer_class, make_record, column)
     """Freeing it takes the GIL: an Arrow thread that freed a written table last hung or aborted a process that was exiting."""
     scores = [_score(column, 0.01), _score("hyperscore", 5.0)]
     table = _table([make_record(scan=[index], additional_scores=scores) for index in range(4096)], writer_class)
+    traced = tracemalloc.is_tracing()
     tracemalloc.start()
     try:
+        before = _numpy_memory()
         derived = writer_class.derive_ids(table)
-        arrays = tracemalloc.take_snapshot().filter_traces([tracemalloc.DomainFilter(True, np.lib.tracemalloc_domain)])
+        held = _numpy_memory() - before
     finally:
-        tracemalloc.stop()
+        if not traced:
+            tracemalloc.stop()
     assert derived["additional_scores"][0].as_py() == [_score("hyperscore", 5.0)]
     # Less than a byte per row: only the small blocks that numpy keeps for its next arrays.
-    assert sum(trace.size for trace in arrays.traces) < table.num_rows
+    assert held < table.num_rows
 
 
 def test_group_id_is_the_hash_of_the_sorted_membership(tmp_path):
