@@ -7,6 +7,7 @@ from typing import Sequence
 import pyarrow as pa
 
 from qpx.core.data.identity import IDENTITY_HASH_VERSION, derive_composite_id, derive_composite_ids
+from qpx.writers.derived import arrow_owned
 from qpx.writers.struct_lists import unpack_struct_lists
 
 
@@ -141,7 +142,7 @@ class IdentityMixin:
             return None
         if table.num_rows:
             self._note_derived_rows(table)
-        return pa.array(ids, type=pa.int64())
+        return arrow_owned(ids)
 
     def _note_derived_rows(self, _table: pa.Table) -> None:
         """Record that ids were derived for a table without provided ids."""

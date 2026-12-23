@@ -34,6 +34,16 @@ FEATURE_SCORE_COLUMNS: dict[str, Callable[[str], bool]] = {
 }
 
 
+def arrow_owned(values: np.ndarray) -> pa.Array:
+    """*values* copied into Arrow's memory, for a column of a table to write.
+
+    ``pa.array()`` keeps the memory of a numpy array, which only a thread that holds the GIL can free. An Arrow
+    thread may be the last to free the table that ``write_dataset()`` got, after that call has returned. When Python
+    is exiting by then, the thread never gets the GIL, and the process hangs or aborts (as in apache/arrow#50482).
+    """
+    return pa.array(values).copy_to(pa.default_cpu_memory_manager())
+
+
 def _score_values(keep: np.ndarray, parents: np.ndarray, numbers: np.ndarray, rows: int) -> np.ndarray:
     """The first kept score of each row, NaN where it has none; *keep*, *parents* and *numbers* follow the entries."""
     values = np.full(rows, np.nan)
@@ -100,7 +110,9 @@ def fill_score_columns(table: pa.Table, columns: dict[str, Callable[[str], bool]
     counts = lengths - np.bincount(parents[drop], minlength=len(scores))
     offsets = np.zeros(len(scores) + 1, dtype=scores.offsets.type.to_pandas_dtype())
     np.cumsum(counts, out=offsets[1:])
-    rebuilt = type(scores).from_arrays(offsets, entries.filter(pa.array(kept)), type=scores.type, mask=scores.is_null())
+    rebuilt = type(scores).from_arrays(
+        arrow_owned(offsets), entries.filter(pa.array(kept)), type=scores.type, mask=scores.is_null()
+    )
     index = table.schema.get_field_index("additional_scores")
     return table.set_column(index, table.schema.field(index), rebuilt)
 
