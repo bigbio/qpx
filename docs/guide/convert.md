@@ -318,6 +318,8 @@ neither command is given `--output-prefix`), the view joins that dataset: its
 ontology rows and a provenance step are added and a recorded integrity is
 refreshed. The export of a run `run1` has the name of the view of a dataset
 `run1`, so the command stops where the view would replace one of the exports.
+Write the view into another folder than theirs: among them, the next run of the
+command takes it for an export and stops.
 
 ### Output Files {#diann-xic-output}
 
@@ -428,7 +430,7 @@ The converter auto-detects column names from the Spectronaut report, supporting 
 
 **Issue**: European decimal separator (comma instead of period)
 
-- **Solution**: None needed. The converter takes the separator of a long report from a number with decimals in it, and reads a comma in the number columns of a pivot report as a decimal comma
+- **Solution**: None needed. The converter takes the separator of a long report from a number with decimals in a column that it reads, and reads a comma in the number columns of a pivot report as a decimal comma
 
 **Issue**: Out of memory with large reports
 

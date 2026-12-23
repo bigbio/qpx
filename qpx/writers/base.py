@@ -649,7 +649,9 @@ class BaseWriter(IdentityMixin):
         Parameters
         ----------
         table : pa.Table
-            Data to write.
+            Data to write. A column that shares its memory with numpy or pandas can
+            hang a process that ends right after the call, as an Arrow thread may
+            free it last, for which it needs the GIL (apache/arrow#50482).
         output_dir : str | Path
             Root directory for partitioned output.
         partition_cols : list[str] | None
