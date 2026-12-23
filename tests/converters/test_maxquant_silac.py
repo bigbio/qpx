@@ -251,3 +251,21 @@ def test_features_of_the_loaded_evidence_columns_are_those_of_every_column(tmp_p
     assert loaded[0].equals(every[0])
     assert loaded[1].equals(every[1])
     assert loaded[2:] == every[2:]
+
+
+def test_a_raw_file_that_the_sdrf_names_with_an_extension_keeps_its_labels(tmp_path):
+    """MaxQuant names run1.raw.raw run1.raw, as the run view does; its protein groups have the labels of its samples."""
+    from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
+
+    evidence, _, protein_groups = _write_silac_inputs(tmp_path)
+    evidence.write_text(evidence.read_text().replace("\trun1\t", "\trun1.raw\t"))
+    sdrf = tmp_path / "sdrf.tsv"
+    sdrf.write_text(
+        "source name\tcomment[data file]\tcomment[label]\n"
+        "S_light\trun1.raw.raw\tSILAC light\nS_heavy\trun1.raw.raw\tSILAC heavy\n"
+    )
+    output = tmp_path / "pg.parquet"
+    with MaxQuantPgAdapter() as adapter:
+        adapter.convert(str(protein_groups), str(output), sdrf_path=str(sdrf), evidence_path=str(evidence))
+    rows = pq.read_table(output).to_pylist()
+    assert {row["label"]: row["grouped_runs"] for row in rows} == {"SILAC light": ["run1.raw"], "SILAC heavy": ["run1.raw"]}

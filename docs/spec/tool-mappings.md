@@ -86,7 +86,7 @@ The XIC view stores extracted-ion chromatograms as one row per traced ion. DIA-N
 | `intensity` | `value` | Raw intensity |
 | `mz` | — | Not reported by DIA-NN XIC; null |
 | `label` | — | Set to `LFQ` for label-free DIA-NN output |
-| `xic_id` | — | `<run_file_name>|<pr>|<feature>|<isotope>|<compensation_voltage>` |
+| `xic_id` | — | <code>&lt;run_file_name&gt;&#124;&lt;pr&gt;&#124;&lt;feature&gt;&#124;&lt;isotope&gt;&#124;&lt;compensation_voltage&gt;</code> |
 | `is_decoy` | — | Optional, from the DIA-NN report/feature row |
 | `additional_scores` | — | Null; DIA-NN XIC carries no trace-level scores |
 

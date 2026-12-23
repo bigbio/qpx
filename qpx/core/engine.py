@@ -12,6 +12,8 @@ from pathlib import Path
 
 import duckdb
 
+from qpx.core.parquet_io import partition_glob
+from qpx.core.query import _escape_sql_string
 from qpx.core.sql import escape_path, sql_build, validate_identifier, validate_table
 from qpx.core.struct_lists import STRUCT_LIST_COLUMNS, field_nulls, footer_layouts, is_struct, layout_groups, restore_items
 
@@ -191,7 +193,7 @@ def _set_resources(
     threads = threads or _command_resources.get("threads")
     temp_directory = temp_directory or _command_resources.get("temp_directory")
     if temp_directory:
-        conn.execute(sql_build("SET temp_directory='$path'", path=escape_path(str(temp_directory))))
+        conn.execute(sql_build("SET temp_directory='$path'", path=_escape_sql_string(str(temp_directory))))
     if memory_limit is not None:
         conn.execute(
             sql_build(
@@ -372,25 +374,25 @@ class DuckDBEngine:
         path_list = ", ".join(f"'{escape_path(str(p))}'" for p in paths)
         self._create_view(name, f"[{path_list}]", ", union_by_name=true")
 
-    def register_partitioned_parquet(self, name: str, directory: str | Path) -> None:
-        """Register a Hive-partitioned Parquet directory as a DuckDB view.
+    def register_partitioned_parquet(self, name: str, directory: str | Path, files: list[str] | None = None) -> None:
+        """Register a Hive-partitioned Parquet directory, or only some *files* of it, as a DuckDB view.
 
         A run name is a string however it looks: autocast, ``1/10`` would be a
         BIGINT and ``2024-01-15`` a DATE. The partitions are unioned by name, as
         shards are: read with the types of the first file, a value another file
         stores as ``DOUBLE`` would read as that file's ``FLOAT``.
         """
-        glob_pattern = str(Path(directory) / "**" / "*.parquet")
+        paths = [escape_path(path) for path in files] if files else [_escape_sql_string(partition_glob(directory))]
         hive_types = ", hive_types={'run_file_name': 'VARCHAR'}" if next(Path(directory).rglob("run_file_name=*"), None) else ""
         self._create_view(
             name,
-            sql_build("'$path'", path=escape_path(glob_pattern)),
+            "[" + ", ".join(f"'{path}'" for path in paths) + "]",
             ", hive_partitioning=true, union_by_name=true" + hive_types,
         )
 
     def register_s3_parquet(self, name: str, s3_path: str) -> None:
         """Register an S3 Parquet file, or the files of a glob, as a DuckDB view."""
-        path = sql_build("'$path'", path=escape_path(s3_path))
+        path = sql_build("'$path'", path=_escape_sql_string(s3_path))
         self._create_view(name, path, ", union_by_name=true", one_file=not _GLOB_CHARACTERS.search(s3_path))
 
     def register_view(self, name: str, sql: str) -> None:

@@ -9,6 +9,7 @@ import click
 
 from qpx.cli.renamed import RenamedCommand
 from qpx.cli.resources import convert_resource_options
+from qpx.core.constants import FEATURE, PG, PROTEIN
 
 from .options import (
     _dataset_metadata_options,
@@ -18,6 +19,7 @@ from .options import (
     _mudata_option,
     _openms_project_accession_option,
 )
+from .output import _conversion_folder
 from .postprocess import _finish_conversion
 
 
@@ -111,7 +113,6 @@ def convert_openms_consensus_cmd(**kwargs):
     sdrf_path = kwargs["sdrf_path"]
     output_folder = kwargs["output_folder"]
     output_prefix = kwargs["output_prefix"]
-    structures = kwargs["structures"]
     streaming = kwargs["streaming"]
     verbose = kwargs["verbose"]
     project_accession = kwargs["project_accession"]
@@ -122,29 +123,25 @@ def convert_openms_consensus_cmd(**kwargs):
 
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
-    from qpx.converters.openms_consensus.converter import OpenMSConsensusConverter
+    from qpx.converters.openms_consensus.converter import OpenMSConsensusConverter, default_structures
 
-    try:
-        written = OpenMSConsensusConverter().convert(
-            consensusxml_path=[str(path) for path in consensusxml_paths],
-            output_folder=str(output_folder),
-            output_prefix=output_prefix,
-            include_unassigned_psms=include_unassigned_psms,
-            sdrf_path=str(sdrf_path) if sdrf_path else None,
-            structures=structures or None,
-            streaming=streaming,
-            project_accession=project_accession,
-        )
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
-    _finish_conversion(
-        output_folder,
-        output_prefix,
-        project_accession,
-        metadata,
-        fasta=fasta,
-        mudata=mudata,
-        written=bool(written),
-    )
+    structures = kwargs["structures"] or default_structures(sdrf_path)
+    # The protein view describes the proteins of the feature and pg views.
+    views = {**dict.fromkeys(structures, True), PROTEIN: fasta and not {FEATURE, PG}.isdisjoint(structures)}
+    with _conversion_folder(output_folder, output_prefix, views, metadata) as folder:
+        try:
+            written = OpenMSConsensusConverter().convert(
+                consensusxml_path=[str(path) for path in consensusxml_paths],
+                output_folder=str(folder),
+                output_prefix=output_prefix,
+                include_unassigned_psms=include_unassigned_psms,
+                sdrf_path=str(sdrf_path) if sdrf_path else None,
+                structures=structures,
+                streaming=streaming,
+                project_accession=project_accession,
+            )
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        _finish_conversion(folder, output_prefix, project_accession, metadata, fasta=fasta, mudata=mudata, written=bool(written))
 
     click.echo(f"consensusXML conversion complete. Wrote: {sorted(written)}")

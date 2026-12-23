@@ -121,7 +121,7 @@ A missing entry is a NULL field. A null list is a null struct, and an empty list
 
 QPX restores the logical list for `Dataset`, `DatasetCollection`, `qpxc query`, `qpxc validate` and MuData. It omits NULL fields and takes names, order and score direction from each file's footer. Within a view it reads files in groups of one layout and storage type, then unions the groups. Use `ORDER BY` when row order matters. A file that holds such a struct without the footer key, as a DuckDB `COPY` or a pandas round trip leaves it, reads as the struct, and QPX refuses to read it in one view with files that hold the column as a list or with a footer layout.
 
-`qpxc transform relayout` preserves each column's layout and copies the `qpx.struct_lists` footer. Gene-map does the same for a single file or a dataset view whose files share a fixed layout. When a view's files declare different layouts, gene-map writes the combined view as lists. Migrate and `DatasetCollection.merge()` write lists. Run relayout after `gene-map --dataset` or migrate to record the rewritten view's sort order.
+`qpxc transform relayout` preserves each column's layout and copies the `qpx.struct_lists` footer. Gene-map does the same for a single file or a dataset view whose files share a fixed layout. When a view's files declare different layouts, gene-map writes the combined view as lists. Migrate and `DatasetCollection.merge()` write lists, and so do `write_table()`, `write_partitioned()` and `save_structure()` for a table that `pq.read_table()` returned with structs. Run relayout after `gene-map --dataset` or migrate to record the rewritten view's sort order.
 
 DuckDB, Polars or PyArrow opening the file see the struct; a reader that expects the list must turn the struct back first. In DuckDB a value is a field, `additional_scores.diann_cscore` (DIA-NN feature), and a name that is not a plain identifier is quoted, as MaxQuant psm `cv_params."mass analyzer"`. List functions such as `list_filter` and `len` fail on the struct, and so does `unnest` in a `FROM` clause or under a field access; at the root of a `SELECT`, `unnest` raises no error but returns the fields as columns, one row per row of the file instead of one per entry. Field access fails on the list. Which form a column has depends on its converter and view, as the table gives it. In the struct, the `higher_better` of a score is only in the footer, whose values DuckDB returns as BLOBs:
 
@@ -218,7 +218,7 @@ import pyarrow.parquet as pq
 # Read existing data
 table = pq.read_table("exp.feature.parquet")
 
-# Write as Hive-partitioned; ids, the identity composite and the footer are kept
+# Write as Hive-partitioned; ids, the identity composite, the row order and the footer are kept
 FeatureWriter.write_partitioned(table, "feature/", partition_cols=["run_file_name"])
 ```
 
@@ -274,8 +274,15 @@ with FeatureWriter("exp.feature.parquet", identity_composite=("peptidoform", "ch
 
 `Dataset.save_structure()` replaces a view of a dataset: it writes under the
 prefix of the dataset's files, keeps the rows' ids and takes the identity composite,
-`creator` and `scan_format` from the existing file. Another `prefix` adds a file
-that is read together with the view, with a warning.
+`creator`, `scan_format` and [definition of `unique`](versioning.md#unique-in-rewritten-files)
+from the existing file. A table that `pq.read_table()` read from a file of another
+dataset keeps those of that file; the table of several files has those of the first
+alone, so read files that differ in them one by one. Another `prefix` adds a file that
+is read together with the view, with a warning. It does not replace one of several files
+a view is read from, as the rows of the others would count twice: open the dataset with
+the `file_prefix` of the file to replace. Files with different identity composites or
+definitions of `unique` do not become one file, here or in `GeneMappingTransform`, as
+its footer could state only one of each.
 
 ## Cloud / S3 Access
 
@@ -352,6 +359,7 @@ Every QPX Parquet file includes metadata as key-value pairs stored in the Parque
 | `qpx.sort_order` | Recorded relayout order, described under [Physical Layout](#physical-layout) |
 | `qpx.mantissa_bits` | Precision of [rounded measurements](#rounded-measurements) |
 | `qpx.struct_lists` | JSON declaration of [fixed struct layouts](#struct-lists) |
+| `qpx.unique_definition` | Older specification version whose definition of `feature.unique` a [rewritten file](versioning.md#unique-in-rewritten-files) keeps |
 | `creator` | Tool whose output the data was converted from (e.g. `maxquant`, `diann`) |
 | `file_type` | QPX view type (e.g., `psm_file`, `feature_file`, `pg_file`) |
 | `creation_date` | ISO 8601 date when the file was created |

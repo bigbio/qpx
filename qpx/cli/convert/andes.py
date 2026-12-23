@@ -8,6 +8,7 @@ from pathlib import Path
 import click
 
 from qpx.cli.resources import convert_resource_options
+from qpx.core.constants import DATASET, PROTEIN, PSM, RUN, SAMPLE
 
 from .options import (
     _dataset_metadata_options,
@@ -18,6 +19,7 @@ from .options import (
     _output_folder_option,
     _verbose_option,
 )
+from .output import _conversion_folder
 from .postprocess import _finish_conversion
 
 
@@ -64,29 +66,41 @@ def convert_andes_cmd(**kwargs):
             --sdrf-file PDC000734.sdrf.tsv \\
             --output-folder ./qpx_output
     """
+    andes_dir = kwargs["andes_dir"]
     output_folder = kwargs["output_folder"]
     output_prefix = kwargs["output_prefix"]
+    sdrf_file = kwargs["sdrf_file"]
     project_accession = kwargs["project_accession"]
+    fasta = kwargs["fasta"]
+    metadata = kwargs["metadata"]
 
     if kwargs["verbose"]:
         logging.getLogger().setLevel(logging.DEBUG)
 
-    from qpx.converters.andes import AndesConverter
+    from qpx.converters.andes.converter import PSMS_FILE, SEARCH_PARAMS_FILE, AndesConverter, quantification_files
     from qpx.transforms.accession_normalizer import written_bare
 
-    with written_bare(output_folder, output_prefix):
+    quantified = quantification_files(andes_dir)
+    views = {
+        **quantified,
+        PSM: andes_dir / PSMS_FILE,
+        DATASET: andes_dir / SEARCH_PARAMS_FILE,
+        SAMPLE: sdrf_file,
+        RUN: sdrf_file,
+        # The protein view describes the proteins of the feature and pg views.
+        PROTEIN: fasta and quantified,
+    }
+    with _conversion_folder(output_folder, output_prefix, views, metadata) as folder, written_bare(folder, output_prefix):
         try:
             AndesConverter().convert(
-                andes_dir=kwargs["andes_dir"],
-                output_folder=output_folder,
+                andes_dir=andes_dir,
+                output_folder=folder,
                 output_prefix=output_prefix,
-                sdrf_path=kwargs["sdrf_file"],
+                sdrf_path=sdrf_file,
                 project_accession=project_accession,
             )
         except ValueError as exc:
             raise click.ClickException(str(exc)) from exc
-        _finish_conversion(
-            output_folder, output_prefix, project_accession, kwargs["metadata"], fasta=kwargs["fasta"], mudata=kwargs["mudata"]
-        )
+        _finish_conversion(folder, output_prefix, project_accession, metadata, fasta=fasta, mudata=kwargs["mudata"])
 
     click.echo(f"andes conversion complete. Output: {output_folder}")

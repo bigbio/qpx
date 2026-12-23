@@ -38,10 +38,15 @@ class DatasetCollection:
         duckdb_temp_dir: str | Path | None = None,
     ):
         self.datasets = datasets
+        # One engine reads every dataset, so all those on S3 with one configuration.
+        s3_configs = [ds._s3_config for ds in datasets if ds._is_s3]
+        if any(config != s3_configs[0] for config in s3_configs):
+            raise ValueError("The S3 datasets of a collection must be opened with the same s3_config")
         self._engine = DuckDBEngine(
             memory_limit=duckdb_memory,
             threads=duckdb_threads,
             temp_directory=duckdb_temp_dir,
+            s3_config=s3_configs[0] if s3_configs else None,
         )
         self._register_all()
 
@@ -118,8 +123,8 @@ class DatasetCollection:
         one row per key. Without ``structures``, only views present in every
         dataset are merged, and the others are named in a warning.
 
-        Datasets with different identity composites give one file per composite,
-        because a footer declares one.
+        Rows whose files differ in the identity composite or the definition of
+        ``unique`` go to separate files, because a footer declares one of each.
 
         ``on_collision`` decides what happens when datasets share a run, a sample
         or a primary key, which would count those rows twice:

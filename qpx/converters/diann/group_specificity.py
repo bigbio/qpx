@@ -60,10 +60,9 @@ def build_group_specificity_sql(resolved: dict, report_cols: set[str], row_filte
 
 
 def group_unique_select(resolved: dict, report_cols: set[str], members: str, decoy: str) -> str:
-    """The group specificity of a target report row with a protein group and mapping evidence."""
-    if _ids_column(resolved, report_cols) is None:
-        return "NULL::BOOLEAN AS is_group_unique"
-    return f"CASE WHEN NOT {decoy} AND len({members}) > 0 THEN gs.is_group_unique END AS is_group_unique"
+    """The target row's group specificity, limited to proven sharing without ``Protein.Ids``."""
+    shared = " AND gs.is_group_unique IS FALSE" if _ids_column(resolved, report_cols) is None else ""
+    return f"CASE WHEN NOT {decoy} AND len({members}) > 0{shared} THEN gs.is_group_unique END AS is_group_unique"
 
 
 def specificity_selects(resolved: dict, report_cols: set[str], members: str, decoy: str) -> list[str]:
@@ -74,7 +73,8 @@ def specificity_selects(resolved: dict, report_cols: set[str], members: str, dec
     and otherwise unknown. ``Protein.Ids`` lists every protein the peptide maps to; DIA-NN's Proteotypic flag
     depends on the protein-grouping level (genes by default), so it stays a cv_param. A decoy maps to its parent's
     target proteins rather than to its ``DECOY_`` group, so the target groups do not decide its ``unique``, and its
-    ``is_group_unique`` is null, as without ``Protein.Ids`` and for a blank group.
+    ``is_group_unique`` is null, as for a blank group. Without ``Protein.Ids``, a member shared with another
+    converted target group proves ``is_group_unique`` false. Otherwise it is null.
     """
     single = f"len({members}) = 1 AND ({decoy} OR coalesce(gs.is_group_unique, true))"
     group_unique = group_unique_select(resolved, report_cols, members, decoy)

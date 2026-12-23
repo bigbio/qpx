@@ -241,7 +241,7 @@ def test_a_quantification_that_kept_no_row_writes_no_feature_view(tmp_path):
     steps = pq.read_table(out / "andes.provenance.parquet").to_pylist()
     assert [(step["step_name"], step["output_views"]) for step in steps] == [
         ("andes database search and quantification", ["pg", "psm"]),
-        ("andes_to_qpx", ["pg", "psm"]),
+        ("andes_to_qpx", ["pg", "psm", "ontology"]),
     ]
 
 
@@ -277,6 +277,12 @@ def test_a_bundle_without_quantification_replaces_the_views_of_an_earlier_conver
     assert {row["feature_id"] for row in _psms(out)} == {None}
 
 
+def test_the_converted_unique_has_the_current_definition(converted):
+    """The converter sets unique itself, so the version of andes' own file does not define it."""
+    assert pq.read_metadata(ANDES / "quantms.feature.parquet").metadata[b"qpx_version"] == b"1.1"
+    assert b"qpx.unique_definition" not in pq.read_metadata(converted / "andes.feature.parquet").metadata
+
+
 def test_a_pg_file_of_andes_in_the_output_folder_stops_the_conversion_before_any_view_is_written(tmp_path):
     """andes' pg file may be a link to the file the pg view would replace; the feature view is not written first."""
     bundle = _bundle(tmp_path, {})
@@ -285,12 +291,8 @@ def test_a_pg_file_of_andes_in_the_output_folder_stops_the_conversion_before_any
     (bundle / "quantms.pg.parquet").rename(output / "quantms.pg.parquet")
     (bundle / "quantms.pg.parquet").symlink_to(output / "quantms.pg.parquet")
     (output / "quantms.feature.parquet").write_bytes(b"earlier")
-    result = CliRunner().invoke(
-        qpx_main,
-        ["convert", "andes", "--andes-dir", str(bundle), "--output-folder", str(output), "--output-prefix", "quantms"],
-    )
-    assert result.exit_code == 1
-    assert "The pg view would replace andes'" in result.output
+    with pytest.raises(ValueError, match="The pg view would replace andes'"):
+        AndesConverter().convert(bundle, output, output_prefix="quantms")
     assert (output / "quantms.feature.parquet").read_bytes() == b"earlier"
 
 
@@ -322,7 +324,9 @@ def test_a_conversion_into_the_andes_folder_does_not_replace_its_files(tmp_path,
         ["convert", "andes", "--andes-dir", str(andes_dir), "--output-folder", str(output), "--output-prefix", "quantms"],
     )
     assert result.exit_code == 1
-    assert "would replace andes'" in result.output
+    assert "would replace quantms.feature.parquet, quantms.pg.parquet, which it reads" in result.output
+    with pytest.raises(ValueError, match="would replace andes'"):
+        AndesConverter().convert(andes_dir, output, output_prefix="quantms")
     assert (andes_dir / "quantms.feature.parquet").read_bytes() == before
 
 

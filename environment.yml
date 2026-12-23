@@ -10,7 +10,7 @@ dependencies:
   - numpy>=1.24
   - pyarrow>=21.0
   - pyopenms>=3.3.0,<4.0.0
-  - duckdb>=1.5.0
+  - duckdb>=1.5.1
   - pyyaml>=6.0
   - defusedxml>=0.7.1
   - sdrf-pipelines>=2.0.0

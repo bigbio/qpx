@@ -111,9 +111,7 @@ class CdapConverter(BaseOrchestrator):  # pylint: disable=too-few-public-methods
         feature_path = output_folder / f"{prefix}.feature.parquet"
         pg_path = output_folder / f"{prefix}.pg.parquet"
         if PG in requested and FEATURE not in requested and not feature_path.exists():
-            raise ValueError(
-                f"The pg view is aggregated from {feature_path.name}: request the feature view too, or write it first"
-            )
+            raise ValueError(f"The pg view is aggregated from {feature_path.name}: request the feature view too")
 
         self._convert_psm_and_feature(requested, psm_dir, psm_path, feature_path, ontology_entries)
         self._convert_pg(

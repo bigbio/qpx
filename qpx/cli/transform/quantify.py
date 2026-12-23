@@ -190,11 +190,10 @@ def _quantify_sdrf_mapping(sdrf_path: Path, factor: Optional[str] = None):
 
     from qpx.converters.channel_labels import normalize_label
     from qpx.core.files import run_file_stem
-    from qpx.core.sdrf import validate_sdrf_data_files
+    from qpx.core.sdrf import read_sdrf, validate_sdrf_data_files
 
     # Read as text: plexDIA labels such as 0/4/8 would otherwise become numbers.
-    sdrf = pd.read_csv(sdrf_path, sep="\t", header=0, dtype=str)
-    sdrf.columns = sdrf.columns.str.lower()
+    sdrf = read_sdrf(sdrf_path)
     validate_sdrf_data_files(sdrf)
 
     source_col = "source name"
@@ -234,13 +233,16 @@ def _sdrf_samples(pairs, sdrf_path: Path, factor: Optional[str] = None):
     from qpx.converters.channel_labels import normalize_label
     from qpx.core.files import run_file_stem
 
+    mapping = _quantify_sdrf_mapping(sdrf_path, factor)
+    runs = set(mapping["_run_key"])
     resolved = pd.DataFrame(
         {
-            "_run_key": pairs["run_file_name"].map(run_file_stem),
+            # The run of X.raw.raw is X.raw, which has no extension left to take.
+            "_run_key": pairs["run_file_name"].map(lambda run: run if run in runs else run_file_stem(run)),
             "_label_key": pairs["label"].map(normalize_label),
         }
     ).merge(
-        _quantify_sdrf_mapping(sdrf_path, factor),
+        mapping,
         on=["_run_key", "_label_key"],
         how="left",
         validate="many_to_one",
@@ -292,8 +294,7 @@ def _qpx_feature_to_peptide_df(feature_path: Path, sdrf_path: Optional[Path] = N
     import pyarrow.parquet as pq
 
     from qpx.core.engine import create_connection
-    from qpx.core.query import _escape_sql_string
-    from qpx.core.sql import sql_build
+    from qpx.core.sql import escape_path, sql_build
     from qpx.version import check_feature_schema_compatible
 
     paths, partitioned = _feature_files(feature_path)
@@ -303,7 +304,7 @@ def _qpx_feature_to_peptide_df(feature_path: Path, sdrf_path: Optional[Path] = N
     check_feature_schema_compatible(schema, feature_path)
     query = sql_build(
         _PEPTIDE_ENTRIES_SQL,
-        files="[" + ", ".join(f"'{_escape_sql_string(str(path))}'" for path in paths) + "]",
+        files="[" + ", ".join(f"'{escape_path(path)}'" for path in paths) + "]",
         hive=", hive_partitioning=true, hive_types={'run_file_name': 'VARCHAR'}" if partitioned else "",
         target_only="AND NOT coalesce(is_decoy, false)" if "is_decoy" in schema.names else "",
     )

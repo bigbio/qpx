@@ -130,7 +130,7 @@ run_schema = pa.schema(
 | Field | Description | Type | Required |
 |---|---|---|---|
 | `run_accession` | Run identifier. Converters write the run file stem, whatever the SDRF `assay name` says, so it equals `run_file_name`; not the primary key | string | yes |
-| `run_file_name` | Raw data file name (without extension); the primary key | string | yes |
+| `run_file_name` | Raw data file name without its extension, of which only the last is taken off (`S1.raw.raw` is run `S1.raw`); the primary key | string | yes |
 | `file_name` | Original file name with extension (e.g. `S1_Frontal_1.raw`) | string | optional |
 | `samples` | List of sample-channel mappings with replicate info (FK to sample.parquet) | list[sample_channel] | yes |
 | `fraction` | Fraction identifier | string | optional |

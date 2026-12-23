@@ -10,6 +10,7 @@ from click.core import ParameterSource
 
 from qpx.cli.renamed import RenamedCommand
 from qpx.cli.resources import convert_resource_options
+from qpx.core.constants import FEATURE, PEPMAP, PG, PROTEIN, PSM, RUN, SAMPLE, SITE
 from qpx.core.engine import set_command_resources
 from qpx.core.memory import DUCKDB_FLOOR, active_limit, megabytes
 
@@ -22,6 +23,7 @@ from .options import (
     _project_accession_option,
     _verbose_option,
 )
+from .output import _conversion_folder
 from .postprocess import _finish_conversion
 
 logger = logging.getLogger(__name__)
@@ -229,6 +231,7 @@ def convert_maxquant_cmd(**kwargs):
         logging.getLogger().setLevel(logging.DEBUG)
 
     output_folder.mkdir(parents=True, exist_ok=True)
+    prefix = output_prefix or "maxquant"
 
     requested = _maxquant_structures(structures, msms_file, evidence_file, protein_groups_file)
     max_memory, max_cpus, beside = _fit_to_limit(kwargs, requested)
@@ -236,21 +239,28 @@ def convert_maxquant_cmd(**kwargs):
     from qpx.converters.maxquant import MaxQuantConverter
 
     converter = MaxQuantConverter(max_memory=max_memory, max_cpus=max_cpus, beside=beside)
-    converter.convert(
-        msms_file=msms_file,
-        evidence_file=evidence_file,
-        protein_groups_file=protein_groups_file,
-        sdrf_file=sdrf_file,
-        output_folder=output_folder,
-        output_prefix=output_prefix,
-        structures=list(requested),
-        spectral_data=spectral_data,
-        project_accession=project_accession,
-        sites_files=kwargs["sites_files"],
-        peptides_file=kwargs["peptides_file"],
-    )
-
-    prefix = output_prefix or "maxquant"
-    _finish_conversion(output_folder, prefix, project_accession, metadata)
+    views = {
+        PSM: PSM in requested,
+        **dict.fromkeys((FEATURE, PEPMAP), FEATURE in requested),
+        **dict.fromkeys((PG, PROTEIN), PG in requested),
+        SITE: kwargs["sites_files"],
+        SAMPLE: sdrf_file,
+        RUN: sdrf_file,
+    }
+    with _conversion_folder(output_folder, prefix, views, metadata) as folder:
+        converter.convert(
+            msms_file=msms_file,
+            evidence_file=evidence_file,
+            protein_groups_file=protein_groups_file,
+            sdrf_file=sdrf_file,
+            output_folder=folder,
+            output_prefix=prefix,
+            structures=list(requested),
+            spectral_data=spectral_data,
+            project_accession=project_accession,
+            sites_files=kwargs["sites_files"],
+            peptides_file=kwargs["peptides_file"],
+        )
+        _finish_conversion(folder, prefix, project_accession, metadata)
 
     click.echo(f"MaxQuant conversion complete. Output: {output_folder}")

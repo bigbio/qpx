@@ -316,6 +316,33 @@ def test_feature_spectral_count_from_evidence(tmp_path):
     }
 
 
+def test_run_names_that_look_like_numbers_stay_text(tmp_path):
+    """Runs of PXD028158 are named 10E1 and 11E1, which are not the numbers 100 and 110."""
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+    from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
+    from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
+
+    runs = ["10E1", "11E1"]
+    evidence, msms = tmp_path / "evidence.txt", tmp_path / "msms.txt"
+    evidence.write_text(
+        _EVIDENCE_HEADER
+        + "".join(
+            f"PEPTIDEA\t_PEPTIDEA_\t2\t{run}\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1\t1000\t898.5\t{number}\n"
+            for number, run in enumerate(runs)
+        )
+    )
+    msms.write_text(
+        "Sequence\tModified sequence\tCharge\tRaw file\tScan number\tm/z\tMass\tPEP\tScore\tid\n"
+        + "".join(f"PEPTIDEA\t_PEPTIDEA_\t2\t{run}\t100\t450.25\t898.5\t0.01\t80\t{number}\n" for number, run in enumerate(runs))
+    )
+    for adapter_class, source in ((MaxQuantFeatureAdapter, evidence), (MaxQuantPsmAdapter, msms)):
+        with adapter_class() as adapter:
+            adapter.convert(str(source), str(tmp_path / "out.parquet"))
+        assert sorted(pq.read_table(tmp_path / "out.parquet")["run_file_name"].to_pylist()) == runs
+    with MaxQuantPgAdapter() as adapter:
+        assert adapter._build_experiment_to_runs(str(evidence)) == {"": runs}
+
+
 _MOD_SDRF_HEADER = (
     "source name\tcomment[data file]\tcomment[label]\tcomment[modification parameters]\t"
     "comment[modification parameters]\tcomment[modification parameters]\tcomment[modification parameters]\n"
@@ -545,6 +572,22 @@ def test_psm_footer_takes_the_callers_creator(tmp_path):
     parquet = pq.ParquetFile(output)
     assert parquet.metadata.metadata[b"creator"] == b"local-mq"
     assert parquet.read().to_pylist()[0]["additional_scores"]["andromeda_score"] == 80.0
+
+
+def test_psm_reads_the_table_of_a_folder_with_glob_characters(tmp_path):
+    """The folder "run [1]" is read, not "run 1" beside it, which its name matches as a glob."""
+    from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
+
+    for folder, run in (("run [1]", "run_a"), ("run 1", "run_b")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "msms.txt").write_text(
+            "Sequence\tModified sequence\tCharge\tRaw file\tScan number\tm/z\tMass\tPEP\tScore\tid\n"
+            f"PEPTIDEK\t_PEPTIDEK_\t2\t{run}\t100\t450.25\t898.5\t0.01\t80\t0\n"
+        )
+    output = tmp_path / "psm.parquet"
+    with MaxQuantPsmAdapter() as adapter:
+        adapter.convert(str(tmp_path / "run [1]" / "msms.txt"), str(output))
+    assert pq.read_table(output)["run_file_name"].to_pylist() == ["run_a"]
 
 
 def test_feature_pg_qvalue_and_genes_keyed_on_full_membership(tmp_path):

@@ -7,6 +7,8 @@ from typing import Sequence
 import pyarrow as pa
 
 from qpx.core.data.identity import IDENTITY_HASH_VERSION, derive_composite_id, derive_composite_ids
+from qpx.writers.derived import arrow_owned
+from qpx.writers.struct_lists import unpack_struct_lists
 
 
 def _with_id(table: pa.Table, id_field: str, ids: pa.Array | pa.ChunkedArray) -> pa.Table:
@@ -140,7 +142,7 @@ class IdentityMixin:
             return None
         if table.num_rows:
             self._note_derived_rows(table)
-        return pa.array(ids, type=pa.int64())
+        return arrow_owned(ids)
 
     def _note_derived_rows(self, _table: pa.Table) -> None:
         """Record that ids were derived for a table without provided ids."""
@@ -163,14 +165,16 @@ class IdentityMixin:
     def identified_table(self, table: pa.Table) -> pa.Table:
         """*table* with its id column filled as this writer would write it.
 
-        A table that lacks nullable columns of the schema besides the id, such as one read from a file of an
-        earlier specification, is aligned to the schema first, so the columns derived from the others are filled.
-        A table without a required column is left for validation to reject.
+        Structs that the footer metadata of *table* declares are read back as lists. A table that lacks nullable
+        columns of the schema besides the id, such as one read from a file of an earlier specification, is aligned
+        to the schema first, so the columns derived from the others are filled. It keeps the footer metadata of
+        that file. A table without a required column is left for validation to reject.
         """
+        table = unpack_struct_lists(table, self.arrow_schema)
         names = set(table.schema.names) | {self._id_field}
         missing = [field for field in self._relaxed_id_schema() if field.name not in names]
         if missing and all(field.nullable for field in missing):
-            table = self.align_table_to_schema(table)
+            table = self.align_table_to_schema(table).replace_schema_metadata(table.schema.metadata)
         return self._fill_identity_table(table)
 
     def _fill_identity_table(self, table: pa.Table) -> pa.Table:

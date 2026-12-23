@@ -126,7 +126,7 @@ Converters that produce expression output also emit a single combined **MuData**
 
 | Modality (`mdata.mod[...]`) | `obs` (rows) | `var` (columns) | `X` |
 |---|---|---|---|
-| `precursors` | run (`run_file_name`), with its `run.samples` entry (`sample_accession`, `label`, replicates) and run columns | precursor identity `peptidoform\|charge` | sparse precursor intensity matrix |
+| `precursors` | run (`run_file_name`), with its `run.samples` entry (`sample_accession`, `label`, replicates) and run columns | precursor identity <code>peptidoform&#124;charge</code> | sparse precursor intensity matrix |
 | `proteins` | quantification unit (`grouped_runs`), with the sample of its label and run columns joined over its runs | protein group, its sorted `pg_accessions` joined by `;` (with `anchor_protein` and `gene_name` in `var`) | sparse protein-group intensity matrix |
 | `expression` | Absolute Expression observations | AE variables | Absolute Expression matrix (loaded from the AE view when present) |
 | `differential` | Differential Expression observations | DE variables | Differential Expression matrix (loaded from the DE view when present) |

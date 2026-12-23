@@ -8,6 +8,7 @@ from pathlib import Path
 import click
 
 from qpx.cli.resources import convert_resource_options
+from qpx.core.constants import FEATURE, PEPMAP, PG, PSM, RUN, SAMPLE
 
 from .options import (
     _dataset_metadata_options,
@@ -18,6 +19,7 @@ from .options import (
     _project_accession_option,
     _verbose_option,
 )
+from .output import _conversion_folder
 from .postprocess import _finish_conversion
 
 
@@ -71,22 +73,26 @@ def convert_proteome_discoverer_cmd(**kwargs):
     if kwargs["verbose"]:
         logging.getLogger().setLevel(logging.DEBUG)
     output_folder = kwargs["output_folder"]
-    output_prefix = kwargs["output_prefix"]
+    prefix = kwargs["output_prefix"] or "proteome_discoverer"
+    proteins_file = kwargs["proteins_file"]
+    sdrf_file = kwargs["sdrf_file"]
     project_accession = kwargs["project_accession"]
+    metadata = kwargs["metadata"]
     output_folder.mkdir(parents=True, exist_ok=True)
 
     from qpx.converters.proteome_discoverer import ProteomeDiscovererConverter
 
-    converter = ProteomeDiscovererConverter(output_folder, max_memory=kwargs["max_memory"], max_cpus=kwargs["max_cpus"])
-    converter.convert(
-        kwargs["psm_file"],
-        kwargs["proteins_file"],
-        input_files=kwargs["input_files"],
-        sdrf_file=kwargs["sdrf_file"],
-        output_prefix=output_prefix,
-        rank1_only=kwargs["rank1_only"],
-        project_accession=project_accession,
-    )
-    prefix = output_prefix or "proteome_discoverer"
-    _finish_conversion(output_folder, prefix, project_accession, kwargs["metadata"])
+    views = {**dict.fromkeys((PSM, FEATURE, PEPMAP), True), PG: proteins_file, SAMPLE: sdrf_file, RUN: sdrf_file}
+    with _conversion_folder(output_folder, prefix, views, metadata) as folder:
+        converter = ProteomeDiscovererConverter(folder, max_memory=kwargs["max_memory"], max_cpus=kwargs["max_cpus"])
+        converter.convert(
+            kwargs["psm_file"],
+            proteins_file,
+            input_files=kwargs["input_files"],
+            sdrf_file=sdrf_file,
+            output_prefix=prefix,
+            rank1_only=kwargs["rank1_only"],
+            project_accession=project_accession,
+        )
+        _finish_conversion(folder, prefix, project_accession, metadata)
     click.echo(f"Proteome Discoverer conversion complete. Output: {output_folder}")

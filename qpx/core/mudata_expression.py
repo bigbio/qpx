@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import glob
 from pathlib import Path
 
 import numpy as np
 
 from qpx.core.lazy_pandas import pd
+
+
+def _view_files(ds_path: Path, file_prefix: str | None, name: str) -> list[Path]:
+    """The files *name* (``ae.h5ad``) of the dataset, after *file_prefix* if it has one."""
+    return list(ds_path.glob(f"{glob.escape(file_prefix) if file_prefix else '*'}.{name}"))
 
 
 def _build_expression_adata(ds_path: Path, file_prefix: str | None = None):
@@ -16,12 +22,11 @@ def _build_expression_adata(ds_path: Path, file_prefix: str | None = None):
     """
     import anndata as ad
 
-    stem = file_prefix or "*"
     for view in ("ae", "pe"):
-        candidates = list(ds_path.glob(f"{stem}.{view}.h5ad"))
+        candidates = _view_files(ds_path, file_prefix, f"{view}.h5ad")
         if candidates:
             return ad.read_h5ad(candidates[0])
-        candidates = list(ds_path.glob(f"{stem}.{view}.zarr"))
+        candidates = _view_files(ds_path, file_prefix, f"{view}.zarr")
         if candidates:
             return ad.read_zarr(candidates[0])
 
@@ -40,11 +45,9 @@ def _build_differential_adata(ds_path: Path, file_prefix: str | None = None):
     import anndata as ad
 
     # Try h5ad first
-    h5ad_pattern = f"{file_prefix}.de.h5ad" if file_prefix else "*.de.h5ad"
-    candidates = list(ds_path.glob(h5ad_pattern))
+    candidates = _view_files(ds_path, file_prefix, "de.h5ad")
     if not candidates:
-        zarr_pattern = f"{file_prefix}.de.zarr" if file_prefix else "*.de.zarr"
-        candidates = list(ds_path.glob(zarr_pattern))
+        candidates = _view_files(ds_path, file_prefix, "de.zarr")
         if not candidates:
             return None
         adata = ad.read_zarr(candidates[0])

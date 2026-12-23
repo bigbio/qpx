@@ -28,26 +28,11 @@ def safe_float(val) -> Optional[float]:
 # ------------------------------------------------------------------
 
 
-def parse_uniprot_id(entry: str) -> tuple[str, str]:
-    """Split a UniProt-style ``db|ACCESSION|NAME`` id into ``(accession, name)``.
-
-    ``sp|P12345|PROT_HUMAN`` -> ``("P12345", "PROT_HUMAN")``. With only two
-    pipe-fields the accession doubles as the name; with none the whole ``entry``
-    is both. Used by the FragPipe protein-field parser.
-    """
-    parts = entry.split("|")
-    if len(parts) >= 3:
-        return parts[1], parts[2]
-    if len(parts) == 2:
-        return parts[1], parts[1]
-    return entry, entry
-
-
 def uniprot_entry_name(entry: str) -> Optional[str]:
     """The entry name of a ``db|ACCESSION|NAME`` id, or None when it has none.
 
-    Unlike :func:`parse_uniprot_id`, a bare accession does not double as its own
-    name: ``pg_names`` should be null rather than repeat ``pg_accessions``.
+    A bare accession does not double as its own name: ``pg_names`` should be null
+    rather than repeat ``pg_accessions``.
     """
     parts = str(entry).split("|")
     return parts[2] if len(parts) >= 3 and parts[2] else None
@@ -69,10 +54,12 @@ DECOY_AFFIXES = "decoy|dec|reversed|reverse|rev|__id_decoy|xxx|shuffled|shuffle|
 DECOY_SUFFIX = re.compile(rf"_(?:{DECOY_AFFIXES})$", re.IGNORECASE)
 
 _UNIPROT_ID = re.compile(r"^(?P<marker>[A-Za-z]+_{1,2})?(?:sp|tr)\|(?P<accession>[^|]+)(?:\|.*)?$")
-# A UniProtKB accession, optionally an isoform, behind the decoy, contaminant or entrapment marker of its
-# database; quantms writes ``Cont_`` and FragPipe ``contam_``, read in any case as is_contaminant_accession reads them.
+# The decoy, contaminant or entrapment marker of a database; quantms writes ``Cont_`` and FragPipe ``contam_``,
+# read in any case as is_contaminant_accession reads them.
+_MARKER = re.compile(r"(?:DECOY_|decoy_|REV__?|rev_|XXX_)?(?:ENTRAP_|(?i:CONTAM_|CONT_))?")
+# A UniProtKB accession, optionally an isoform, behind the marker of its database.
 _UNIPROT_ACCESSION = re.compile(
-    r"^(?:DECOY_|REV__|rev_|XXX_)?(?:ENTRAP_|(?i:CONTAM_|CONT_))?"
+    rf"^{_MARKER.pattern}"
     r"(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-\d+)?$"
 )
 
@@ -101,13 +88,17 @@ def accession_key(identifier: str) -> str:
     """The accession a protein *identifier* is looked up by besides itself.
 
     Its canonical accession, which keeps a decoy or contaminant marker (``CONTAM_sp|P05787|K2C8_HUMAN`` ->
-    ``CONTAM_P05787``), else the second field of a ``db|ID|...`` id, else the identifier.
+    ``CONTAM_P05787``), else the second field of a ``db|ID|...`` id with such a marker of its own
+    (``contam_sp|CUSTOM1|NAME`` -> ``contam_CUSTOM1``, as FragPipe writes it), else the identifier.
     """
     canonical = canonical_accession(identifier)
     if canonical != identifier:
         return canonical
     parts = identifier.split("|")
-    return parts[1] if len(parts) >= 2 and parts[1] else identifier
+    if len(parts) < 2 or not parts[1]:
+        return identifier
+    marker = _MARKER.match(identifier).group()
+    return parts[1] if parts[1].startswith(marker) else marker + parts[1]
 
 
 def protein_groups_of(groups) -> dict[str, set[frozenset[str]]]:

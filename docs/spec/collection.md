@@ -17,6 +17,8 @@ dataset by list position, as `pg_0` and `pg_1`. Columns missing from a dataset
 read as null. A query on the unified view fails when a column has types that
 cannot be cast to one, as can happen between spec versions; the positional views
 still read those datasets. A merged dataset keeps its own `source_dataset` values.
+Datasets on S3 are read with the `s3_config` they were opened with, which has to be
+the same for all of them.
 
 ```python
 import qpx

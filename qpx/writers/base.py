@@ -22,14 +22,14 @@ from qpx.core.data.schema import (
     pg_referential_issues_from_parquet,
 )
 from qpx.core.engine import scratch_connection
-from qpx.core.sql import sql_build, validate_identifier
+from qpx.core.sql import literal_path, sql_build, validate_identifier
 from qpx.core.struct_tables import FIXED_STRUCT_TABLES
 from qpx.version import QPX_SPEC_VERSION
 from qpx.writers.encoding import ROW_GROUP_BYTES, ROW_GROUP_ROWS, RowGroupQueue, row_group_rows
 from qpx.writers.identity import IdentityMixin
 from qpx.writers.parallel_parquet import ParallelParquetWriter
 from qpx.writers.staging import StagedParquet
-from qpx.writers.struct_lists import pack_struct_lists, struct_schema
+from qpx.writers.struct_lists import pack_struct_lists, struct_schema, unpack_struct_lists
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -213,11 +213,13 @@ class BaseWriter(IdentityMixin):
     def align_table_to_schema(self, table: pa.Table) -> pa.Table:
         """Project *table* onto the schema: keep matching columns, fill absent ones
         (e.g. the derived id or the optional cross-ref columns) with nulls, then
-        cast. The id is left nullable here so a not-yet-derived (null) id is valid;
-        :meth:`write_table` is the single place that derives it, so the id is never
-        derived twice (which in override mode would double-stash the provided id).
+        cast. Structs that its footer metadata declares become lists again. The id is
+        left nullable here so a not-yet-derived (null) id is valid; :meth:`write_table`
+        is the single place that derives it, so the id is never derived twice (which in
+        override mode would double-stash the provided id).
         """
         relaxed = self._relaxed_id_schema()
+        table = unpack_struct_lists(table, relaxed)
         present = set(table.schema.names)
         self._warn_about_dropped_columns(present)
         n = table.num_rows
@@ -493,7 +495,9 @@ class BaseWriter(IdentityMixin):
         )
         connection = scratch_connection()
         try:
-            total_count, unique_count, null_count = connection.execute(query, [str(self._staged.validation_path)]).fetchall()[0]
+            total_count, unique_count, null_count = connection.execute(
+                query, [literal_path(self._staged.validation_path)]
+            ).fetchall()[0]
         finally:
             connection.close()
 
@@ -638,12 +642,16 @@ class BaseWriter(IdentityMixin):
         rows, Parquet v2.6, plus a sane row-group size (so compression is
         not defeated by ~80-row groups). The qpx footer KV metadata is stamped
         onto every file so partitioned datasets keep ``qpx_version`` /
-        ``file_type`` / ``uuid`` like single files do.
+        ``file_type`` / ``uuid`` like single files do. A feature table read from
+        a file of an older specification, with its footer metadata, also keeps the
+        definition of ``unique`` that the file states.
 
         Parameters
         ----------
         table : pa.Table
-            Data to write.
+            Data to write. A column that shares its memory with numpy or pandas can
+            hang a process that ends right after the call, as an Arrow thread may
+            free it last, for which it needs the GIL (apache/arrow#50482).
         output_dir : str | Path
             Root directory for partitioned output.
         partition_cols : list[str] | None

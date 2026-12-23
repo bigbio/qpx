@@ -65,9 +65,10 @@ This version defines the core serialized views (`psm`, `feature`, `pg`, `mz`), t
   holds, and it is null where the producer's output does not show which proteins
   the peptide maps to and neither its group nor the proteins it is known to map to
   rule specificity out. Nothing is removed or retyped, so 1.4 files are
-  valid 1.5 files, but their `unique` keeps the 1.4 definition, under which a group of one protein is
-  `unique` even when another group also holds that protein. `qpxc migrate` does not recompute it;
-  convert the producer's output again for the 1.5 value.
+  valid 1.5 files, but their `unique` keeps the 1.4 definition, under which converters did not check
+  whether another group also holds the one protein of a group. `qpxc migrate` does not recompute it but
+  [states the definition](#unique-in-rewritten-files) in the footer; convert the producer's output again for
+  the 1.5 value.
 - **1.4** (backward-compatible): adds the [prsm](prsm.md) and
   [proteoform_composition](proteoform-composition.md) views for top-down proteomics, and the
   `alteration` and `mass_shift` shared struct types they use. A `prsm` row
@@ -218,12 +219,34 @@ This version defines the core serialized views (`psm`, `feature`, `pg`, `mz`), t
   shared cv term. No OpenMS schema change is required.
 - **1.0**: initial specification.
 
+## `unique` in Rewritten Files
+
+The meaning of `feature.unique` changed twice:
+
+| Specification | `unique` is true when |
+|---|---|
+| 1.0 to 1.2 | the peptide maps to a single protein group |
+| 1.3 and 1.4 | the peptide's group has exactly one protein, and the producer did not assign the peptide to it from several groups; converters did not check whether another group also holds the protein |
+| 1.5 | the peptide maps to exactly one protein, which alone forms its group and no other group holds |
+
+A command that rewrites a feature file stamps it with the current `qpx_version` but keeps its `unique` values. The footer key `qpx.unique_definition` then names the specification version the original file states, such as `1.4`, or `1.0` if it states none, and a later rewrite keeps the key. A feature file without the key follows the definition of its own `qpx_version`, except that the files of QPX 1.3.0 state 1.2 and already follow the 1.3 definition.
+
+```python
+footer = pq.read_metadata("experiment.feature.parquet").metadata or {}
+definition = footer.get(b"qpx.unique_definition", footer.get(b"qpx_version", b"1.0")).decode()
+```
+
+The key is written by `qpxc migrate`, `qpxc transform`, [`merge()`](views.md#physical-merge), which writes rows of different definitions or identity composites to separate files, `save_structure()`, and `write_partitioned()` of a table that has the footer of its file, as `pq.read_table()` returns it. `save_structure()` takes the definition from that footer too, and from the files of the view in the dataset for other rows. The table that `pq.read_table()` returns for several files has the footer of the first alone, so read files of different definitions one by one. `FeatureWriter`, and `write_partitioned()` of a table without that footer, as `to_arrow()` returns it, take the rows for new ones. A tool that rewrites older rows with them has to give the key itself: `writer.add_footer_metadata({b"qpx.unique_definition": b"1.4"})` before the first rows, or `file_metadata` of `write_partitioned()`. A key added after rows were written is in the Parquet footer, but not in the metadata of the table that `pq.read_table()` returns.
+
+A feature file that andes wrote gets no key, because its `unique` is decided anew. `qpxc convert andes` has the evidence for it; `qpxc migrate` has not, and leaves it null for a feature with a protein group.
+
 ## Migrating Without Re-converting
 
 Re-converting from the source files is the better route: it also picks up converter fixes. Where only QPX files survive, `qpxc migrate --dataset OLD --output-folder NEW` rewrites the dataset under the current specification, by these rules:
 
 - **`pg` from 1.0.** Wrap `run_file_name` in a one-element `grouped_runs`, flatten `intensities` to one row per label with `label` and `intensity`, and derive `pg_id` from `pg_accessions, grouped_runs, label`. This reproduced all `pg_id` values of a re-converted file.
 - **`feature_id` and `psm_id`.** Hash the persisted values in canonical peptidoform spelling, using the producer's [identity composite](identity.md#composites). DIA-NN uses the current `peptidoform, charge, run_file_name, is_decoy, is_library_decoy` composite even when an old footer declares only the first three fields; the old `^` prefix is removed from the peptidoform and recovered as `is_library_decoy`, separately from `is_decoy`. Other producers keep their declared feature composite. PSM ids are derived again except for files whose `creator` is `mzidentml`, whose ids cannot be reproduced from the stored columns.
+- **`feature.unique`.** The values are kept, except those of andes' own files, and the footer states [the definition they follow](#unique-in-rewritten-files).
 - **Links between views.** `psm.feature_id` and `fragment.feature_id` take the new `feature_id` of their feature, `site.pg_id` and `proteoform.pg_id` the new `pg_id`, and their `best_psm_id` the new `psm_id`. `xic.feature_ids` and `xic.feature_scores[].feature_id` take the new `feature_id` too. This matters most for a relayouted dataset, whose ids 1, 2, 3, … are derived again.
 - **Labels in 1.0.2 files.** DIA-NN wrote `raw` and CDAP wrote `precursor_area` as label-free feature labels. These were non-conformant output, not an older vocabulary: rewrite both to `LFQ`.
 - **m/z sentinels.** `observed_mz` and `calculated_mz` of `0.0` meant not reported and become null.
@@ -270,7 +293,7 @@ Both fields are free-text strings in the Parquet metadata.
 | 1.1 | 1.0 | No\* | 1.0 core files lack the mandatory identity-ID columns, and 1.0 PG uses scalar `run_file_name`; re-convert the dataset. |
 | 1.0 | 1.1 | No | 1.1 adds mandatory identity-ID columns and replaces PG `run_file_name` with `grouped_runs`; a strict 1.0 reader cannot read it. |
 | 1.3 | 1.2 | Yes\* | Existing 1.2 columns remain readable; 1.3 adds optional fields and views and changes identity and value conventions. Do not merge 1.2 and 1.3 files of one dataset |
-| 1.5 | 1.4 | Yes | 1.5 adds the optional `feature.is_group_unique` |
+| 1.5 | 1.4 | Yes | 1.5 adds the optional `feature.is_group_unique` and redefines [`feature.unique`](#unique-in-rewritten-files) |
 | 1.4 | 1.5 | Yes | A 1.4 reader ignores `feature.is_group_unique`; `qpxc validate --conformance` of qpx 1.4.0 rejects it as a column outside its schema |
 | 1.4 | 1.3 | Yes | 1.4 adds the top-down views, their shared types and optional pg and sample columns |
 | 1.3 | 1.4 | Yes\* | A 1.3 reader ignores the top-down views and the new optional columns; sample characteristics hold names without `AC=` |

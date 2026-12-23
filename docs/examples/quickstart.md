@@ -8,10 +8,10 @@ Convert MaxQuant output files to QPX format.
 # Convert PSM data only
 qpxc convert maxquant \
     --msms-file tests/examples/maxquant/maxquant_simple/msms.txt \
-    --output-folder ./output \
+    --output-folder ./output_psm \
     --view psm
 
-# Convert all structures (PSM + feature + PG)
+# Convert features and protein groups
 qpxc convert maxquant \
     --evidence-file tests/examples/maxquant/maxquant_full/evidence.txt.gz \
     --sdrf-file tests/examples/maxquant/maxquant_full/PXD001819.sdrf.tsv \
@@ -21,7 +21,7 @@ qpxc convert maxquant \
 
 **Expected Output**:
 
-- `output/maxquant.psm.parquet` (first command)
+- `output_psm/maxquant.psm.parquet` and the metadata tables (first command)
 - `output/maxquant.feature.parquet`, `output/maxquant.pg.parquet` and the metadata tables (second command)
 
 ## Example 2: Convert DIA-NN Data

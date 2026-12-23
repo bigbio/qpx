@@ -25,12 +25,12 @@ from qpx.converters.base import resolve_columns
 from qpx.converters.channel_labels import experiment_runs_from_sdrf
 from qpx.converters.columnar import by_distinct, entry_lists, float_array, floats, matrix
 from qpx.converters.mappings import get_field_mappings
-from qpx.converters.maxquant.base_adapter import MaxQuantBaseAdapter
+from qpx.converters.maxquant.base_adapter import READ_RUN_TABLE, MaxQuantBaseAdapter
 from qpx.converters.maxquant.silac import multiplet_labels, ratio_columns, ratio_letters
 from qpx.converters.maxquant.sites import convert_sites_file
 from qpx.converters.utils import mq_flag_to_bool, safe_float
-from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
+from qpx.core.sql import literal_path
 from qpx.writers.pg import PgWriter
 
 logger = logging.getLogger(__name__)
@@ -180,8 +180,6 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         self._sdrf_experiment_to_runs: dict[str, list[str]] | None = None
         # Dropped-TMT-channel warnings already emitted (once per experiment).
         self._warned_tmt_channels: set = set()
-        # Canonical labels the SDRF assigns a sample, per run file stem.
-        self._run_labels: dict[str, set[str]] = {}
 
     def convert(
         self,
@@ -266,7 +264,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         self._conn.execute(
             "CREATE TABLE protein_groups AS SELECT * FROM read_csv_auto($1,"
             " delim='\\t', header=true, auto_detect=true, null_padding=true)",
-            [path],
+            [literal_path(path)],
         )
         count = self._conn.execute("SELECT COUNT(*) FROM protein_groups").fetchall()[0][0]
         self.logger.info("Loaded %s MaxQuant protein groups", f"{count:,}")
@@ -292,9 +290,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
         """
         if not evidence_path:
             return {}
-        return self._experiment_runs(
-            "read_csv_auto($1, delim='\t', header=true, auto_detect=true, null_padding=true)", [evidence_path]
-        )
+        return self._experiment_runs(READ_RUN_TABLE, [literal_path(evidence_path)])
 
     def _lookup_runs(self, experiment: str) -> list[str] | None:
         """Resolve an Experiment token to its member run files, or ``None``.
@@ -315,7 +311,7 @@ class MaxQuantPgAdapter(MaxQuantBaseAdapter):
     def _has_sample(self, experiment: str, label: str) -> bool:
         """Whether the SDRF assigns ``label`` a sample in any run of ``experiment``."""
         runs = self._lookup_runs(experiment) or []
-        return any(label in self._run_labels.get(run_file_stem(run), ()) for run in runs)
+        return any(label in (self._sdrf_labels(run) or ()) for run in runs)
 
     def _runs_for(self, experiment: str) -> list[str]:
         """Expand an Experiment token to its member run files.

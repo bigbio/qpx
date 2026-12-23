@@ -569,6 +569,10 @@ class SpectraMappingTransform:
             if len(formats) == 1 and None not in formats:
                 writer.set_scan_format(formats.pop())
             self._declare_mz_contents(writer, ms_levels)
+        if not total_spectra:
+            # No file is written, and one that an earlier conversion left is not this one's.
+            levels = f" of MS level {', '.join(map(str, ms_levels))}" if ms_levels else ""
+            raise ValueError(f"The mzML files in {self._mzml_dir} have no spectrum{levels}")
 
         logger.info("Wrote %d spectra from %d mzML files to %s", total_spectra, len(mzml_paths), output_path)
         return output_path

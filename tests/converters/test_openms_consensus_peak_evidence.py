@@ -7,6 +7,7 @@ from defusedxml import ElementTree
 
 from qpx.converters.openms_consensus import conversion
 from qpx.converters.openms_consensus.conversion import _stream_feature_psm
+from qpx.converters.openms_consensus.feature_dedup import FeatureDeduplicator, feature_ids
 from qpx.core import files
 from qpx.core.data.identity import derive_id
 from tests.converters.test_openms_consensus_merged_ids import (
@@ -174,3 +175,43 @@ def test_streaming_uses_one_context_pass_and_one_output_pass(tmp_path, monkeypat
     assert len(completed) == 2
     feature = next(rec for rec in _rows(written, "feature") if rec["peptidoform"] == "PEPTIDEK")
     assert feature["posterior_error_probability"] == pytest.approx(0.01 if peptide_level else 0.004)
+
+
+@pytest.mark.parametrize(
+    ("winner_flags", "other_flags", "expected"),
+    [
+        ((True, True), (False, True), (False, True)),  # the other also maps to a protein outside every group
+        ((True, True), (False, False), (False, False)),
+        ((None, None), (False, False), (False, False)),
+        ((True, True), (None, None), (None, None)),
+        ((True, True), (True, True), (True, True)),
+    ],
+)
+@pytest.mark.parametrize("winner_first", [True, False])
+def test_direct_ids_of_one_group_merge_with_the_conservative_specificity(winner_flags, other_flags, expected, winner_first):
+    """Two identifications of one peak in one group keep both scans and positions, whichever proteins each saw."""
+    base = {
+        "peptidoform": "PEPTIDEK",
+        "charge": 2,
+        "run_file_name": "r",
+        "id_run_file_name": "r",
+        "rt": 100.0,
+        "observed_mz": 500.0,
+        "consensus_rt": 101.0,
+        "anchor_protein": "B",
+        "pg_accessions": [{"accession": "B", "start": None, "end": None, "pre": None, "post": None}],
+        "intensities": [{"label": "LFQ", "intensity": 5.0}],
+    }
+
+    def identification(scan, start, flags):
+        position = {"protein_accession": "B", "start": start, "end": start + 7}
+        return {**base, "scan": [scan], "unique": flags[0], "is_group_unique": flags[1], "pg_positions": [position]}
+
+    winner, other = identification(8, 1, winner_flags), identification(7, 3, other_flags)
+    dedup = FeatureDeduplicator()
+    for record, quality in ((winner, 1.0), (other, 0.5)) if winner_first else ((other, 0.5), (winner, 1.0)):
+        dedup.keep([record], feature_ids([record]), quality)
+    (merged,) = dedup.row_patches.values()
+    assert merged["scan"] == [7, 8]
+    assert [position["start"] for position in merged["pg_positions"]] == [1, 3]
+    assert (merged["unique"], merged["is_group_unique"]) == expected

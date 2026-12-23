@@ -8,6 +8,7 @@ from pathlib import Path
 import click
 
 from qpx.cli.resources import convert_resource_options
+from qpx.core.constants import FEATURE, PEPMAP, PG, PSM, RUN, SAMPLE
 from qpx.core.engine import set_command_resources
 from qpx.core.memory import DUCKDB_FLOOR, active_limit, megabytes
 
@@ -20,6 +21,7 @@ from .options import (
     _project_accession_option,
     _verbose_option,
 )
+from .output import _conversion_folder
 from .postprocess import _finish_conversion
 
 logger = logging.getLogger(__name__)
@@ -176,24 +178,25 @@ def convert_fragpipe_cmd(**kwargs):
         raise click.UsageError("--tmt-report needs --annotation-file, which names the samples of its channels")
 
     output_folder.mkdir(parents=True, exist_ok=True)
+    prefix = output_prefix or "fragpipe"
 
     max_memory, max_cpus = _fit_to_limit(kwargs)
     from qpx.converters.fragpipe import FragPipeConverter
 
-    converter = FragPipeConverter(output_directory=output_folder, max_memory=max_memory, max_cpus=max_cpus)
-    if kwargs["annotation_file"]:
-        converter.load_plex(kwargs["annotation_file"], kwargs["tmt_report"])
-    converter.convert(
-        psm_file=psm_file,
-        ion_file=ion_file,
-        pg_file=pg_file,
-        sdrf_file=sdrf_file,
-        experiment_annotation_file=experiment_annotation_file,
-        output_prefix=output_prefix,
-        project_accession=project_accession,
-    )
-
-    prefix = output_prefix or "fragpipe"
-    _finish_conversion(output_folder, prefix, project_accession, metadata)
+    views = {PSM: psm_file, FEATURE: ion_file, PEPMAP: ion_file, PG: pg_file, SAMPLE: sdrf_file, RUN: sdrf_file}
+    with _conversion_folder(output_folder, prefix, views, metadata) as folder:
+        converter = FragPipeConverter(output_directory=folder, max_memory=max_memory, max_cpus=max_cpus)
+        if kwargs["annotation_file"]:
+            converter.load_plex(kwargs["annotation_file"], kwargs["tmt_report"])
+        converter.convert(
+            psm_file=psm_file,
+            ion_file=ion_file,
+            pg_file=pg_file,
+            sdrf_file=sdrf_file,
+            experiment_annotation_file=experiment_annotation_file,
+            output_prefix=prefix,
+            project_accession=project_accession,
+        )
+        _finish_conversion(folder, prefix, project_accession, metadata)
 
     click.echo(f"FragPipe conversion complete. Output: {output_folder}")

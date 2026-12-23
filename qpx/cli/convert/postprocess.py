@@ -6,13 +6,16 @@ import hashlib
 import logging
 import shutil
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from http.client import HTTPException
 from importlib.metadata import version
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional
 
 import click
+
+from qpx.core.constants import DATASET, PROVENANCE
 
 from .options import _DatasetMetadata
 
@@ -48,8 +51,8 @@ def _warn(message: str) -> None:
     click.echo(f"WARNING: {message}", err=True)
 
 
-def _log_summary(output_folder, summary: Future | None = None) -> None:
-    """Log a conversion summary for a just-written output folder.
+def _log_summary(output_folder, prefix: str, summary: Future | None = None) -> None:
+    """Log a conversion summary for the just-written dataset *prefix*.
 
     Shared by every convert subcommand. Guarded so a summary failure NEVER fails
     an otherwise-successful conversion (a warning is logged instead). *summary*
@@ -57,21 +60,21 @@ def _log_summary(output_folder, summary: Future | None = None) -> None:
     """
     from qpx.converters.summary import log_conversion_summary
 
-    log_conversion_summary(output_folder, logger=logger, summary=summary)
+    log_conversion_summary(output_folder, logger=logger, summary=summary, file_prefix=prefix)
 
 
-def _start_summary(output_folder) -> Future:
-    """Compute the conversion summary of *output_folder* on a thread of its own; it reads only the Parquet views."""
+def _start_summary(output_folder, prefix: str) -> Future:
+    """Compute the conversion summary of the dataset *prefix* on a thread of its own; it reads only the Parquet views."""
     from qpx.converters.summary import conversion_summary
 
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qpx-summary")
-    summary = pool.submit(conversion_summary, output_folder)
+    summary = pool.submit(conversion_summary, output_folder, prefix)
     pool.shutdown(wait=False)
     return summary
 
 
-def _write_mudata(output_folder: Path, prefix: str, enabled: bool) -> None:
-    """Refresh or remove the dataset's MuData view after a conversion.
+def _write_mudata(output_folder: Path, prefix: str) -> None:
+    """Write the dataset's MuData view after a conversion.
 
     Uses qpx's own writer, which refuses a MuData missing a required
     quantification modality rather than writing a partial view, and is
@@ -79,12 +82,6 @@ def _write_mudata(output_folder: Path, prefix: str, enabled: bool) -> None:
     that cannot be built is reported and the conversion still succeeds, unless
     it ran out of memory.
     """
-    if not enabled:
-        try:
-            (Path(output_folder) / f"{prefix}.h5mu").unlink(missing_ok=True)
-        except OSError as exc:
-            logger.warning("Could not remove stale MuData for %s: %s", prefix, exc)
-        return
     from qpx.mudata import write_dataset_mudata
 
     written = write_dataset_mudata(Path(output_folder), prefix)
@@ -94,11 +91,11 @@ def _write_mudata(output_folder: Path, prefix: str, enabled: bool) -> None:
         click.echo(f"MuData view: {written.name}")
 
 
-def _annotate_protein_properties(output_folder: Path, fasta: Optional[Path], prefix: Optional[str] = None) -> None:
+def _annotate_protein_properties(output_folder: Path, fasta: Optional[Path], prefix: str) -> None:
     """Fill null protein properties from an optional FASTA after a conversion.
 
     The conversion has already succeeded, so a dataset this step cannot handle
-    (e.g. partitioned views) is reported and left as converted rather than failed.
+    (e.g. without a feature or pg view) is reported and left as converted rather than failed.
     """
     if fasta is None:
         return
@@ -258,11 +255,13 @@ def _record_conversion_options(output_folder: Path, prefix: str) -> None:
         steps = ds.provenance.to_arrow().to_pylist() if ds.provenance is not None else []
         conversion = next((step for step in reversed(steps) if step["step_category"] == "format_conversion"), None)
         if conversion is None:
+            views = [view for view in Dataset.structure_names() if (output_folder / f"{prefix}.{view}.parquet").is_file()]
             conversion = build_provenance_step(
                 step_category="format_conversion",
                 step_name="qpx_conversion",
                 tool_name="qpx",
                 tool_version=__version__,
+                output_views=[view for view in views if view not in (DATASET, PROVENANCE)],
                 step_order=len(steps) + 1,
             )
             steps.append(conversion)
@@ -275,15 +274,28 @@ def _record_conversion_options(output_folder: Path, prefix: str) -> None:
         ds.save_structure(steps, "provenance", prefix=prefix)
 
 
-def _preserve_sdrf(output_folder: Path, prefix: str) -> None:
-    """Keep the SDRF this command was given next to the views as ``{prefix}.sdrf.tsv``."""
+def _given_sdrf() -> Path | None:
+    """The SDRF this command was given."""
     params = click.get_current_context().params
-    source = next((params[name] for name in _SDRF_OPTIONS if params.get(name) is not None), None)
+    return next((params[name] for name in _SDRF_OPTIONS if params.get(name) is not None), None)
+
+
+def _preserve_sdrf(folder: Path, prefix: str) -> None:
+    """Keep the SDRF this command was given next to the views in *folder* as ``{prefix}.sdrf.tsv``.
+
+    An SDRF that is this file of the output folder stays as it is.
+    """
+    source = _given_sdrf()
     if source is None:
         return
-    target = Path(output_folder) / f"{prefix}.sdrf.tsv"
-    if not (target.exists() and target.samefile(source)):
-        shutil.copyfile(source, target)
+    name = f"{prefix}.sdrf.tsv"
+    kept = Path(click.get_current_context().params["output_folder"]) / name
+    if not (kept.exists() and kept.samefile(source)):
+        with TemporaryDirectory(prefix=".sdrf-", dir=folder) as temporary:
+            # Moved into place as a view is: a failed copy leaves the file there, and a link is replaced, not what it names.
+            copy = Path(temporary) / "copy"
+            shutil.copyfile(source, copy)
+            copy.replace(Path(folder) / name)
 
 
 def _describe_in_dataset(path: Path, view: str) -> None:
@@ -374,14 +386,13 @@ def _finish_conversion(
     metadata: _DatasetMetadata,
     *,
     fasta: Path | None = None,
-    mudata: bool | None = None,
+    mudata: bool = False,
     written: bool = True,
 ) -> None:
-    """Run the post-conversion steps shared by the convert commands, in order.
+    """Run the post-conversion steps shared by the convert commands, in order, in the folder the conversion wrote to.
 
-    Dataset-changing steps run only when ``written`` is true. The MuData view is
-    refreshed when ``mudata`` is not None. The integrity record runs last, so it covers every
-    Parquet and h5ad file (not the ``.h5mu`` view).
+    Steps that add to the dataset run only when ``written`` is true. The integrity record, which covers
+    the whole output folder, is left to the end of ``_conversion_folder``.
     """
     if written:
         _preserve_sdrf(output_folder, prefix)
@@ -391,12 +402,8 @@ def _finish_conversion(
         _apply_software(output_folder, prefix, metadata.software_name, metadata.software_version, metadata.config_json)
         _maybe_enrich_pride(output_folder, project_accession, metadata.enrich_pride, prefix)
     summary = None
-    if mudata is not None:
+    if mudata and written:
         # The MuData view writes no Parquet view, so the summary is computed beside it.
-        summary = _start_summary(output_folder)
-        _write_mudata(output_folder, prefix, mudata and written)
-        # The integrity record rewrites the dataset parquet the summary reads.
-        wait([summary])
-    if written:
-        _maybe_compute_integrity(output_folder, prefix, metadata.compute_integrity)
-    _log_summary(output_folder, summary)
+        summary = _start_summary(output_folder, prefix)
+        _write_mudata(output_folder, prefix)
+    _log_summary(output_folder, prefix, summary)

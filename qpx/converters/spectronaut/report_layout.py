@@ -11,13 +11,31 @@ import pyarrow.parquet as pq
 from qpx.converters.base import resolve_columns
 from qpx.converters.channel_labels import normalize_label, silac_labels
 from qpx.converters.mappings import get_field_mappings
+from qpx.converters.spectronaut.fragments import FRAGMENT_NUMBERS
 from qpx.core.constants import FEATURE, PG
 from qpx.core.query import _escape_sql_string
 
 # A pivot report has one column per run and quantity: "[1] run.raw.EG.Channel1Quantity".
 _PIVOT_COLUMN = re.compile(r"\[\d+\] (?P<run>.+?)\.(?P<metric>(?:PG|PEP|EG|FG)\.[^.]+)")
 _CHANNEL_COLUMN = re.compile(r"EG\.Channel(\d+)Quantity")
-_RUN_COLUMN = "R.FileName"
+# The columns of numbers with decimals that the converter reads, also those of the runs of a pivot report.
+_DECIMAL_COLUMN = re.compile(
+    r"(?:Quantity|Q[vV]alue|Cscore|PEP|RT|RTPredicted|RTEmpirical|Mz|MzCalibrated|IonMobility|Probability)(?: \(Run-Wise\))?$"
+)
+# A number with decimals, and its separator.
+_DECIMAL = r"^\s*-?\d*([.,])\d+(?:[eE][+-]?\d+)?\s*$"
+RUN_COLUMN = "R.FileName"
+# The columns of names that the converter reads: they stay text where all of them look like numbers.
+TEXT_COLUMNS = (
+    RUN_COLUMN,
+    "PG.ProteinGroups",
+    "PG.ProteinAccessions",
+    "PG.ProteinNames",
+    "PG.Genes",
+    "PEP.StrippedSequence",
+    "EG.ModifiedSequence",
+    "EG.ModifiedPeptide",
+)
 _CHARGE_COLUMN = "FG.Charge"
 _PRECURSOR_ID_COLUMN = "EG.PrecursorId"
 # Spectronaut writes this in place of a quantity its filters removed.
@@ -36,8 +54,9 @@ def report_header(path: str) -> list[str]:
     """The column names of a TSV (or gzipped TSV) or Parquet report, without reading its rows."""
     if str(path).endswith(".parquet"):
         return pq.read_schema(path).names
-    with open_report(path) as handle:
-        return handle.readline().rstrip("\r\n").split("\t")
+    with open_report(path, encoding="utf-8-sig") as handle:
+        # DuckDB too names the columns without a byte order mark and the spaces around them.
+        return [name.strip() for name in handle.readline().split("\t")]
 
 
 def pivot_columns(columns: Iterable[str]) -> dict[str, dict[str, str]]:
@@ -56,7 +75,7 @@ def long_columns(columns: Iterable[str]) -> set[str]:
     if not runs:
         return set(columns)
     pivoted = {column for metrics in runs.values() for column in metrics.values()}
-    melted = set(columns) - pivoted | {_RUN_COLUMN} | {metric for metrics in runs.values() for metric in metrics}
+    melted = set(columns) - pivoted | {RUN_COLUMN} | {metric for metrics in runs.values() for metric in metrics}
     return melted | {_CHARGE_COLUMN} if _PRECURSOR_ID_COLUMN in melted else melted
 
 
@@ -112,6 +131,25 @@ def _identifier(column: str) -> str:
     return '"' + column.replace('"', '""') + '"'
 
 
+def _holds_decimals(column: str) -> bool:
+    """Whether a report column holds numbers with decimals, which European exports write with a comma."""
+    return column in FRAGMENT_NUMBERS or _DECIMAL_COLUMN.search(column) is not None
+
+
+def decimal_separators_sql(columns: Iterable[str]) -> str:
+    """The separators of the numbers with decimals in a row of a report that is read as text, one after the other."""
+    separators = [f"regexp_extract({_identifier(column)}, '{_DECIMAL}', 1)" for column in columns if _holds_decimals(column)]
+    return f"concat({', '.join(separators)})"
+
+
+def decimal_points_sql(columns: Iterable[str]) -> str:
+    """The columns of a report that is read as text, with a decimal point in their numbers."""
+    return ", ".join(
+        f"replace({_identifier(column)}, ',', '.') AS {_identifier(column)}" if _holds_decimals(column) else _identifier(column)
+        for column in columns
+    )
+
+
 def _melted_metric(column: Optional[str], metric: str) -> str:
     """One run's value of a metric, with Spectronaut's ``Filtered`` as null."""
     if column is None:
@@ -140,7 +178,7 @@ def melted_report_sql(columns: Iterable[str], source: str) -> str:
     quantified = " OR ".join(f"{_identifier(metric)} IS NOT NULL" for metric in metrics if metric.endswith("Quantity"))
     selects = []
     for run, run_metrics in runs.items():
-        parts = [*fixed_sql, f"'{_escape_sql_string(run)}' AS {_identifier(_RUN_COLUMN)}"]
+        parts = [*fixed_sql, f"'{_escape_sql_string(run)}' AS {_identifier(RUN_COLUMN)}"]
         parts.extend(_melted_metric(run_metrics.get(metric), metric) for metric in metrics)
         selects.append(f"SELECT {', '.join(parts)} FROM {source}")
     union = " UNION ALL ".join(selects)

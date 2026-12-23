@@ -40,7 +40,7 @@ from qpx.transforms.producer_rows import (
 )
 from qpx.transforms.protein_properties import _rewrite_view
 from qpx.transforms.relayout import ID_REFERENCES, ORDINAL_IDS, _quoted
-from qpx.version import QPX_SPEC_VERSION, parse_spec_version
+from qpx.version import QPX_SPEC_VERSION, parse_spec_version, unique_definition_footer
 from qpx.writers.xic import XIC_FOOTER_KEYS
 
 logger = logging.getLogger(__name__)
@@ -114,7 +114,7 @@ def _entries(values):
 
 
 def _footer(path: Path) -> dict[bytes, bytes]:
-    return pq.read_schema(path).metadata or {}
+    return pq.read_metadata(path).metadata or {}
 
 
 def _batches(path: Path):
@@ -546,8 +546,8 @@ def _migrate_view(
     rows = source_rows = 0
     dropped: set[str] = set()
     with writer_class(target, **_writer_options(view, footer), **_extra_column_options(writer_class, source)) as writer:
-        # Added before the rows, the keys are in the Arrow schema too.
-        if kept := _kept_footer(footer):
+        # Added before the rows, the keys are in the Arrow schema too. The andes fix sets unique itself.
+        if kept := _kept_footer(footer) | (unique_definition_footer(writer.arrow_schema.names, footer) if fix is None else {}):
             writer.add_footer_metadata(kept)
         for records in _batches(source):
             pairs = _migrated_pairs(view, footer, records, fix)

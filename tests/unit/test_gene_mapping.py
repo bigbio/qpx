@@ -18,7 +18,7 @@ from tests.conftest import make_feature_record
 
 
 def test_write_annotated_features_preserves_source_identity(tmp_path):
-    """Annotation must not replace a producer-specific Feature identity recipe."""
+    """Annotation must not replace a producer-specific Feature identity recipe, or the rounding it leaves as it is."""
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     source_path = source_dir / "fragpipe.feature.parquet"
@@ -37,6 +37,7 @@ def test_write_annotated_features_preserves_source_identity(tmp_path):
     composite = ("quantification_unit_id", "peptidoform", "charge", "compensation_voltage")
     with FeatureWriter(source_path, identity_composite=composite) as writer:
         writer.write_batch(records)
+        writer.add_footer_metadata({b"qpx.mantissa_bits": b'{"calculated_mz":20}'})
 
     dataset = Dataset(source_dir, structures=["feature"])
     fasta = tmp_path / "empty.fasta"
@@ -50,6 +51,7 @@ def test_write_annotated_features_preserves_source_identity(tmp_path):
     output = pq.read_table(output_path)
     assert output.column("feature_id").to_pylist() == source.column("feature_id").to_pylist()
     assert output.schema.metadata[b"identity_composite"] == b",".join(field.encode() for field in composite)
+    assert output.schema.metadata[b"qpx.mantissa_bits"] == b'{"calculated_mz":20}'
 
 
 def test_parse_gene_names_reads_headers_without_biopython(tmp_path):

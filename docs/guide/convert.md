@@ -102,7 +102,16 @@ def generate_example(command, default_text=""):
 
 The `convert` command group provides converters for multiple proteomics software outputs, enabling standardization of data formats for downstream analysis. All commands generate parquet-format output files following the QPX specification.
 
-**Shared metadata options.** The commands `diann`, `maxquant`, `fragpipe`, `mzidentml`, `toppic`, `andes`, `openms-consensus`, `quantms-msstats`, `spectronaut` and `cdap` accept `--software-name`, `--software-version`, `--software-config`, `--enrich-pride` and `--compute-integrity`. `--software-version` and `--software-config` require `--software-name`. `--enrich-pride` needs `--project-accession`. Without it, or when PRIDE cannot be reached, the command prints a warning and continues. `--compute-integrity` covers the Parquet and h5ad files, not the `.h5mu` file. The steps run in this order: conversion, `--fasta`, `--software-name`, `--enrich-pride`, MuData, `--compute-integrity`. The `--fasta` option and MuData exist only on `diann`, `openms-consensus` and `andes`.
+**Shared metadata options.** The commands `diann`, `maxquant`, `fragpipe`, `mzidentml`, `toppic`, `andes`, `openms-consensus`, `proteome-discoverer`, `quantms-msstats`, `spectronaut` and `cdap` accept `--software-name`, `--software-version`, `--software-config`, `--enrich-pride` and `--compute-integrity`. `--software-version` and `--software-config` require `--software-name`. `--enrich-pride` needs `--project-accession`. Without it, or when PRIDE cannot be reached, the command prints a warning and continues. `--compute-integrity` covers the Parquet and h5ad files of the whole output folder, those of other datasets too, but not the `.h5mu` file; give a dataset that is to be verified on its own a folder of its own. The steps run in this order: conversion, `--fasta`, `--software-name`, `--enrich-pride`, MuData, `--compute-integrity`. The `--fasta` option and MuData exist only on `diann`, `openms-consensus` and `andes`.
+
+**Converting into the folder of an earlier conversion.** When the output folder holds a dataset of the same `--output-prefix`, `andes`, `cdap`, `diann`, `fragpipe`, `maxquant`, `mzidentml`, `openms-consensus`, `proteome-discoverer`, `quantms-msstats`, `spectronaut` and `toppic` replace it, or stop. On success, the dataset has the same views as a fresh conversion.
+
+- The new files wait in a folder `.qpx-*` of the output folder until all of them are written, so a conversion that fails before that leaves the earlier dataset as it was. They are then moved into place one by one, and a command that stops there leaves files of both conversions. `--compute-integrity` reads the files after that, so the new ones are in place even if it fails. If a killed command left a `.qpx-*` folder, delete it.
+- A view that the command would write is removed when it has no row this time, for instance `fragment` when the report has no fragment columns. The `.h5mu` file is removed unless the command writes a new one.
+- A view of that prefix that the command does not write from its options and inputs stops it before it writes, as it describes the earlier views and would be read with the new ones: `fragment` without `--fragments`; `sample`, `run` and the `.sdrf.tsv` copy without `--sdrf-file`, though the top-down commands write `run` without one; `feature` or `pg` for a Spectronaut report without columns for it, or when andes did not quantify; `site` from `transform site`; `mz` and `xic` from `convert mz` and `convert diann-xic`; or an `.ae.h5ad` file. The message lists these files. Add the options or inputs they need, choose another folder or prefix, or delete them.
+- An input file that has the name of a file to be replaced stops the command too. The `.sdrf.tsv` copy can be given as `--sdrf-file`.
+
+So write all the views of a dataset with one command, and run `convert mz`, `convert diann-xic` and `convert sdrf`, which add theirs to it, afterwards.
 
 **Modifications.** The converters write `peptidoform` in ProForma with Unimod accessions (`PEPTM[UNIMOD:35]K`). Modification names (`maxquant`, `spectronaut`) and delta masses (`fragpipe`, `cdap`) are resolved with the Unimod release that ships with pyopenms (`ModificationsDB`). A name is looked up among Unimod names and synonyms, with or without the vendor site suffix (`Phospho (STY)`, `Deamidation (NQ)`, `Pyro-glu from E`), plus a few vendor names Unimod lacks (`GlyGly`, `TMT10plex`, `TMT16plex`); a name Unimod does not know stays a name in the peptidoform, with square brackets replaced by parentheses, and is logged. A name for a terminus (`Acetyl (Protein N-term)`, `Amidated (Protein C-term)`) is placed on that terminus. A mass gets the closest Unimod entry within 0.01 Da that Unimod defines at that residue or terminus. Entries of equal mass at the same site resolve only to the modification search engines are configured with (iTRAQ4plex `UNIMOD:214`, not mTRAQ:13C(3)15N(1) `UNIMOD:889`; Butyryl `UNIMOD:1289`, not Crotonaldehyde `UNIMOD:253`). Any other tie (Isovaleryl, 2-methylbutyryl and Pentanoyl on K) and a mass without an entry at that site, such as TMT6plex on Y, are kept as the signed mass (`[+999.1234]`). OpenMS' own `ModificationsDB` entries (record ids from 99900) are not used. `calculated_mz` uses the same Unimod masses.
 
@@ -195,7 +204,9 @@ qpxc convert diann \
 #### Protein Groups with the PG Matrix {#diann-example-pg}
 
 The pg view comes from the report. The pg_matrix file is optional: it fills the
-MaxLFQ quantity of a label-free group the report has none for.
+MaxLFQ quantity of a label-free group the report has none for. Its columns, which
+DIA-NN names by the path of each raw file, are matched to the runs by file name, or
+by the name the report gives the run.
 
 ```bash
 qpxc convert diann \
@@ -251,7 +262,7 @@ Output files generated:
 **Issue**: Warning that report runs are not in the SDRF
 
 - **Solution**: Add an SDRF row for each run the warning names, with that name in `comment[data file]` and the columns of the sample it was acquired from. Without it, no run or sample row describes the run's protein groups and features, and `qpxc validate` reports them. DIA-NN `--hybrid` (2.8 Enterprise) reports the PRM identifications of each raw file as a separate virtual run, named after the file with `-PRM` added, which an SDRF of the raw files does not list.
-- **MS-info folder**: With `--mzml-info-folder`, only runs that have a `*_ms_info.parquet` keep their features. A `-PRM` run has none, so its features are dropped and a second warning names it; its protein groups are still written and still need the SDRF row. To keep its features, convert without `--mzml-info-folder`: features then get no scan numbers from MS-info, and no `mz.parquet` is written.
+- **MS-info folder**: With `--mzml-info-folder`, only runs that have a `<run>_ms_info.parquet` keep their features, unless the folder has no such file at all: then every run keeps them, without scan numbers. A `-PRM` run has none, so its features are dropped and a second warning names it; its protein groups are still written and still need the SDRF row. To keep its features, convert without `--mzml-info-folder`: features then get no scan numbers from MS-info, and no `mz.parquet` is written.
 
 ### Best Practices {#diann-best-practices}
 
@@ -259,6 +270,7 @@ Output files generated:
 - See [Memory](#memory) for large reports, and [Hive partitioning](../spec/serialization.md#hive-partitioning) for partitioning the output afterwards
 - Use verbose mode during initial testing to diagnose issues
 - Ensure SDRF file correctly matches sample names in DIA-NN report
+- DIA-NN names the run of a `.dia` file after the file it converted: `X.wiff` for `X.wiff.dia`. The SDRF can list either file: the run is `X` if it lists `X.wiff`, and `X.wiff` if it lists `X.wiff.dia`
 - When passing a pg_matrix, ensure it comes from the same DIA-NN run as the report
 
 ---
@@ -304,7 +316,10 @@ distinguishes them. The file footer records `xic_selection`, `xic_window`,
 folder of a `qpxc convert diann` conversion with the same prefix (`diann` when
 neither command is given `--output-prefix`), the view joins that dataset: its
 ontology rows and a provenance step are added and a recorded integrity is
-refreshed.
+refreshed. The export of a run `run1` has the name of the view of a dataset
+`run1`, so the command stops where the view would replace one of the exports.
+Write the view into another folder than theirs: among them, the next run of the
+command takes it for an export and stops.
 
 ### Output Files {#diann-xic-output}
 
@@ -369,10 +384,11 @@ qpxc convert spectronaut \
 
 Both Spectronaut layouts are read: the long report and the pivot report, whose
 columns are one per run and quantity (`[1] run.raw.EG.Channel1Quantity`). A
-pivot report is melted to one row per precursor and run, and a run where all of
-a precursor's quantities are `Filtered` has no feature row. Pivot reports
-usually carry no scores, so `--qvalue-threshold` warns and applies no filter
-when `EG.Qvalue` is absent.
+pivot report is melted to one row per precursor and run, whose name is that of
+the file in the column without its extension, and a run where all of a
+precursor's quantities are `Filtered` has no feature row. Pivot reports usually
+carry no scores, so `--qvalue-threshold` warns and applies no filter when
+`EG.Qvalue` is absent.
 
 `EG.Channel<N>Quantity` columns become one `intensities` entry per label.
 Spectronaut does not name its channels: they are assumed lightest first, and
@@ -389,8 +405,9 @@ view.
 
 Output files generated:
 
-- **Feature**: `{output-prefix}.feature.parquet` (always produced)
-- **Protein Group**: `{output-prefix}.pg.parquet` (always produced)
+- **Feature**: `{output-prefix}.feature.parquet`
+- **Protein Group**: `{output-prefix}.pg.parquet`
+- **Fragment**: `{output-prefix}.fragment.parquet` (with `--fragments`, the fragments of the features in the feature view)
 - **Ontology**: `{output-prefix}.ontology.parquet` (score CV terms)
 - **Provenance**: `{output-prefix}.provenance.parquet` (conversion metadata)
 
@@ -400,20 +417,20 @@ The converter auto-detects column names from the Spectronaut report, supporting 
 
 | Spectronaut Column | QPX Field | Notes |
 | --- | --- | --- |
-| `R.FileName` | `run_file_name` | File extensions auto-stripped |
+| `R.FileName` | `run_file_name` | File extension stripped, unless the SDRF has the run under that name |
 | `PEP.StrippedSequence` | `sequence` | Bare amino acid sequence |
 | `EG.ModifiedSequence` | `peptidoform` | Converted to ProForma notation |
 | `FG.Charge` | `charge` | Precursor charge state |
 | `FG.Quantity` | `intensities[0].intensity` | Raw precursor intensity |
 | `EG.Qvalue` | `precursor_qvalue` | Run-level precursor q-value, filtered by `--qvalue-threshold` |
 | `PG.ProteinGroups` | `pg_accessions` | Semicolon-delimited protein groups |
-| `PG.Quantity` | PG `intensities` | Protein group quantity |
+| `PG.Quantity` | `pg.intensity` | Protein group quantity |
 
 ### Common Issues {#spectronaut-issues}
 
 **Issue**: European decimal separator (comma instead of period)
 
-- **Solution**: The converter auto-detects decimal separators by inspecting the `EG.Qvalue` column
+- **Solution**: None needed. The converter takes the separator of a long report from a number with decimals in a column that it reads, and reads a comma in the number columns of a pivot report as a decimal comma
 
 **Issue**: Out of memory with large reports
 
@@ -492,6 +509,7 @@ qpxc convert maxquant \
     --evidence-file tests/examples/maxquant/maxquant_simple/evidence.txt \
     --sdrf-file tests/examples/maxquant/maxquant_simple/sdrf.tsv \
     --output-folder ./output \
+    --output-prefix maxquant_psm_feature \
     --view psm --view feature \
     --verbose
 ```
@@ -795,7 +813,7 @@ qpxc convert andes \
 ### Output Files {#andes-output}
 
 - `{PREFIX}.psm.parquet` — the hits, linked to their features
-- `{PREFIX}.feature.parquet`, `{PREFIX}.pg.parquet` — when the directory holds rows of them; a conversion into the folder of another removes the views it does not write
+- `{PREFIX}.feature.parquet`, `{PREFIX}.pg.parquet` — when the directory holds rows of them
 - `{PREFIX}.sample.parquet`, `{PREFIX}.run.parquet` — with `--sdrf-file`
 - `{PREFIX}.ontology.parquet`, `{PREFIX}.dataset.parquet`, `{PREFIX}.provenance.parquet` — metadata
 
@@ -1079,7 +1097,7 @@ qpxc convert quantms-msstats \
 - Does not produce `psm.parquet` because MSstats does not contain complete spectrum-identification evidence.
 - Does not produce `pg.parquet`; protein aggregation remains a downstream analysis step.
 - Supports QuantMS `ProteinName`, `PeptideSequence`, `Charge`/`PrecursorCharge`, `Intensity`, `Run`/`Reference`, optional `RetentionTime`, and optional `Channel` columns.
-- Resolves `Run` and `Reference` through SDRF aliases and rejects missing, ambiguous, or conflicting mappings.
+- Takes the run of a row from the data file its `Reference` or `Run` names, else from the one run with that `comment[file uri]`, `comment[associated file uri]` or `assay name` in the SDRF. A name several runs have stands for none of them, nor does a bare name that is the file name of one run and the assay name of another, such as `13` for `13.mzXML` and assay `13`. A name is looked up as it stands, and if the SDRF does not have it, without its extension and what follows that (`run.mzML_controllerType=0 … scan=7`); it is then the name of a file, so `14.mzXML` is not assay `14`. Beside a `Reference`, a numeric `Run` (`7`, `1_1_1`) is MSstats' own numbering and is not looked up. A placeholder such as `N/A` or `not available` names nothing, so beside one a numeric `Run` is looked up as a name. A row without a run, or whose `Run` and `Reference` name two, stops the conversion.
 - Collapses TMT/iTRAQ channel rows into one Feature while retaining RT and scan location when present.
 - Rejects conflicting intensity values for the same Feature and channel instead of selecting or summing them.
 - Ignores MSstats `IsotopeLabelType`. A labelled table needs a `Channel` column holding the SDRF labels: `H` in MSstats means a reference standard, not a heavy channel of the experiment, so it cannot be aliased to a label.
@@ -1232,7 +1250,7 @@ qpxc convert openms-consensus \
 
 - `<prefix>.feature.parquet` — one row per `(peptidoform, charge, run, rt)` with per-run/channel intensities.
 - `<prefix>.psm.parquet` — one row per spectrum match (scan, PEP, q-value, decoy).
-- `<prefix>.pg.parquet` — protein groups (`pg_accessions`, `grouped_runs`, peptide/feature counts, `global_qvalue`, decoy, genes); one row per channel with a populated `label` and an `intensity` = OpenMS' protein abundance when the file records one, else the unnormalized sum of the peptides that map only to the group's proteins (stamped with a `quantification_method` cv_param; null where a group has neither).
+- `<prefix>.pg.parquet` — protein groups (`pg_accessions`, `grouped_runs`, peptide/feature counts, `global_qvalue`, decoy, genes); one row per channel with a populated `label` and an `intensity` = OpenMS' protein abundance where the file records abundances for the quantification unit, null for a group it records none for (whose peptide sum is then the `unnormalized_unique_peptide_sum` additional intensity); else the unnormalized sum of the peptides that map only to the group's proteins, null where there is none. A `quantification_method` cv_param names which.
 - `<prefix>.run.parquet`, `<prefix>.sample.parquet` — from the SDRF (when provided).
 - `<prefix>.h5mu` — the dataset's MuData view, written by default; disable with `--no-mudata`. Best-effort: a view that cannot be built is reported and the conversion still succeeds, because the Parquet views are the dataset's source of truth. A build that runs out of memory stops the command instead, as the rest of the conversion would under `--max-memory`.
 

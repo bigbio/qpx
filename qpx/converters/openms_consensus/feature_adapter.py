@@ -19,6 +19,7 @@ from typing import Optional
 
 from qpx.converters.channel_labels import normalize_label
 from qpx.converters.openms_consensus.channels import Ms1Channels, column_labels, evidence_ratios_by_run, label_state_params
+from qpx.converters.openms_consensus.feature_dedup import SPECIFICITY_FIELDS, merge_specificity
 from qpx.converters.openms_consensus.modifications import localization_scores, to_modifications
 from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex, identification_identifier, is_decoy_accession
 from qpx.converters.openms_consensus.quant_scan import quant_scan_fields
@@ -476,13 +477,10 @@ def _merge_protein_fields(previous: dict, current: dict) -> dict:
     """Keep a shared group and take the conservative value of each specificity flag."""
     if previous == current:
         return previous
-    specificity = ("unique", "is_group_unique")
-    if any(previous[name] != current[name] for name in previous if name not in specificity):
+    if any(previous[name] != current[name] for name in previous if name not in SPECIFICITY_FIELDS):
         return dict.fromkeys(previous)
     merged = previous.copy()
-    for name in specificity:
-        values = (previous[name], current[name])
-        merged[name] = False if False in values else True if all(values) else None
+    merge_specificity(merged, current)
     return merged
 
 

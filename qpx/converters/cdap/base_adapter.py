@@ -25,7 +25,7 @@ from qpx.converters.cdap.constants import (
 from qpx.converters.cdap.peptidoform import cdap_to_proforma, strip_label_tags
 from qpx.converters.ptm import compute_precursor_mz, from_proforma
 from qpx.core.files import run_file_stem
-from qpx.core.sql import sql_build, validate_table
+from qpx.core.sql import literal_path, sql_build, validate_table
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -75,7 +75,7 @@ class CdapBaseAdapter(BaseConverter):
             return count
 
         psm_dir = str(Path(psm_dir).resolve())
-        pattern = f"{psm_dir}/*.psm"
+        pattern = f"{literal_path(psm_dir)}/*.psm"
         self._conn.execute(
             sql_build(
                 "CREATE OR REPLACE TABLE $tbl AS "

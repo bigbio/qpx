@@ -20,7 +20,8 @@ from qpx.converters.fragpipe.constants import (
     with_sequence_mods,
 )
 from qpx.converters.fragpipe.isobaric import channel_intensities, ms1_additional_intensity, require_channel_columns
-from qpx.converters.fragpipe.pg_adapter import normalize_run_name, require_label_free, resolve_experiment_runs
+from qpx.converters.fragpipe.pg_adapter import require_label_free, resolve_experiment_runs
+from qpx.converters.fragpipe.psm_adapter import parse_spectrum_id
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.ptm import compute_precursor_mz
 from qpx.converters.utils import peptide_specificity, protein_groups_of, safe_float
@@ -447,20 +448,6 @@ class FragPipeFeatureAdapter(BaseConverter):
         )
         return sql
 
-    @staticmethod
-    def _psm_source_scan(spectrum) -> tuple[str, int]:
-        """Run name and scan number from a FragPipe ``Spectrum`` value; the scan is 0 when it does not parse."""
-        # Parse source file and scan from Spectrum column
-        tokens = str(spectrum).split(".") if spectrum else []
-        source_file = normalize_run_name(tokens[0]) if tokens else ""
-        scan_number = 0
-        if len(tokens) >= 2:
-            try:
-                scan_number = int(tokens[1].lstrip("0") or "0")
-            except ValueError:
-                pass
-        return source_file, scan_number
-
     def _add_psm_lookup_row(self, lookup: dict, values: tuple) -> None:
         """Register the PSM for an exact source and precursor key if it beats the one there."""
         (
@@ -477,7 +464,7 @@ class FragPipeFeatureAdapter(BaseConverter):
             calculated_mass,
             delta_mass,
         ) = values
-        source_file, scan_number = self._psm_source_scan(spectrum)
+        source_file, scan_number = parse_spectrum_id(spectrum)
 
         sequence = str(sequence) if sequence else ""
         assigned_mods = str(assigned_mods) if assigned_mods else ""

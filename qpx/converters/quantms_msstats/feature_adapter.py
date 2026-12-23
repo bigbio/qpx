@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
+from string import whitespace
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import (
@@ -15,10 +17,11 @@ from qpx.converters.channel_labels import (
 )
 from qpx.converters.openms_consensus.feature_adapter import to_modifications, to_proforma
 from qpx.converters.quantms_msstats.queries import _NORMALIZED_SQL
+from qpx.converters.sdrf import _SENTINELS, _is_sentinel
 from qpx.converters.utils import canonical_accession
-from qpx.core.files import run_file_stem
+from qpx.core.files import RUN_FILE_EXTENSION, run_file_stem
 from qpx.core.lazy_pandas import pd
-from qpx.core.sdrf import validate_sdrf_data_files
+from qpx.core.sdrf import read_sdrf, validate_sdrf_data_files
 from qpx.core.sql import escape_path, sql_build, validate_identifier, validate_table
 from qpx.writers.feature import FeatureWriter
 
@@ -26,41 +29,74 @@ logger = logging.getLogger(__name__)
 
 FEATURE_IDENTITY_COMPOSITE = ("run_file_name", "peptidoform", "charge", "rt", "scan")
 
+# Names of a run besides its data file.
 _RUN_ALIAS_COLUMNS = (
-    "comment[data file]",
     "comment[file uri]",
     "comment[associated file uri]",
     "assay name",
 )
-_RUN_EXTENSION = re.compile(
-    r"^(.*)\.(?:mzml(?:\.gz)?|mzxml|raw|d|wiff|mgf|dia)(?:$|[._\s])",
-    re.IGNORECASE,
-)
+# The last part of a path, of Windows too.
+_FILE_NAME = r"([^\\/\s][^\\/]*?)[\\/\s]*$"
+# What a file name has before its extension, which the reference of a spectrum may follow: run.mzML_controllerType=0 ... scan=7
+_BEFORE_EXTENSION = rf"(?i)^(.*\S)\s*{RUN_FILE_EXTENSION}(?:$|[._\s])"
+# The number MSstats gives a run: 7, or its mixture, replicate and fraction, 1_2_1.
+_RUN_NUMBER = r"\s*[0-9]+(?:_[0-9]+)*\s*"
 _DECOY_PREFIXES = ("decoy_", "rev_", "reverse_")
 
 
-def _run_alias_key(value: object) -> str:
-    """Return the normalized run key used to match MSstats and SDRF values."""
-    basename = str(value).strip().replace("\\", "/").rsplit("/", maxsplit=1)[-1].lower()
-    match = _RUN_EXTENSION.match(basename)
-    if match:
-        return match.group(1)
-    return run_file_stem(basename).lower()
+def _names(row: dict) -> Iterator[tuple[str, str, str | None]]:
+    """Each file or assay name in an SDRF *row*: its column, the name in lower case and what that has before a file extension.
 
-
-def _register_run_aliases(row: dict, run_file_name: str, alias_to_run: dict[str, str]) -> None:
-    """Register SDRF run aliases, rejecting ambiguous mappings."""
-    for column in _RUN_ALIAS_COLUMNS:
+    A placeholder is no name.
+    """
+    for column in ("comment[data file]", *_RUN_ALIAS_COLUMNS):
         value = row.get(column)
-        if value is None or pd.isna(value) or not str(value).strip():
+        if not isinstance(value, str) or _is_sentinel(value):
             continue
-        key = _run_alias_key(value)
-        if not key:
-            continue
-        existing = alias_to_run.get(key)
-        if existing is not None and existing != run_file_name:
-            raise ValueError(f"SDRF run alias {key!r} maps to both {existing!r} and {run_file_name!r}")
-        alias_to_run[key] = run_file_name
+        match = re.search(_FILE_NAME, value.lower(), re.ASCII)
+        name = match[1] if match else ""
+        before = re.match(_BEFORE_EXTENSION, name, re.ASCII)
+        yield column, name, before[1] if before else None
+
+
+def _name_sql(column: str) -> str:
+    """The name in *column* of the MSstats input, as :func:`_names` takes it from an SDRF row."""
+    placeholders = ", ".join(f"'{value}'" for value in sorted(_SENTINELS))
+    trimmed = f"lower(trim({column}, '{whitespace}'))"
+    return f"CASE WHEN {trimmed} NOT IN ({placeholders}) THEN regexp_extract({trimmed}, '{_FILE_NAME}', 1) END"
+
+
+def _run_names(rows: list[tuple[str, dict]]) -> pd.DataFrame:
+    """The run that each name in the SDRF *rows*, given with their runs, stands for; empty if for none.
+
+    ``bare`` is the run of a value that is the name, ``file`` that of a value with the name before an extension.
+    13.mzXML can be the file of assay 12 and 15.mzXML that of assay 13: then 13 is either, and 12.mzXML is no run.
+    The name of a data file stands for its run, whatever another row's URI says. Another name does if one run has it:
+    one that several share, such as "run 1", and a placeholder such as "not available" stand for none.
+    """
+    stems: dict[str, str] = {}
+    data_files: dict[str, str] = {}
+    aliases, file_aliases, assays = (defaultdict(set) for _ in range(3))
+    for run, row in rows:
+        stem = run.strip().lower()
+        if stems.setdefault(stem, run) != run:
+            raise ValueError(f"SDRF run alias {stem!r} maps to both {stems[stem]!r} and {run!r}")
+        for column, name, before in _names(row):
+            if column == "comment[data file]" and name != stem:
+                data_files[name] = run
+            if before:
+                file_aliases[before].add(run)
+            for alias in filter(None, {run_file_stem(name), before}):
+                aliases[alias].add(run)
+                if column == "assay name":
+                    assays[alias].add(run)
+
+    def only(runs: dict[str, set[str]]) -> dict[str, str]:
+        return {name: "".join(named) if len(named) == 1 else "" for name, named in runs.items()}
+
+    bare = only(aliases) | {stem: "" if assays[stem] - {run} else run for stem, run in stems.items()} | data_files
+    file = only(file_aliases) | stems
+    return pd.DataFrame([(name, run, file.get(name, "")) for name, run in sorted(bare.items())], columns=["name", "bare", "file"])
 
 
 def _split_proteins(values: Iterable[str]) -> list[str]:
@@ -137,13 +173,14 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
         """Validate and convert a QuantMS MSstats table."""
         self._load_msstats(msstats_path)
         self._resolve_columns()
-        aliases, valid_pairs = self._load_sdrf_context(sdrf_path)
-        self._register_frame("_run_aliases", aliases)
+        run_names, valid_pairs = self._load_sdrf_context(sdrf_path)
+        self._register_frame("_run_names", run_names)
         self._register_frame("_valid_run_labels", valid_pairs)
         channel_map = self._build_channel_map(sdrf_path)
         if channel_map is not None:
             self._register_frame("_channel_map", channel_map)
         self._register_peptides()
+        self._register_proteins()
         self._create_normalized_table(channel_map is not None)
         self._validate_normalized_rows()
         self._validate_run_labels()
@@ -205,15 +242,14 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
 
     @staticmethod
     def _load_sdrf_context(path: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-        sdrf = pd.read_csv(path, sep="\t", dtype=str)
-        sdrf.columns = sdrf.columns.str.strip().str.lower()
+        sdrf = read_sdrf(path)
         required = {"source name", "comment[data file]", "comment[label]"}
         missing = sorted(required - set(sdrf.columns))
         if missing:
             raise ValueError(f"SDRF input is missing required column(s): {', '.join(missing)}")
         validate_sdrf_data_files(sdrf)
 
-        alias_to_run: dict[str, str] = {}
+        rows: list[tuple[str, dict]] = []
         valid_pairs: list[dict[str, str]] = []
         seen_pairs: dict[tuple[str, str], str] = {}
         for row in sdrf.to_dict("records"):
@@ -232,16 +268,11 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
                 )
             seen_pairs[pair] = sample
             valid_pairs.append({"run_file_name": run_file_name, "label": label})
+            rows.append((run_file_name, row))
 
-            _register_run_aliases(row, run_file_name, alias_to_run)
-
-        if not alias_to_run:
+        if not rows:
             raise ValueError("SDRF input contains no usable run aliases")
-        aliases = pd.DataFrame(
-            sorted(alias_to_run.items()),
-            columns=["alias_key", "run_file_name"],
-        )
-        return aliases, pd.DataFrame(valid_pairs)
+        return _run_names(rows), pd.DataFrame(valid_pairs)
 
     def _build_channel_map(self, sdrf_path: str) -> pd.DataFrame | None:
         raw_labels = read_sdrf_labels(sdrf_path)
@@ -326,28 +357,24 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
             )
         self._register_frame("_peptide_lookup", pd.DataFrame(records))
 
-    def _create_normalized_table(self, is_isobaric: bool) -> None:
-        protein = validate_identifier(self._columns["protein"])
-        peptide = validate_identifier(self._columns["peptide"])
-        charge = validate_identifier(self._columns["charge"])
-        intensity = validate_identifier(self._columns["intensity"])
-        run = validate_identifier(self._columns["run"]) if self._columns["run"] else None
-        reference = validate_identifier(self._columns["reference"]) if self._columns["reference"] else None
-        channel = validate_identifier(self._columns["channel"]) if self._columns["channel"] else None
-        rt = validate_identifier(self._columns["rt"]) if self._columns["rt"] else None
+    def _register_proteins(self) -> None:
+        """Each ProteinName with its group: the distinct accessions it names, sorted, and how many there are."""
+        protein_column = validate_identifier(self._columns["protein"])
+        rows = self._conn.execute(
+            sql_build(
+                "SELECT DISTINCT trim(CAST($protein AS VARCHAR)) FROM _msstats_input WHERE $protein IS NOT NULL",
+                protein=protein_column,
+            )
+        ).fetchall()
+        records = []
+        for (raw,) in rows:
+            members = sorted(_split_proteins([raw]))
+            records.append({"protein_raw": raw, "protein_group": ";".join(members), "protein_count": len(members)})
+        self._register_frame("_protein_lookup", pd.DataFrame(records, columns=["protein_raw", "protein_group", "protein_count"]))
 
-        run_expr = f"m.{run}" if run else "NULL::VARCHAR"
-        reference_expr = f"m.{reference}" if reference else "NULL::VARCHAR"
-        run_key = self._run_key_expression(run_expr)
-        reference_key = self._run_key_expression(reference_expr)
-        rt_expr = f"TRY_CAST(m.{rt} AS FLOAT)" if rt else "NULL::FLOAT"
-        scan_expr = (
-            f"TRY_CAST(regexp_extract(COALESCE(m.{reference}, ''), '(?i)scan=([0-9]+)', 1) AS INTEGER)"
-            if reference
-            else "NULL::INTEGER"
-        )
+    def _create_normalized_table(self, is_isobaric: bool) -> None:
         if is_isobaric:
-            channel_join = f"LEFT JOIN _channel_map cm ON trim(CAST(m.{channel} AS VARCHAR)) = cm.source_channel"
+            channel_join = "LEFT JOIN _channel_map cm ON trim(m.channel) = cm.source_channel"
             label_expr = "cm.canonical_label"
             order_expr = "cm.channel_order"
         else:
@@ -357,29 +384,16 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
 
         query = sql_build(
             _NORMALIZED_SQL,
-            protein=protein,
-            peptide=peptide,
-            charge=charge,
-            intensity=intensity,
-            rt_expr=rt_expr,
-            scan_expr=scan_expr,
-            reference_expr=reference_expr,
+            **{field: validate_identifier(column) if column else "NULL::VARCHAR" for field, column in self._columns.items()},
+            reference_name=_name_sql("reference"),
+            run_name=_name_sql("run"),
+            run_number=_RUN_NUMBER,
+            before_extension=_BEFORE_EXTENSION,
             label_expr=label_expr,
             order_expr=order_expr,
-            reference_key=reference_key,
-            run_key=run_key,
             channel_join=channel_join,
         )
         self._conn.execute(query)
-
-    @staticmethod
-    def _run_key_expression(column: str) -> str:
-        basename = "regexp_extract(replace(lower(coalesce(" + column + ", '')), '\\\\', '/'), '([^/]+)$', 1)"
-        return (
-            "CASE WHEN regexp_matches(" + basename + ", '\\.(mzml(?:\\.gz)?|mzxml|raw|d|wiff|mgf|dia)(?:$|[._\\s])') "
-            "THEN regexp_extract(" + basename + ", '^(.*)(?:\\.(?:mzml(?:\\.gz)?|mzxml|raw|d|wiff|mgf|dia))(?:$|[._\\s])', 1) "
-            "ELSE regexp_replace(" + basename + ", '\\.(?:mzml(?:\\.gz)?|mzxml|raw|d|wiff|mgf|dia)$', '') END"
-        )
 
     def _validate_normalized_rows(self) -> None:
         total, invalid, unresolved, conflicts = self._conn.execute(
@@ -404,7 +418,10 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
         if invalid:
             raise ValueError(f"{invalid} of {total} QuantMS MSstats rows contain invalid required values")
         if unresolved:
-            raise ValueError(f"{unresolved} of {total} QuantMS MSstats rows cannot be mapped to an SDRF data file")
+            raise ValueError(
+                f"{unresolved} of {total} QuantMS MSstats rows cannot be mapped to an SDRF data file; a name that "
+                "several runs have, such as the file name of one and the assay name of another, maps to none"
+            )
         if conflicts:
             raise ValueError(f"{conflicts} QuantMS MSstats rows map Run and Reference to different SDRF files")
 

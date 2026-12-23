@@ -16,7 +16,7 @@ from qpx.converters.ptm import (
     parse_unimod_delta,
     position_site,
 )
-from qpx.converters.utils import parse_uniprot_id
+from qpx.converters.utils import accession_key
 
 # ---------------------------------------------------------------------------
 # Decoy detection
@@ -31,8 +31,7 @@ DECOY_PREFIXES = ("rev_", "REV_", "DECOY_", "decoy_")
 def is_decoy_accession(protein_field: str) -> bool:
     """True if any accession in a (possibly comma-joined) protein field is a decoy.
 
-    Operates on the raw string so ``rev_sp|P123|NAME`` is still recognised as a
-    decoy (``parse_uniprot_id`` would otherwise drop the ``rev_`` prefix).
+    Operates on the raw string, as in ``rev_sp|P123|NAME``.
     """
     if not protein_field:
         return False
@@ -51,12 +50,7 @@ def protein_accessions(*fields: object) -> list[str]:
     for field in fields:
         if not isinstance(field, str):
             continue
-        for part in field.split(","):
-            part = part.strip()
-            if part:
-                prefix = next((p for p in (*DECOY_PREFIXES, "contam_", "CONTAM_") if part.startswith(p)), "")
-                accession = parse_uniprot_id(part[len(prefix) :])[0]
-                accessions[accession if accession.startswith(prefix) else prefix + accession] = None
+        accessions.update((accession_key(part.strip()), None) for part in field.split(",") if part.strip())
     return list(accessions)
 
 

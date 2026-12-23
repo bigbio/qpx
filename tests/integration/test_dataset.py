@@ -1,5 +1,7 @@
 """Tests for QPX Dataset class: auto-discovery, SQL, partial loading, register_external."""
 
+import shutil
+
 import pandas as pd
 import pyarrow as pa
 import pytest
@@ -530,6 +532,14 @@ class TestSaveStructure:
             reloaded = pq.read_table(path)
             assert reloaded.num_rows == table.num_rows
 
+    @pytest.mark.parametrize("prefix", [None, "new"])
+    def test_an_empty_list_makes_a_view_without_rows(self, dataset_dir, prefix):
+        """It replaced nothing, and the path it returned could be that of no file."""
+        import pyarrow.parquet as pq
+
+        with Dataset(dataset_dir) as ds:
+            assert pq.read_metadata(ds.save_structure([], "feature", prefix=prefix)).num_rows == 0
+
     def test_save_unknown_structure_raises(self, dataset_dir):
         """Unknown structure name raises ValueError."""
         with Dataset(dataset_dir) as ds:
@@ -589,6 +599,15 @@ class TestSaveAnndata:
 
             loaded = anndata.read_h5ad(path)
             assert loaded.shape == (1, 2)
+
+    def test_save_anndata_of_a_dataset_with_two_prefixes(self, dataset_dir):
+        """It replaces no file that a view is read from, so it takes the first prefix."""
+        anndata = pytest.importorskip("anndata")
+        import numpy as np
+
+        shutil.copy(dataset_dir / "exp.dataset.parquet", dataset_dir / "other.dataset.parquet")
+        with Dataset(dataset_dir) as ds:
+            assert ds.save_anndata(anndata.AnnData(X=np.array([[1.0]])), view="ae").name == "exp.ae.h5ad"
 
 
 # ---------------------------------------------------------------------------
@@ -741,3 +760,11 @@ class TestMultiShardLocalRead:
             assert ds.feature is not None
             # All three rows across both shards, not just the first shard's one.
             assert ds.feature.count() == 3
+
+    def test_a_file_prefix_with_glob_characters_names_one_file(self, tmp_path):
+        """The prefix "x[1]" opens its own file, not that of "x1", which it matches as a glob."""
+        for prefix, run in (("x[1]", "run_01"), ("x1", "run_02")):
+            with FeatureWriter(tmp_path / f"{prefix}.feature.parquet") as w:
+                w.write_batch([make_feature_record(run_file_name=run)])
+        with Dataset(tmp_path, file_prefix="x[1]") as ds:
+            assert ds.feature.to_df()["run_file_name"].tolist() == ["run_01"]

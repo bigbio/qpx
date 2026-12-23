@@ -10,6 +10,10 @@ import shutil
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.spectronaut.report_layout import (
+    RUN_COLUMN,
+    TEXT_COLUMNS,
+    decimal_points_sql,
+    decimal_separators_sql,
     long_columns,
     melted_report_sql,
     open_report,
@@ -18,39 +22,13 @@ from qpx.converters.spectronaut.report_layout import (
     unavailable_views,
 )
 from qpx.core.engine import TempFile
-from qpx.core.sql import escape_path, sql_build, validate_identifier
+from qpx.core.sql import escape_path, literal_path, sql_build, validate_identifier
 
+# Reads a TSV report with all of its cells as text.
+_TEXT_READER = "read_csv(?, delim='\t', header=true, all_varchar=true, null_padding=true)"
 # Characters read from the start of a TSV report to tell UTF-8 from Windows-1252, in which
 # Spectronaut 15 writes the dash of every EG.Label (byte 0x97).
 _ENCODING_PROBE_CHARS = 1 << 20
-
-
-def _detect_decimal_separator(path: str, sample_lines: int = 20) -> str:
-    """Auto-detect decimal separator by inspecting the first data lines.
-
-    European Spectronaut exports use ``,`` (comma) as decimal separator,
-    while English exports use ``.`` (period).  We look at a known numeric
-    column (``EG.Qvalue``) to decide.
-
-    Returns:
-        ``','`` or ``'.'``.
-    """
-    with open_report(path) as fh:
-        header = fh.readline().strip().split("\t")
-        try:
-            qv_idx = header.index("EG.Qvalue")
-        except ValueError:
-            return "."
-        for _ in range(sample_lines):
-            line = fh.readline()
-            if not line:
-                break
-            fields = line.strip().split("\t")
-            if qv_idx < len(fields):
-                val = fields[qv_idx].strip()
-                if "," in val:
-                    return ","
-    return "."
 
 
 def _is_utf8(path: str) -> bool:
@@ -88,14 +66,26 @@ class SpectronautBaseAdapter(BaseConverter):
     # UTF-8 copy of a Windows-1252 report (see _utf8_copy), removed on close.
     _report_copy: TempFile | None = None
 
-    def _load_spectronaut_report(self, path: str) -> None:
+    def _load_spectronaut_report(self, path: str, sdrf_path: str | None) -> list[str]:
+        """Create the ``report`` view of a Spectronaut report, if there is none, and ``run_name`` for its runs, which it returns."""
+        if self._table_exists("report"):
+            self.logger.debug("report view already loaded -- skipping reload")
+        else:
+            self._create_report_view(path)
+        distinct = sql_build("SELECT DISTINCT $run FROM report ORDER BY $run", run=validate_identifier(RUN_COLUMN))
+        runs = [run for (run,) in self._conn.execute(distinct).fetchall()]
+        self.logger.info("Discovered %d runs from report", len(runs))
+        # The columns of a pivot report have the names of files, the rows of a long one those of runs.
+        self._define_run_name(runs, None if pivot_columns(report_header(path)) else sdrf_path)
+        return runs
+
+    def _create_report_view(self, path: str) -> None:
         """Create a DuckDB view over a Spectronaut report file.
 
         Uses ``CREATE VIEW`` so DuckDB reads from the file lazily with
         column pruning and predicate pushdown.
 
-        Supports TSV, gzipped TSV and Parquet formats.  If the ``report`` view
-        already exists it is skipped.  Decimal separator is auto-detected
+        Supports TSV, gzipped TSV and Parquet formats.  Decimal separator is auto-detected
         for TSV files.  A pivot report (one column per run) is melted to the
         long layout in a temporary table.  A TSV report in Windows-1252
         (Spectronaut 15) is read from a UTF-8 copy, removed when the adapter closes.
@@ -103,9 +93,6 @@ class SpectronautBaseAdapter(BaseConverter):
         Args:
             path: Filesystem path to the Spectronaut report file.
         """
-        if self._table_exists("report"):
-            self.logger.debug("report view already loaded -- skipping reload")
-            return
         if not path.endswith(".parquet") and not _is_utf8(path):
             # DuckDB reads other text encodings only through an extension it would download.
             self.logger.info("%s is not UTF-8; reading it as Windows-1252", path)
@@ -123,16 +110,18 @@ class SpectronautBaseAdapter(BaseConverter):
                 )
             )
         else:
-            dec_sep = _detect_decimal_separator(path)
+            dec_sep = self._detect_decimal_separator(path, header)
             self.logger.info("Detected decimal separator: '%s'", dec_sep)
+            types = ", ".join(f"'{column}': 'VARCHAR'" for column in TEXT_COLUMNS if column in header)
             self._conn.execute(
                 sql_build(
                     """CREATE VIEW report AS
                 SELECT * FROM read_csv_auto('$path',
                     delim='\t', header=true, auto_detect=true,
-                    null_padding=true, decimal_separator='$dec')""",
+                    null_padding=true, decimal_separator='$dec', types={$types})""",
                     path=safe_path,
                     dec=dec_sep,
+                    types=types,
                 )
             )
         count = self._conn.execute("SELECT COUNT(*) FROM report").fetchall()[0][0]
@@ -145,15 +134,31 @@ class SpectronautBaseAdapter(BaseConverter):
             self._report_copy.remove()
             self._report_copy = None
 
+    def _detect_decimal_separator(self, path: str, header: list[str]) -> str:
+        """The decimal separator of a TSV report, from the first number with decimals that DuckDB finds in it.
+
+        European Spectronaut exports use ``,`` (comma) as decimal separator,
+        while English exports use ``.`` (period).
+
+        Returns:
+            ``','`` or ``'.'``.
+        """
+        query = sql_build(
+            "SELECT separators FROM (SELECT $separators AS separators FROM $reader) WHERE separators <> '' LIMIT 1",
+            separators=decimal_separators_sql(header),
+            reader=_TEXT_READER,
+        )
+        found = self._conn.execute(query, [literal_path(path)]).fetchone()
+        return found[0][0] if found else "."
+
     def _load_pivot_report(self, path: str, header: list[str]) -> None:
         """Melt a pivot report into the ``report`` table; a quantity column can hold ``Filtered``, so all are read as text."""
-        reader = (
-            "read_parquet(?)"
-            if path.endswith(".parquet")
-            else "read_csv(?, delim='\t', header=true, all_varchar=true, null_padding=true)"
-        )
+        columns, reader = ("*", "read_parquet(?)") if path.endswith(".parquet") else (decimal_points_sql(header), _TEXT_READER)
         self.logger.info("Melting Spectronaut pivot report: %d runs", len(pivot_columns(header)))
-        self._conn.execute(sql_build("CREATE TEMP TABLE report_pivot AS SELECT * FROM $reader", reader=reader), [path])
+        self._conn.execute(
+            sql_build("CREATE TEMP TABLE report_pivot AS SELECT $columns FROM $reader", columns=columns, reader=reader),
+            [literal_path(path)],
+        )
         self._conn.execute(sql_build("CREATE TEMP TABLE report AS $query", query=melted_report_sql(header, "report_pivot")))
         self._conn.execute("DROP TABLE report_pivot")
 
@@ -169,14 +174,3 @@ class SpectronautBaseAdapter(BaseConverter):
             c[0]
             for c in self._conn.execute("SELECT column_name FROM information_schema.columns WHERE table_name='report'").fetchall()
         }
-
-    def _query_distinct_runs(self, run_col: str) -> list[str]:
-        """Query distinct values of a run column from the report view."""
-        qcol = validate_identifier(run_col)
-        rows = self._conn.execute(
-            sql_build(
-                "SELECT DISTINCT $col FROM report ORDER BY $col",
-                col=qcol,
-            )
-        ).fetchall()
-        return [r[0] for r in rows]

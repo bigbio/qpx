@@ -36,7 +36,7 @@ from qpx.converters.andes.psm_records import psm_row
 from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
 from qpx.converters.sdrf import convert_sdrf_views
 from qpx.converters.utils import canonical_accession, group_unique, protein_groups_of
-from qpx.core.constants import FEATURE, PG, PSM, RUN, SAMPLE
+from qpx.core.constants import FEATURE, ONTOLOGY, PG, PSM, RUN, SAMPLE
 from qpx.core.engine import create_connection
 from qpx.core.scan import scan_format_from_native_id
 from qpx.core.scores import field_ontology_entries, score_ontology_entries
@@ -188,6 +188,11 @@ def _psm_rows(batch: pa.RecordBatch, first: int, row_features: dict[int, int], e
     return rows
 
 
+def quantification_files(andes_dir: Path) -> dict[str, Path]:
+    """The files of the feature and pg views in *andes_dir*, by view; andes writes them only when it quantifies."""
+    return {view: path for view, name in ((FEATURE, FEATURE_FILE), (PG, PG_FILE)) if (path := andes_dir / name).is_file()}
+
+
 class AndesConverter(BaseOrchestrator):
     """Convert the bundle of ``andes --output-parquet`` to QPX views."""
 
@@ -221,12 +226,13 @@ class AndesConverter(BaseOrchestrator):
             ontology_entries += field_ontology_entries(view=PSM, resolved_mappings=sources, tool_name=TOOL_NAME)
         if sdrf_path is None:
             logger.warning("No SDRF given: no sample or run view is written")
-        elif convert_sdrf_views(str(sdrf_path), output_folder, output_prefix, ontology_entries):
-            views += [SAMPLE, RUN]
+        else:
+            views += convert_sdrf_views(str(sdrf_path), output_folder, output_prefix, ontology_entries)
         # A view of an earlier conversion into this folder that this one did not write would be read with it.
         for view in {FEATURE, PG, PSM, SAMPLE, RUN}.difference(views):
             (output_folder / f"{output_prefix}.{view}.parquet").unlink(missing_ok=True)
-        self._write_ontology(output_folder, output_prefix, ontology_entries)
+        if self._write_ontology(output_folder, output_prefix, ontology_entries) is not None:
+            views.append(ONTOLOGY)
         provenance = self.provenance_records(params, views)
         self._write_provenance(output_folder, output_prefix, provenance)
         version = params.get("search_engine_version")
@@ -276,23 +282,22 @@ class AndesConverter(BaseOrchestrator):
         ids: dict[str, dict[int, int]] = {}
         views, ontology_entries = [], []
         files = [
-            (view, andes_dir / name, output_folder / f"{output_prefix}.{view}.parquet", track)
-            for view, name, track in ((FEATURE, FEATURE_FILE, True), (PG, PG_FILE, False))
-            if (andes_dir / name).is_file()
+            (view, source, output_folder / f"{output_prefix}.{view}.parquet")
+            for view, source in quantification_files(andes_dir).items()
         ]
         # andes names these files as the views of prefix "quantms", and a view replaces the directory entry of its
         # name, which must be none of the entries andes' file is reached through; the PSM links are read from the
         # source afterwards.
-        for view, source, target, _ in files:
+        for view, source, target in files:
             if os.path.lexists(target) and any(os.path.samestat(os.lstat(target), entry) for entry in _entries(source)):
                 raise ValueError(f"The {view} view would replace andes' {source}: choose another output folder or prefix")
-        for view, source, target, track in files:
+        for view, source, target in files:
             rows = _migrate_view(
                 view,
                 source,
                 target,
                 ids,
-                track=track,
+                track=view == FEATURE,
                 specificity=_feature_specificity(psms, andes_dir / PG_FILE) if view == FEATURE else None,
             )
             logger.info("Wrote %d %s rows from %s", rows, view, source.name)

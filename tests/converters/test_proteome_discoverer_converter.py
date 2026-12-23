@@ -337,6 +337,44 @@ def test_the_proteins_of_every_psm_of_a_precursor_decide_its_specificity(tmp_pat
     assert sorted(p["accession"] for p in mapping["pg_accessions"]) == ["Cont_P55555", "P12345"]
 
 
+@pytest.mark.parametrize(
+    ("representative", "second", "mapped"),
+    [
+        (("P12345; P55555", ""), ("P12345", "P12345"), ["P12345", "P55555"]),
+        (("P12345", "P12345"), ("P55555", ""), ["P12345", "P55555"]),
+        (("P12345", ""), ("P55555", ""), None),
+    ],
+    ids=["masters of the representative", "masters of another psm", "no psm lists its proteins"],
+)
+def test_the_master_proteins_of_every_psm_of_a_precursor_decide_its_specificity(tmp_path, representative, second, mapped):
+    """A master protein of another group makes the precursor shared, whichever of its PSMs names it."""
+    proteins = pd.read_csv(_proteins(tmp_path), sep="\t", dtype=str)
+    proteins = proteins[proteins["Accession"] == "P12345"]
+    other = pd.DataFrame([{"Master": "IsMasterProtein", "Protein Group IDs": "2", "Accession": "P55555"}])
+    pd.concat([proteins, other]).to_csv(tmp_path / "Proteins.txt", sep="\t", index=False)
+    psms = tmp_path / "PSMs.txt"
+    columns = ("Master Protein Accessions", "Protein Accessions")
+    rows = [
+        _psm_row(**dict(zip(columns, representative))),
+        _psm_row(**{"First Scan": "101", "q-Value": "0.01", **dict(zip(columns, second))}),
+    ]
+    pd.DataFrame(rows).to_csv(psms, sep="\t", index=False)
+    out = tmp_path / "out"
+    ProteomeDiscovererConverter(out).convert(
+        psms, tmp_path / "Proteins.txt", input_files=_input_files(tmp_path), output_prefix="pd"
+    )
+    columns = ["pg_accessions", "unique", "is_group_unique", "intensities"]
+    (row,) = pq.read_table(out / "pd.feature.parquet", columns=columns).to_pylist()
+    assert row["intensities"][0]["intensity"] == 20.0  # both spectra of 10 are the precursor's
+    assert ([p["accession"] for p in row["pg_accessions"]], row["unique"], row["is_group_unique"]) == (["P12345"], False, False)
+    pepmap = out / "pd.pepmap.parquet"
+    if mapped is None:  # master proteins alone are not every protein the peptide maps to
+        assert not pepmap.exists()
+    else:
+        (mapping,) = pq.read_table(pepmap).to_pylist()
+        assert sorted(p["accession"] for p in mapping["pg_accessions"]) == mapped
+
+
 def test_a_precursor_without_a_master_protein_has_no_specificity(tmp_path):
     """Without a master protein its group is unresolved, so neither flag is known."""
     out = _convert(tmp_path, [_psm_row(**{"Master Protein Accessions": ""})])
@@ -468,6 +506,22 @@ def test_an_sdrf_that_lists_none_of_the_runs_of_a_reporter_export_stops_the_conv
     with pytest.raises(ValueError, match=f"The SDRF lists none of the runs of the PSM export \\({_RUN}\\)"):
         _check_sdrf(sdrf, ["Abundance 126"], {_RUN})
     _check_sdrf(sdrf, ["Precursor Abundance"], {_RUN})
+
+
+def test_an_sdrf_sample_named_na_lists_its_run(tmp_path, caplog):
+    """A source name of NA is a sample, as the SDRF converter reads it: its run is listed, not missing."""
+    sdrf = _sdrf(tmp_path, ["TMT126"])
+    sdrf.write_text(sdrf.read_text().replace("s0", "NA"))
+    _check_sdrf(sdrf, ["Abundance 126"], {_RUN})
+    assert "not in the SDRF" not in caplog.text
+
+
+def test_labels_of_an_sdrf_with_the_old_data_file_column_are_checked(tmp_path):
+    """An SDRF naming its runs in ``comment[datafile]`` gets the same check of its labels."""
+    sdrf = _sdrf(tmp_path, ["TMT131C"])
+    sdrf.write_text(sdrf.read_text().replace("comment[data file]", "comment[datafile]"))
+    with pytest.raises(ValueError, match="SDRF labels TMT131C are not reporter channels"):
+        _check_sdrf(sdrf, ["Abundance 126"], {_RUN})
 
 
 @pytest.mark.parametrize("labels", [None, ["TMT126"]], ids=["no sdrf", "sdrf"])

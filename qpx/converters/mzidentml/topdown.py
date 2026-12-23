@@ -46,9 +46,10 @@ from qpx.converters.mzidentml.psm_adapter import modification_identity_param
 from qpx.converters.mzidentml.psm_records import _parse_native_id
 from qpx.converters.mzidentml.scores import _extract_scores
 from qpx.converters.mzml_spectra import MzmlPeaks
-from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
+from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step, newly_written_views, view_inodes
 from qpx.converters.ptm import AA_MASS, PROTON_MASS, build_proforma, canonical_mod_tag, unimod_mass
 from qpx.converters.utils import canonical_accession
+from qpx.core.constants import PROTEOFORM_COMPOSITION, PRSM
 from qpx.core.cv_terms import CV_PSM_QVALUE_ACCESSIONS
 from qpx.core.data import ProteoformCompositionSchema
 from qpx.core.data.identity import derive_composite_id, derive_id
@@ -641,6 +642,7 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
         """
         output_folder = Path(output_folder)
         output_folder.mkdir(parents=True, exist_ok=True)
+        earlier = view_inodes(output_folder, output_prefix)
         summaries, sections = self._write_prsms(
             mzid_path,
             output_folder,
@@ -651,6 +653,7 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
         )
         self._write_proteoforms(summaries, output_folder, output_prefix)
         self._write_runs(output_folder, output_prefix, sections)
+        written = newly_written_views(output_folder, output_prefix, earlier)
 
         software_name, software_version = (sections or {}).get("software", (None, None))
         provenance = [
@@ -660,7 +663,7 @@ class MzIdentMLTopDownConverter(BaseConverter, BaseOrchestrator):
                 tool_name=software_name or "mzidentml",
                 tool_version=software_version or __version__,
                 parameters=[{"key": "mzidentml_file", "value": str(mzid_path)}],
-                output_views=["prsm", "proteoform_composition"],
+                output_views=[view for view in (PRSM, PROTEOFORM_COMPOSITION) if view in written],
                 step_order=1,
             )
         ]

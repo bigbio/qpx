@@ -58,6 +58,15 @@ def test_update_metadata_preserves_discovered_prefix(tmp_path, monkeypatch):
     assert not (tmp_path / "quantms.run.parquet").exists()
 
 
+def test_protected_check_reads_the_old_data_file_column(tmp_path):
+    """The conversion reads ``comment[datafile]``, so a changed sample of a run is blocked there too."""
+    header = "source name\tcomment[datafile]\tcomment[label]\n"
+    old, new = tmp_path / "old.sdrf.tsv", tmp_path / "new.sdrf.tsv"
+    old.write_text(header + "S1\ta.raw\tlabel free sample\n")
+    new.write_text(header + "S2\ta.raw\tlabel free sample\n")
+    assert [warning.split(":")[0] for warning in _check_protected_changes(old, new)] == ["BLOCKED"]
+
+
 def test_protected_check_compares_sdrf_values_as_text(tmp_path):
     """Renaming source name 001 to 1 changes the sample-run-label mapping."""
     header = "source name\tcomment[data file]\tcomment[label]\n"

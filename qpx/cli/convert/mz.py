@@ -70,7 +70,10 @@ def convert_mz_cmd(
     from qpx.transforms.spectra_mapping import SpectraMappingTransform
 
     mapper = SpectraMappingTransform(mzml_directory=mzml_dir)
-    mapper.write_mz_parquet_from_dir(output, ms_levels=ms_levels)
+    try:
+        mapper.write_mz_parquet_from_dir(output, ms_levels=ms_levels)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     _describe_in_dataset(output, "mz")
 
     click.echo(f"mz conversion complete. Output: {output}")

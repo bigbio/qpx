@@ -23,7 +23,7 @@ from qpx.converters.base import resolve_columns
 from qpx.converters.columnar import BatchColumns, by_distinct, entry_lists, floats, matrix, optional_int, scan_lists, taken
 from qpx.converters.localization import localize_modifications
 from qpx.converters.mappings import get_field_mappings
-from qpx.converters.maxquant.base_adapter import MaxQuantBaseAdapter
+from qpx.converters.maxquant.base_adapter import READ_RUN_TABLE, MaxQuantBaseAdapter
 from qpx.converters.maxquant.constants import (
     MQ_LABEL_LETTERS,
     LabelMods,
@@ -37,7 +37,7 @@ from qpx.converters.maxquant.silac import multiplet_labels
 from qpx.converters.ptm import from_proforma
 from qpx.converters.utils import mq_flag_to_bool
 from qpx.core.lazy_pandas import pd
-from qpx.core.sql import sql_build, validate_identifier
+from qpx.core.sql import literal_path, sql_build, validate_identifier
 from qpx.writers.psm import PsmWriter
 
 logger = logging.getLogger(__name__)
@@ -201,12 +201,8 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
         self._spectral_data = spectral_data
         kept = f"lower(c) NOT IN ({unread})" + ("" if spectral_data else f" AND c NOT IN ({peaks})")
         self._conn.execute(
-            sql_build(
-                "CREATE TABLE msms AS SELECT COLUMNS(lambda c: $kept) "
-                "FROM read_csv_auto($1, header=true, auto_detect=true, delim='\t', null_padding=true)",
-                kept=kept,
-            ),
-            [path],
+            sql_build("CREATE TABLE msms AS SELECT COLUMNS(lambda c: $kept) FROM $table", kept=kept, table=READ_RUN_TABLE),
+            [literal_path(path)],
         )
         count = self._conn.execute("SELECT COUNT(*) FROM msms").fetchall()[0][0]
         self.logger.info(f"Loaded {count:,} MaxQuant PSM rows from msms.txt")

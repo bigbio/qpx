@@ -23,21 +23,13 @@ from typing import TYPE_CHECKING
 
 import pyarrow.parquet as pq
 
+from qpx.core.files import read_sdrf
 from qpx.transforms.utils import discover_qpx_file_prefix
 
 if TYPE_CHECKING:
     import pandas as pd
 
 logger = logging.getLogger(__name__)
-
-
-def _read_sdrf_normalized(path: str | Path) -> "pd.DataFrame":
-    """Read SDRF and normalize column names to lowercase."""
-    import pandas as pd
-
-    df = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False, na_values=[""])
-    df.columns = [c.lower().strip() for c in df.columns]
-    return df
 
 
 def _check_data_files(old: "pd.DataFrame", new: "pd.DataFrame") -> list[str]:
@@ -120,8 +112,7 @@ def _check_protected_changes(
     if old_sdrf_path is None:
         return []
 
-    old = _read_sdrf_normalized(old_sdrf_path)
-    new = _read_sdrf_normalized(new_sdrf_path)
+    old, new = read_sdrf(old_sdrf_path), read_sdrf(new_sdrf_path)
 
     warnings: list[str] = []
     warnings.extend(_check_data_files(old, new))

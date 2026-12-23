@@ -43,6 +43,8 @@ class TestFastaSequences:
             ("CONTAM_sp|P05787|K2C8_HUMAN", "CONTAM_P05787"),
             ("CONTAM_sp|CONTAM_P02768|ALBU_HUMAN", "CONTAM_P02768"),
             ("contam_sp|P60712|ACTB_BOVIN", "contam_P60712"),  # FragPipe's marker
+            ("contam_sp|CUSTOM1|NAME", "contam_CUSTOM1"),  # a custom contaminant id FragPipe writes with its marker
+            ("contam_ref|CUSTOM1|NAME", "contam_CUSTOM1"),  # of any database
         ],
     )
     def test_contaminant_reachable_by_the_bare_accession_converters_write(self, tmp_path, header, bare):
@@ -50,6 +52,16 @@ class TestFastaSequences:
         fasta = FastaSequences.from_path(_fasta(tmp_path, f">{header}\nMPEP\n"))
         assert fasta.get(bare) == "MPEP"
         assert fasta.canonical_accession(header) == fasta.canonical_accession(bare) == bare
+
+    def test_a_database_name_with_an_underscore_is_not_a_marker(self, tmp_path):
+        """Only a decoy, contaminant or entrapment marker stays on an id; ``custom_`` names the database."""
+        fasta = FastaSequences.from_path(_fasta(tmp_path, ">custom_sp|CUSTOM1|NAME\nMPEP\n"))
+        assert fasta.get("CUSTOM1") == "MPEP"
+
+    def test_a_custom_contaminant_is_not_found_by_its_unmarked_id(self, tmp_path):
+        """The unmarked id of a custom contaminant is another protein: it does not resolve to the contaminant."""
+        fasta = FastaSequences.from_path(_fasta(tmp_path, ">contam_sp|CUSTOM1|NAME\nMPEP\n"))
+        assert fasta.get("CUSTOM1") is None
 
     def test_a_contaminant_does_not_erase_its_target(self, tmp_path):
         """A contaminant copy with another sequence shares the target's accession field."""
