@@ -7,6 +7,7 @@ Provides common data-loading helpers used by both
 from __future__ import annotations
 
 import shutil
+from abc import ABC
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.spectronaut.report_layout import (
@@ -56,7 +57,7 @@ def _utf8_copy(conn, path: str) -> TempFile:
     return copy
 
 
-class SpectronautBaseAdapter(BaseConverter):
+class SpectronautBaseAdapter(BaseConverter, ABC):
     """Base adapter with Spectronaut-specific loading utilities.
 
     Subclasses inherit ``_load_spectronaut_report()`` so the logic is defined

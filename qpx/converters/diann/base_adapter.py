@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import tempfile
+from abc import ABC
 from functools import cache
 from typing import Iterator
 
@@ -400,7 +401,7 @@ def _channel_label_rows(raw_channels: list[object], declared_labels: set[str] | 
     return rows
 
 
-class DiaNNBaseAdapter(BaseConverter):
+class DiaNNBaseAdapter(BaseConverter, ABC):
     """Base adapter with DIA-NN-specific loading utilities.
 
     Subclasses inherit ``_load_diann_report()`` so the logic is defined

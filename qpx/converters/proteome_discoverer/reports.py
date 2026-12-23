@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from abc import ABC
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
@@ -50,7 +51,7 @@ def runs_by_file_id(input_files_path: str | Path) -> dict[str, str]:
     return {file_id: run_file_stem(PureWindowsPath(name).name) for file_id, name in zip(files[id_column], files["File Name"])}
 
 
-class PdPsmTable(BaseConverter):
+class PdPsmTable(BaseConverter, ABC):
     """The PSM export in DuckDB, with the columns the views need under one spelling."""
 
     _resolved: dict[str, str] = {}
