@@ -7,6 +7,7 @@ Provides common data-loading helpers used by
 from __future__ import annotations
 
 import re
+from abc import ABC
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
@@ -36,7 +37,7 @@ READ_RUN_TABLE = "read_csv_auto($1, delim='\t', header=true, auto_detect=true, n
 _REPORTER_COLUMN = re.compile(r"Reporter intensity (?:corrected )?(\d+)(?: .+)?")
 
 
-class MaxQuantBaseAdapter(BaseConverter):
+class MaxQuantBaseAdapter(BaseConverter, ABC):
     """Base adapter with MaxQuant-specific loading utilities.
 
     Subclasses inherit ``load_sdrf()`` so the SDRF loading logic is
