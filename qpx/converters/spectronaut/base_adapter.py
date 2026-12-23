@@ -144,7 +144,7 @@ class SpectronautBaseAdapter(BaseConverter):
             ``','`` or ``'.'``.
         """
         query = sql_build(
-            "SELECT $separators AS separators FROM $reader WHERE separators <> '' LIMIT 1",
+            "SELECT separators FROM (SELECT $separators AS separators FROM $reader) WHERE separators <> '' LIMIT 1",
             separators=decimal_separators_sql(header),
             reader=_TEXT_READER,
         )
