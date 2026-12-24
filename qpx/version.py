@@ -47,25 +47,38 @@ def parse_spec_version(value: str | None) -> tuple[int, int] | None:
     return (major, minor)
 
 
-# Specification 1.5 redefined feature.unique.
-_UNIQUE_REDEFINED = (1, 5)
+# Specifications 1.3 and 1.5 redefined feature.unique. These converters, by ``creator``, wrote it by the
+# definition of 1.3 in files that state an older version, and so did MaxQuant's in QPX 1.3.0. DIA-NN's did
+# from QPX 1.4.0 on, which also added the decoy flags to its identity composite: a rewrite keeps that.
+_EARLY_UNIQUE_1_3 = {b"cdap", b"openms-consensus", b"quantms", b"quantms-msstats", b"spectronaut"}
 UNIQUE_DEFINITION_FOOTER_KEY = b"qpx.unique_definition"
+
+
+def unique_definition(footer: dict[bytes, bytes]) -> bytes:
+    """The definition the ``unique`` values of a feature file follow, by the specification that introduced it."""
+    if UNIQUE_DEFINITION_FOOTER_KEY in footer:
+        return footer[UNIQUE_DEFINITION_FOOTER_KEY]
+    # Files that state no version predate 1.1.
+    version = parse_spec_version(footer.get(b"qpx_version", b"").decode()) or (1, 0)
+    if version >= (1, 5):
+        return b"1.5"
+    creator = footer.get(b"creator")
+    if creator == b"diann":
+        return b"1.3" if b"is_library_decoy" in footer.get(b"identity_composite", b"") else b"1.0"
+    early = creator in _EARLY_UNIQUE_1_3 or (creator == b"maxquant" and footer.get(b"writer_version", b"").startswith(b"1.3."))
+    return b"1.3" if early or version >= (1, 3) else b"1.0"
 
 
 def unique_definition_footer(columns: Iterable[str], footer: dict[bytes, bytes]) -> dict[bytes, bytes]:
     """The footer key to write with the rows of a file of these *columns* and *footer*, when their ``unique`` has an older definition.
 
-    A rewrite stamps the current ``qpx_version`` but keeps the values, so the key names the
-    specification whose definition they follow. Only feature files have both columns: a sample file can
-    have a ``unique`` of its SDRF.
+    A rewrite stamps the current ``qpx_version`` but keeps the values, so the key names the definition
+    they follow. Only feature files have both columns: a sample file can have a ``unique`` of its SDRF.
     """
     if not {"unique", "peptidoform"} <= set(columns):
         return {}
-    if UNIQUE_DEFINITION_FOOTER_KEY in footer:
-        return {UNIQUE_DEFINITION_FOOTER_KEY: footer[UNIQUE_DEFINITION_FOOTER_KEY]}
-    # Files that state no version predate 1.1.
-    major, minor = parse_spec_version(footer.get(b"qpx_version", b"").decode()) or (1, 0)
-    return {UNIQUE_DEFINITION_FOOTER_KEY: f"{major}.{minor}".encode()} if (major, minor) < _UNIQUE_REDEFINED else {}
+    definition = unique_definition(footer)
+    return {} if definition == b"1.5" else {UNIQUE_DEFINITION_FOOTER_KEY: definition}
 
 
 # --- File-format load guards ------------------------------------------------

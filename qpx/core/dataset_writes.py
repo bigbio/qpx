@@ -6,7 +6,7 @@ from pathlib import Path
 
 from qpx._version import __version__
 from qpx.core.parquet_io import shared_footer, table_footer
-from qpx.version import QPX_SPEC_VERSION, UNIQUE_DEFINITION_FOOTER_KEY
+from qpx.version import QPX_SPEC_VERSION
 
 
 class _DatasetWriteMixin:
@@ -114,23 +114,23 @@ class _DatasetWriteMixin:
         return Path(self.path).name
 
     @staticmethod
-    def _source_writer_options(footer: dict[bytes, bytes]) -> dict:
-        """Writer options that keep what the *footer* of a view declares, and its ids.
+    def _source_writer_options(writer_cls, data, footer: dict[bytes, bytes]) -> dict:
+        """The writer options that keep the ids of *data* and its columns outside the schema, given the *footer* of the view.
 
-        Hashing other columns than the source's composite would change every id
-        and leave ``psm.feature_id`` dangling.
+        Hashing other columns than the source's composite would change every id and leave ``psm.feature_id`` dangling.
         """
-        options: dict = {"override_provided_ids": False}
-        for key, option in (
-            (b"creator", "creator"),
-            (b"software_provider", "software_provider"),
-            (b"scan_format", "scan_format"),
-        ):
-            if key in footer:
-                options[option] = footer[key].decode()
-        if b"identity_composite" in footer:
-            options["identity_composite"] = footer[b"identity_composite"].decode().split(",")
-        return options
+        import pyarrow as pa
+
+        if isinstance(data, list):
+            columns = sorted(set().union(*data))
+        else:
+            columns = data.column_names if isinstance(data, pa.Table) else data.columns
+        composite = footer.get(b"identity_composite")
+        return {
+            "override_provided_ids": False,
+            "identity_composite": composite.decode().split(",") if composite else None,
+            "extra_columns": writer_cls.view_schema().extension_columns(columns),
+        }
 
     @classmethod
     def writer_for(cls, structure: str) -> tuple[type, str]:
@@ -183,6 +183,8 @@ class _DatasetWriteMixin:
         """
         import pyarrow as pa
 
+        from qpx.writers.base import MANTISSA_BITS_FOOTER_KEY
+
         self._require_local("save_structure")
         if structure not in self._WRITER_REGISTRY:
             raise ValueError(f"Unknown structure '{structure}'. Valid: {list(self._WRITER_REGISTRY.keys())}")
@@ -200,9 +202,12 @@ class _DatasetWriteMixin:
             )
         footer = (table_footer(data, files) if isinstance(data, pa.Table) else None) or shared_footer(files)
 
-        with writer_cls(output_path, **self._source_writer_options(footer)) as writer:
-            if UNIQUE_DEFINITION_FOOTER_KEY in footer:
-                writer.add_footer_metadata({UNIQUE_DEFINITION_FOOTER_KEY: footer[UNIQUE_DEFINITION_FOOTER_KEY]})
+        # The values may be other ones than those that were rounded, and some of all_spectra may be gone.
+        without = [MANTISSA_BITS_FOOTER_KEY]
+        if footer.get(b"spectrum_content") == b"all_spectra":
+            without.append(b"spectrum_content")
+        with writer_cls(output_path, **self._source_writer_options(writer_cls, data, footer)) as writer:
+            writer.keep_footer(footer, without)
             if isinstance(data, list) and data:
                 writer.write_batch(data)
             elif isinstance(data, list):

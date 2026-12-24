@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import hashlib
+import json
 import logging
 import re
 import uuid
@@ -16,11 +17,10 @@ import pyarrow as pa
 
 from qpx._version import __version__
 from qpx.core.data.schema import SOURCE_DATASET_COLUMN
-from qpx.core.parquet_io import file_footers, footer_kind, partition_glob
+from qpx.core.parquet_io import common_footer, file_footers, footer_kind, partition_glob
 from qpx.core.sql import literal_path, sql_build, validate_identifier
-from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
-from qpx.version import UNIQUE_DEFINITION_FOOTER_KEY, unique_definition_footer
-from qpx.writers.xic import XIC_FOOTER_KEYS
+from qpx.version import QPX_SPEC_VERSION, unique_definition_footer
+from qpx.writers.mz import ACQUISITION_START_FOOTER_KEY
 
 if TYPE_CHECKING:
     from qpx.collection import DatasetCollection
@@ -91,6 +91,21 @@ def _namespace_constant(label: str) -> int:
 def _literal(text: str) -> str:
     """A SQL string literal."""
     return "'" + text.replace("'", "''") + "'"
+
+
+def _starts_footer(starts: dict[str, str]) -> dict[bytes, bytes]:
+    return {ACQUISITION_START_FOOTER_KEY: json.dumps(starts, sort_keys=True).encode()}
+
+
+def _merged_footer(footers: list[dict[bytes, bytes]]) -> dict[bytes, bytes]:
+    """The keys that all the source *footers* state with one value, and the acquisition start of the runs of every source.
+
+    A run of several sources takes that of the first, whose rows ``dedupe-identical`` writes.
+    """
+    starts = {}
+    for footer in reversed(footers):
+        starts |= json.loads(footer.get(ACQUISITION_START_FOOTER_KEY, b"{}"))
+    return common_footer(footers) | (_starts_footer(starts) if starts else {})
 
 
 def _quoted(name: str) -> str:
@@ -402,9 +417,16 @@ class _Merge:
         files = ", ".join(map(_literal, paths))
         columns = self._columns(name, index)
         return {
-            file: footer | unique_definition_footer(columns, footer)
+            file: footer | unique_definition_footer(columns, footer) | self._namespaced_starts(footer, index)
             for file, footer in file_footers(self._conn, f"[{files}]").items()
         }
+
+    def _namespaced_starts(self, footer: dict[bytes, bytes], index: int) -> dict[bytes, bytes]:
+        """The acquisition start of each run of a source's mz *footer*, if :meth:`_namespaced_select` renames the runs."""
+        if self._on_collision != "namespace" or ACQUISITION_START_FOOTER_KEY not in footer:
+            return {}
+        starts = json.loads(footer[ACQUISITION_START_FOOTER_KEY])
+        return _starts_footer({f"{self._labels[index]}:{run}": start for run, start in starts.items()})
 
     def _output_kinds(self, name: str) -> dict[tuple, tuple[list[dict], dict[int, int]]]:
         """What each output file takes, by its :func:`footer_kind`: the footers of its files, and each source's view of them.
@@ -433,25 +455,6 @@ class _Merge:
         else:
             self._engine.register_parquet_files(f"{name}_{part}", files)
         return part
-
-    @staticmethod
-    def _keep_shared_footer(writer, name: str, footers: list[dict]) -> None:
-        """Keep the rounding, scan format, spectrum content, definition of ``unique`` and xic trace-selection keys that all
-        the source *footers* state with one value."""
-        keys = (MANTISSA_BITS_FOOTER_KEY, b"scan_format", b"spectrum_content", UNIQUE_DEFINITION_FOOTER_KEY)
-        if name == "xic":
-            keys = (*keys, *XIC_FOOTER_KEYS)
-        shared = {
-            key: footers[0][key]
-            for key in keys
-            if key in footers[0] and all(footer.get(key) == footers[0][key] for footer in footers)
-        }
-        # The scan format is also in the Arrow schema, which only the writer's own setter keeps in step.
-        scan_format = shared.pop(b"scan_format", None)
-        if scan_format:
-            writer.set_scan_format(scan_format.decode())
-        if shared:
-            writer.add_footer_metadata(shared)
 
     def _writer(self, name: str, path: Path, composite: bytes | None, extra: list[str]):
         """The view's writer with the merge's columns and a footer's identity *composite*, keeping every provided id."""
@@ -488,6 +491,23 @@ class _Merge:
             named = "; ".join(f"{self._labels[index]}: {sorted(found) or 'unmarked'}" for index, found in methods.items())
             logger.warning("pg intensity comes from different quantification methods (%s), so values are not comparable", named)
 
+    @staticmethod
+    def _warn_unmigrated(outputs: dict[str, dict]) -> None:
+        """Warn of output files that lose the rules of a migration for one of their producers: they state ``qpx``."""
+        views = [
+            name
+            for name, kinds in outputs.items()
+            for footers, _ in kinds.values()
+            if len({(footer.get(b"creator"), footer.get(b"software_provider")) for footer in footers}) > 1
+            and any(footer.get(b"qpx_version") != QPX_SPEC_VERSION.encode() for footer in footers)
+        ]
+        if views:
+            logger.warning(
+                "The merged %s hold rows of several producers, some written for an older specification. qpxc migrate "
+                "can no longer correct those for their producer: migrate each dataset first, then merge",
+                ", ".join(dict.fromkeys(views)),
+            )
+
     def _write_sources(self, name: str, sources: list[int], writers: dict[Path, tuple]) -> set[Path]:
         """Write the rows of every source to the *writers*, each given with the view it takes of a source; returns the files with rows.
 
@@ -516,15 +536,13 @@ class _Merge:
                     "pg groups, q-values, coverage and across-run quantities are computed per analysis, so they "
                     "may differ between the merged sources (docs/spec/intensities.md#scope-of-a-value)"
                 )
-        # The columns beyond the schema that the view allows: x_<namespace>_<name> extensions, any column of sample.
-        schema = self._writer_class(name).view_schema()
-        beyond = {c for i in sources for c in self._columns(name, i)} - {*schema.get_arrow_schema().names, SOURCE_COLUMN}
-        extra = sorted(beyond - schema.undeclared_columns(beyond)) + [SOURCE_COLUMN]
+        columns = {column for index in sources for column in self._columns(name, index)} - {SOURCE_COLUMN}
+        extra = sorted(self._writer_class(name).view_schema().extension_columns(columns)) + [SOURCE_COLUMN]
         with contextlib.ExitStack() as opened:
             writers = {}
             for path, ((composite, _), (footers, views)) in zip(self._paths(name, len(outputs)), outputs.items()):
                 writer = opened.enter_context(self._writer(name, path, composite, extra))
-                self._keep_shared_footer(writer, name, footers)
+                writer.keep_footer(_merged_footer(footers))
                 writers[path] = (writer, views)
             written = self._write_sources(name, sources, writers)
         # Without rows there is no new file, and one that an earlier merge wrote there would stand in for it.
@@ -673,6 +691,7 @@ class _Merge:
                 )
         outputs = {name: self._output_kinds(name) for name in views if name not in _METADATA_VIEWS}
         self._check_earlier_merge(views, outputs)
+        self._warn_unmigrated(outputs)
         self._output_dir.mkdir(parents=True, exist_ok=True)
         for name in views:
             if name == "dataset":

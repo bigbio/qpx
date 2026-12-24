@@ -273,9 +273,14 @@ with FeatureWriter("exp.feature.parquet", identity_composite=("peptidoform", "ch
   the ids the writer would derive, so that `psm.feature_id` can be filled first.
 
 `Dataset.save_structure()` replaces a view of a dataset: it writes under the
-prefix of the dataset's files, keeps the rows' ids and takes the identity composite,
-`creator`, `scan_format` and [definition of `unique`](versioning.md#unique-in-rewritten-files)
-from the existing file. A table that `pq.read_table()` read from a file of another
+prefix of the dataset's files, keeps the rows' ids and takes the identity composite
+and the keys that describe the rows from the existing file: `creator`,
+`software_provider`, `scan_format`, `spectrum_content`, `acquisition_start` of mz, the
+trace selection of xic and the
+[definition of `unique`](versioning.md#unique-in-rewritten-files). It leaves out
+`qpx.mantissa_bits`, as the new values may not be rounded, and the `all_spectra` of mz, as
+spectra may be missing. Keep the names of the runs, by which `acquisition_start` gives the times.
+A table that `pq.read_table()` read from a file of another
 dataset keeps those of that file; the table of several files has those of the first
 alone, so read files that differ in them one by one. Another `prefix` adds a file that
 is read together with the view, with a warning. It does not replace one of several files
@@ -355,11 +360,11 @@ Every QPX Parquet file includes metadata as key-value pairs stored in the Parque
 | `identity_composite` | Comma-separated producer properties used when QPX derives the row ID |
 | `identity_source` | Whether the row ID was `derived` or `provided`. See [Row Identity](identity.md) |
 | `identity_hash_version` | Hash recipe used for a derived ID. See [Row Identity](identity.md) |
-| `spectrum_content` | `all_peaks`, `matched_peaks`, or `annotated_peaks` when the producer declares what spectral arrays contain. See [PSM spectrum content](psm.md) and [PrSM spectrum content](prsm.md) |
+| `spectrum_content` | `all_peaks`, `matched_peaks`, or `annotated_peaks` when the producer declares what spectral arrays contain. See [PSM spectrum content](psm.md) and [PrSM spectrum content](prsm.md). On mz, which spectra the view holds. See [mz](mz.md) |
 | `qpx.sort_order` | Recorded relayout order, described under [Physical Layout](#physical-layout) |
 | `qpx.mantissa_bits` | Precision of [rounded measurements](#rounded-measurements) |
 | `qpx.struct_lists` | JSON declaration of [fixed struct layouts](#struct-lists) |
-| `qpx.unique_definition` | Older specification version whose definition of `feature.unique` a [rewritten file](versioning.md#unique-in-rewritten-files) keeps |
+| `qpx.unique_definition` | Older definition of `feature.unique`, `1.0` or `1.3`, that a [rewritten file](versioning.md#unique-in-rewritten-files) keeps |
 | `creator` | Tool whose output the data was converted from (e.g. `maxquant`, `diann`) |
 | `file_type` | QPX view type (e.g., `psm_file`, `feature_file`, `pg_file`) |
 | `creation_date` | ISO 8601 date when the file was created |

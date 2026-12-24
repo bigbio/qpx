@@ -75,8 +75,12 @@ def test_psm_and_pepmap_accessions_are_normalized_and_a_pg_file_keeps_its_ids(tm
 
     pg = tmp_path / "x.pg.parquet"
     with PgWriter(pg) as writer:
-        writer.write_batch([make_pg_record(anchor_protein="sp|P04637|P53_HUMAN", pg_accessions=["sp|P04637|P53_HUMAN"])])
+        header = "sp|P04637|P53_HUMAN"
+        peptides = [{"protein_name": header, "peptide_count": 2}]
+        writer.write_batch([{**make_pg_record(anchor_protein=header, pg_accessions=[header]), "peptides": peptides}])
     normalize_parquet(pg, tmp_path / "out.pg.parquet")
+    (row,) = pq.read_table(tmp_path / "out.pg.parquet").to_pylist()
+    assert (row["pg_accessions"], row["peptides"]) == (["P04637"], [{"protein_name": "P04637", "peptide_count": 2}])
     assert pq.read_metadata(tmp_path / "out.pg.parquet").metadata[b"identity_source"] == b"provided"
     assert pq.read_table(tmp_path / "out.pg.parquet").column("pg_id").to_pylist() == pq.read_table(pg).column("pg_id").to_pylist()
 

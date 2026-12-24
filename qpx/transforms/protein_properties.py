@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import gzip
 import logging
-import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,7 +29,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from qpx.converters.utils import DECOY_AFFIXES, DECOY_SUFFIX, accession_key
+from qpx.converters.utils import DECOY_PREFIX, DECOY_SUFFIX, accession_key
 from qpx.core.files import sha256_file
 from qpx.core.parquet_io import local_parquet_files
 from qpx.core.protein_annotation import write_protein_view
@@ -46,7 +45,6 @@ logger = logging.getLogger(__name__)
 
 # Union of the decoy conventions used across qpx converters and quantms databases.
 _DECOY_PREFIXES = ("DECOY", "REV_", "RANDOM_", "XXX_")
-_DECOY_PREFIX = re.compile(rf"^(?:{DECOY_AFFIXES})_*", re.IGNORECASE)
 
 
 def _is_decoy_identifier(identifier: str) -> bool:
@@ -70,7 +68,7 @@ def _database_decoy_affix(identifiers) -> tuple[str, bool] | None:
     for identifier in identifiers:
         total += 1
         lower = identifier.lower()
-        for is_prefix, pattern in ((True, _DECOY_PREFIX), (False, DECOY_SUFFIX)):
+        for is_prefix, pattern in ((True, DECOY_PREFIX), (False, DECOY_SUFFIX)):
             found = pattern.search(lower)
             if found:
                 counts[found.group(0), is_prefix] += 1
@@ -481,9 +479,7 @@ def _fill_feature_table(table: pa.Table, fasta: FastaSequences, report: ProteinP
     return table.set_column(index, table.schema.field(index), positions)
 
 
-def _provenance_step(
-    report: ProteinPropertiesReport, fasta_path: Path, views: list[str], step_order: int, fasta_uri: str | None = None
-) -> dict:
+def _provenance_step(report: ProteinPropertiesReport, fasta_path: Path, views: list[str], fasta_uri: str | None = None) -> dict:
     from qpx._version import __version__
 
     parameters = {
@@ -498,7 +494,6 @@ def _provenance_step(
         "feature_rows_without_match": report.feature_rows_without_match,
     }
     return {
-        "step_order": step_order,
         "step_category": "annotation",
         "step_name": "protein_properties_from_fasta",
         "tool_name": "qpx",
@@ -506,15 +501,6 @@ def _provenance_step(
         "parameters": [{"key": key, "value": str(value)} for key, value in parameters.items()],
         "output_views": views,
     }
-
-
-def _write_provenance(source: Path | None, destination: Path, step: dict) -> None:
-    from qpx.writers.provenance import ProvenanceWriter
-
-    steps = pq.read_table(source).to_pylist() if source is not None and source.is_file() else []
-    step["step_order"] = max((s.get("step_order") or 0 for s in steps), default=0) + 1
-    with ProvenanceWriter(destination, creator="qpx") as writer:
-        writer.write_batch([*steps, step])
 
 
 def annotate_protein_properties(
@@ -532,6 +518,8 @@ def annotate_protein_properties(
     has no flat file of is read from the partitioned ``<view>/`` directory, unless
     ``partitioned`` is false: that directory names no dataset.
     """
+    from qpx.writers.provenance import append_provenance_step
+
     dataset_dir, staging, fasta_path = Path(dataset_dir), Path(staging), Path(fasta_path)
     fasta = FastaSequences.from_path(fasta_path)
     report = ProteinPropertiesReport(fasta_entries=fasta.entries, fasta_decoy_entries=fasta.decoy_entries)
@@ -563,9 +551,8 @@ def annotate_protein_properties(
             written.append(f"{prefix}.protein.parquet")
             views.append("protein")
         provenance = dataset_dir / f"{prefix}.provenance.parquet"
-        name = provenance.name
-        _write_provenance(provenance, staging / name, _provenance_step(report, fasta_path, views, 0, fasta_uri))
-        written.append(name)
+        append_provenance_step(provenance, staging / provenance.name, _provenance_step(report, fasta_path, views, fasta_uri))
+        written.append(provenance.name)
 
     match_rate = report.pg_match_rate
     if match_rate is not None and match_rate < 0.5:

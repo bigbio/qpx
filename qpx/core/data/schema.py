@@ -535,6 +535,12 @@ class ViewSchema:
         known = {*self.get_arrow_schema().names, SOURCE_DATASET_COLUMN}
         return {name for name in names if name not in known and not name.startswith(EXTENSION_COLUMN_PREFIX)}
 
+    def extension_columns(self, names) -> list[str]:
+        """Those of *names* outside the schema that a file of the view may have, each once, in their order."""
+        names = dict.fromkeys(names)
+        left_out = {*self.get_arrow_schema().names, *self.undeclared_columns(names)}
+        return [name for name in names if name not in left_out]
+
     def get_extended_arrow_schema(self, extra_column_names: list[str]) -> pa.Schema:
         """Return the base schema extended with additional string columns.
 

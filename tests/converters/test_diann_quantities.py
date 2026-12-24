@@ -182,6 +182,16 @@ def test_plexdia_representative_channel_is_deterministic(tmp_path):
     assert tied_rt == [pytest.approx(600.0)] * 2
     assert heavy["rt"] == pytest.approx(624.0)
     assert heavy["observed_mz"] == pytest.approx(_MTRAQ_MZ + 0.0023, abs=1e-4)
+    assert heavy["mass_error_ppm"] == pytest.approx(0.0023 / _MTRAQ_MZ * 1e6, abs=0.1)
+
+
+def test_a_plexdia_multiplet_without_its_lightest_partner_has_no_mass_error(tmp_path):
+    """Its peptidoform and calculated m/z are those of the lightest partner, its observed m/z that of a heavier one."""
+    [feature] = _features(tmp_path, _mtraq_rows()[1:], _sdrf(tmp_path, ["MTRAQ0", "MTRAQ4", "MTRAQ8"]))
+
+    assert feature["calculated_mz"] == pytest.approx(_MTRAQ_MZ)
+    assert feature["observed_mz"] == pytest.approx(_MTRAQ_MZ + 2.0035497 + 0.0023, abs=1e-4)
+    assert feature["mass_error_ppm"] is None
 
 
 def test_plexdia_pg_keeps_each_channels_scores_without_a_matrix(tmp_path):

@@ -322,7 +322,7 @@ def test_quoted_comma_after_csv_sniff_sample_is_parsed(tmp_path):
 
 
 def test_tmt_channels_collapse_without_merging_locations(tmp_path):
-    """TMT channel rows collapse per scan/RT while distinct Features remain separate."""
+    """TMT channel rows collapse per scan/RT while distinct Features remain separate, and an empty channel, 0 in MSstats, is null."""
     sdrf = tmp_path / "tmt.sdrf.tsv"
     msstats = tmp_path / "tmt_msstats_in.csv"
     output = tmp_path / "output"
@@ -339,7 +339,7 @@ def test_tmt_channels_collapse_without_merging_locations(tmp_path):
                     "Channel": channel,
                     "RetentionTime": rt,
                     "Run": 1,
-                    "Intensity": scan * 100 + channel,
+                    "Intensity": 0 if (scan, channel) == (1, 6) else scan * 100 + channel,
                     "Reference": f"plex.mzML_controllerType=0 controllerNumber=1 scan={scan}",
                 }
             )
@@ -359,7 +359,8 @@ def test_tmt_channels_collapse_without_merging_locations(tmp_path):
         _TMT6_LABELS,
         _TMT6_LABELS,
     ]
-    assert sum(entry["intensity"] for values in intensities for entry in values) == sum(row["Intensity"] for row in rows)
+    assert [entry["intensity"] or 0 for values in intensities for entry in values] == [row["Intensity"] for row in rows]
+    assert intensities[0][-1]["intensity"] is None
 
 
 @pytest.mark.parametrize("reference", ["run2.mzML", " run2.mzML", "C:\\data\\run2.mzML", "/data/run2.raw"])

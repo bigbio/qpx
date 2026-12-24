@@ -51,6 +51,7 @@ def is_contaminant_accession(accession) -> bool:
 
 # The decoy affixes OpenMS recognises (DecoyHelper): a prefix with any underscores after it, or a suffix after one.
 DECOY_AFFIXES = "decoy|dec|reversed|reverse|rev|__id_decoy|xxx|shuffled|shuffle|pseudo|random"
+DECOY_PREFIX = re.compile(rf"^(?:{DECOY_AFFIXES})_*", re.IGNORECASE)
 DECOY_SUFFIX = re.compile(rf"_(?:{DECOY_AFFIXES})$", re.IGNORECASE)
 # The marker a search engine puts before or after the accession of a decoy (XXX_P12345, P12345-DECOY).
 DECOY_MARKER = re.compile(rf"^(?:{DECOY_AFFIXES})_|[-_](?:{DECOY_AFFIXES})$", re.IGNORECASE)

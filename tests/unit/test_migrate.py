@@ -9,6 +9,7 @@ from click.testing import CliRunner
 from qpx.cli.main import qpx_main
 from qpx.converters.diann.feature_adapter import _FEATURE_IDENTITY_COMPOSITE
 from qpx.core.data.identity import derive_composite_id
+from qpx.transforms.accession_normalizer import normalize_parquet
 from qpx.transforms.migrate import migrate_dataset
 from qpx.version import QPX_SPEC_VERSION
 from qpx.writers import ProteoformWriter, PsmWriter, SiteWriter
@@ -89,7 +90,7 @@ def test_a_pre_1_1_pg_is_flattened_and_gets_its_ids(old_dataset, tmp_path):
     ]
     assert all(row["grouped_runs"] == [RUN] for row in rows)
     assert rows[1]["additional_intensities"] == [
-        {"label": "TMT127N", "intensities": [{"intensity_name": "lfq", "intensity_value": 4.0}]}
+        {"label": "TMT127N", "intensities": [{"intensity_name": "maxlfq", "intensity_value": 4.0}]}
     ]
     assert rows[0]["pg_id"] == derive_composite_id(rows[0], ("pg_accessions", "grouped_runs", "label"))
     assert pq.read_schema(out / "old.pg.parquet").metadata[b"qpx_version"] == QPX_SPEC_VERSION.encode()
@@ -126,7 +127,7 @@ def _diann_migration_features(tmp_path):
         ("PEPTIDEK", True): "^PEPTIDEK",
         ("MEPSMK", True): "^[UNIMOD:1]MEPSM[UNIMOD:35]K",
     }
-    fields = ("sequence", "charge", "run_file_name", "is_decoy", "scan")
+    fields = ("sequence", "charge", "run_file_name", "is_decoy", "scan", "calculated_mz", "observed_mz")
     legacy = [
         {**{name: row[name] for name in fields}, "peptidoform": old_peptidoforms[row["sequence"], row["is_decoy"]]}
         for row in expected
@@ -208,6 +209,70 @@ def test_labels_of_runs_become_canonical_and_only_views_are_rewritten(old_datase
     assert pq.read_table(out / "old.run.parquet").to_pylist()[0]["samples"][0]["label"] == "TMT126"
     assert (out / "old.sdrf.tsv").exists()
     assert not (out / "old.h5mu").exists()
+
+
+def test_a_blank_sdrf_cell_is_no_modification_of_a_run(old_dataset, tmp_path):
+    """QPX before 1.1.6 wrote each blank modification parameter of the SDRF as one without a name."""
+    fixed = {"accession": "UNIMOD:4", "name": "Carbamidomethyl", "fixed": True, "position": None, "target_amino_acid": "C"}
+    blank = {"accession": "", "name": "", "fixed": False, "position": None, "target_amino_acid": None}
+    (run,) = pq.read_table(old_dataset / "old.run.parquet").to_pylist()
+    rows = [{**run, "modification_parameters": given} for given in ([fixed, blank, blank], [blank])]
+    _write(old_dataset / "old.run.parquet", rows)
+    out = tmp_path / "new"
+    migrate_dataset(old_dataset, out)
+
+    parameters = pq.read_table(out / "old.run.parquet").column("modification_parameters").to_pylist()
+    assert parameters == [[{**fixed, "mass_delta": None}], None]
+
+
+SPECTRUM = {
+    "ms_level": 2,
+    "centroid": True,
+    "scan_start_time": 1.5,
+    "ion_injection_time": 12.5,
+    "total_ion_current": 9.0,
+    "mz": [100.0],
+    "intensity": [9.0],
+}
+
+
+def _migrated_spectra(source, target, rows):
+    _write(source / "old.mz.parquet", [{**SPECTRUM, **row} for row in rows])
+    migrate_dataset(source, target)
+    return pq.read_table(target / "old.mz.parquet").to_pylist()
+
+
+def test_a_spectrum_without_an_injection_time_has_none(old_dataset, tmp_path):
+    """QPX before 1.2.0 wrote 0 where the file names no ion injection time."""
+    times = {1: 0.0, 2: 12.5}
+    old = [{"id": f"run1:scan={scan}", "scan": scan, "ion_injection_time": time} for scan, time in times.items()]
+    rows = _migrated_spectra(old_dataset, tmp_path / "new", old)
+    assert [(row["scan"], row["ion_injection_time"]) for row in rows] == [([1], None), ([2], 12.5)]
+
+
+@pytest.mark.parametrize(
+    ("native_id", "scan", "expected"),
+    [
+        ("controllerType=0 controllerNumber=1 scan=7", 7, [7]),
+        ("frame=120 scan=475", 475, [120, 475]),
+        ("sample=1 period=1 cycle=2740 experiment=10", None, [1, 1, 2740, 10]),
+        ("spectrum=5", None, [5]),
+        ("spectrum five", 5, [5]),
+        ("spectrum five", None, None),
+    ],
+)
+def test_the_scan_of_a_spectrum_has_every_number_of_its_native_id(old_dataset, tmp_path, native_id, scan, expected):
+    """QPX before 1.1.6 wrote only the number after ``scan=``."""
+    # A second row keeps the column of integers, as those files have it.
+    rows = [{"id": f"run1:{native_id}", "scan": scan}, {"id": "run1:scan=1", "scan": 1}]
+    (row, _) = _migrated_spectra(old_dataset, tmp_path / "new", [{"run_file_name": "run1", **row} for row in rows])
+    assert (row["run_file_name"], row["scan"]) == ("run1", expected)
+
+
+@pytest.mark.parametrize(("spectrum", "run"), [("run1:scan=7", "run1"), ("scan=7", None)])
+def test_a_spectrum_of_qpx_1_0_takes_the_run_and_scan_of_its_id(old_dataset, tmp_path, spectrum, run):
+    (row,) = _migrated_spectra(old_dataset, tmp_path / "new", [{"id": spectrum}])
+    assert (row["run_file_name"], row["scan"]) == (run, [7])
 
 
 def test_a_psm_follows_the_new_feature_id(old_dataset, tmp_path):
@@ -378,9 +443,6 @@ def test_the_command_refuses_an_existing_folder(old_dataset, tmp_path):
 
 
 def test_a_partitioned_view_is_refused_before_anything_is_written(old_dataset, tmp_path):
-    from qpx.writers import PsmWriter
-    from tests.conftest import make_psm_record
-
     PsmWriter.write_partitioned(pa.Table.from_pylist([make_psm_record()]), old_dataset / "psm")
     out = tmp_path / "new"
 
@@ -419,6 +481,7 @@ def test_accessions_and_modifications_take_the_converters_spelling(tmp_path):
     )
     _write(source / "old.feature.parquet", [feature], creator=b"quantms-msstats")
     pg = make_pg_record(anchor_protein=header, pg_accessions=[header, "REV__sp|Q00402|NUM1_YEAST"])
+    pg["peptides"] = [{"protein_name": name, "peptide_count": 2} for name in pg["pg_accessions"]]
     _write(source / "old.pg.parquet", [pg], creator=b"quantms")
     out = tmp_path / "new"
     migrate_dataset(source, out)
@@ -433,31 +496,143 @@ def test_accessions_and_modifications_take_the_converters_spelling(tmp_path):
     ]
     group = pq.read_table(out / "old.pg.parquet").to_pylist()[0]
     assert (group["anchor_protein"], group["pg_accessions"]) == (PROTEIN, [PROTEIN, "REV__Q00402"])
+    assert [entry["protein_name"] for entry in group["peptides"]] == group["pg_accessions"]
     assert group["pg_names"] == ["TEST_HUMAN", "NUM1_YEAST"]
     assert group["pg_id"] == derive_composite_id(group, _composite(out / "old.pg.parquet"))
 
 
-@pytest.mark.parametrize(("spec", "measured"), [(b"1.2", False), (b"1.3", True)])
-def test_a_diann_feature_takes_the_current_intensity_names_and_measured_mz(tmp_path, spec, measured):
-    """Before 1.3 a DIA-NN observed_mz was the theoretical Precursor.Mz; 1.3 renamed two intensities."""
+def test_a_diann_feature_takes_the_current_intensity_names(tmp_path):
+    """Specification 1.3 renamed two intensities."""
     source = tmp_path / "old"
     source.mkdir()
     names = [("maxlfq", 3.0), ("precursor_normalised", 2.0), ("ms1_area", 1.0)]
     feature = _lfq_feature(
-        mass_error_ppm=0.01,
         additional_intensities=[
             {"label": "LFQ", "intensities": [{"intensity_name": name, "intensity_value": value} for name, value in names]}
         ],
     )
-    _write(source / "old.feature.parquet", [feature], extra_metadata={b"qpx_version": spec})
+    _write(source / "old.feature.parquet", [feature], extra_metadata={b"qpx_version": b"1.2"})
     out = tmp_path / "new"
     migrate_dataset(source, out)
 
     row = pq.read_table(out / "old.feature.parquet").to_pylist()[0]
     entries = row["additional_intensities"][0]["intensities"]
     assert [entry["intensity_name"] for entry in entries] == ["pg_maxlfq", "normalize_intensity", "ms1_area"]
-    expected = (pytest.approx(450.26), pytest.approx(0.01)) if measured else (None, None)
-    assert (row["observed_mz"], row["mass_error_ppm"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("times", "expected"),
+    [
+        ({"rt": 120.0, "rt_start": 118.0}, (None, 120.0)),
+        ({"rt": 90.0, "rt_start": 118.0, "rt_aligned": 120.0}, (90.0, 120.0)),
+        # Of a report without calibrated times.
+        ({"rt": 90.0}, (90.0, None)),
+    ],
+)
+def test_the_calibrated_time_of_a_maxquant_feature_is_its_rt_aligned(tmp_path, times, expected):
+    """QPX before 1.4.0 wrote it as rt, and the raw time nowhere."""
+    source = tmp_path / "old"
+    source.mkdir()
+    feature = {**_lfq_feature(), "rt": None, "rt_start": None, "rt_aligned": None, **times}
+    _write(source / "old.feature.parquet", [feature], creator=b"maxquant", extra_metadata={b"qpx_version": b"1.4"})
+    migrate_dataset(source, tmp_path / "new")
+    migrate_dataset(tmp_path / "new", tmp_path / "again")
+    for folder in ("new", "again"):
+        (row,) = pq.read_table(tmp_path / folder / "old.feature.parquet", columns=["rt", "rt_aligned"]).to_pylist()
+        assert (row["rt"], row["rt_aligned"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("creator", "old", "new"),
+    [
+        (b"maxquant", {"rt": "Calibrated retention time"}, {"rt": None, "rt_aligned": "Calibrated retention time"}),
+        # Of a merge with a dataset of QPX 1.4.0.
+        (
+            b"maxquant",
+            {"rt": "Calibrated retention time;Retention time", "rt_aligned": "Calibrated retention time"},
+            {"rt": "Retention time", "rt_aligned": "Calibrated retention time"},
+        ),
+        (b"maxquant", {"rt": "Retention time"}, {"rt": "Retention time"}),
+        (b"qpx", {"rt": "Calibrated retention time"}, {"rt": "Calibrated retention time"}),
+    ],
+)
+def test_the_ontology_names_the_calibrated_time_as_the_source_of_rt_aligned(tmp_path, creator, old, new):
+    source = tmp_path / "old"
+    source.mkdir()
+    _write(source / "old.feature.parquet", [_lfq_feature()], creator=creator, extra_metadata={b"qpx_version": b"1.2"})
+    rows = [_ontology_row(field, "feature", source=column, tool="MaxQuant") for field, column in old.items()]
+    _write(source / "old.ontology.parquet", rows)
+    migrate_dataset(source, tmp_path / "new")
+    rows = pq.read_table(tmp_path / "new" / "old.ontology.parquet").to_pylist()
+    times = {row["field_name"]: row for row in rows if row["field_name"] in ("rt", "rt_aligned")}
+    assert {field: row["source_column_name"] for field, row in times.items()} == new
+    assert times["rt"]["ontology_accession"] == "MS:1000894"
+    assert all(row["ontology_accession"] is None for field, row in times.items() if field == "rt_aligned")
+
+
+@pytest.mark.parametrize(
+    ("view", "old", "new"),
+    [
+        # Of Spectronaut by QPX before 1.4.0 and of MaxQuant.
+        (
+            "pg",
+            {"qvalue": ("PG.Qvalue", "Spectronaut"), "global_qvalue": ("Q-value", "MaxQuant")},
+            {"global_qvalue": ("PG.Qvalue;Q-value", "MaxQuant;Spectronaut")},
+        ),
+        # Of Spectronaut and of DIA-NN by QPX before 1.1.2.
+        (
+            "pg",
+            {"qvalue": ("PG.Q.Value;PG.Qvalue", "DIA-NN;Spectronaut"), "global_qvalue": ("Global.PG.Q.Value", "DIA-NN")},
+            {"global_qvalue": ("Global.PG.Q.Value;PG.Qvalue", "DIA-NN;Spectronaut")},
+        ),
+        # Of MaxQuant by QPX 1.3.0 and 1.4.0, and of Spectronaut.
+        (
+            "feature",
+            {
+                "rt": ("Calibrated retention time;EG.ApexRT;Retention time", "MaxQuant;Spectronaut"),
+                "rt_aligned": ("Calibrated retention time", "MaxQuant"),
+            },
+            {
+                "rt": ("EG.ApexRT;Retention time", "MaxQuant;Spectronaut"),
+                "rt_aligned": ("Calibrated retention time", "MaxQuant;Spectronaut"),
+            },
+        ),
+        # Of Spectronaut by QPX before 1.4.0, whose score qvalue moves, and of DIA-NN since QPX 1.1.3.
+        (
+            "feature",
+            {"qvalue": ("EG.Qvalue", "Spectronaut"), "precursor_qvalue": ("Q.Value", "DIA-NN")},
+            {"precursor_qvalue": ("EG.Qvalue;Q.Value", "DIA-NN;Spectronaut")},
+        ),
+    ],
+    ids=["global-qvalue", "joined-columns", "rt-aligned", "moved-score"],
+)
+def test_the_ontology_of_a_merge_has_one_row_for_a_field_under_two_names(tmp_path, view, old, new):
+    source = tmp_path / "old"
+    source.mkdir()
+    row = _lfq_feature() if view == "feature" else {**make_pg_record(anchor_protein=PROTEIN), "global_qvalue": 0.001}
+    for number, creator in enumerate((b"maxquant", b"spectronaut"), 1):
+        _write(source / f"old-{number}.{view}.parquet", [row], creator=creator, extra_metadata={b"qpx_version": b"1.2"})
+    rows = [_ontology_row(field, view, source=column, tool=tool) for field, (column, tool) in old.items()]
+    _write(source / "old.ontology.parquet", rows)
+    migrate_dataset(source, tmp_path / "new")
+    rows = [row for row in pq.read_table(tmp_path / "new" / "old.ontology.parquet").to_pylist() if row["source_column_name"]]
+    assert {row["field_name"]: (row["source_column_name"], row["source_tool"]) for row in rows} == new
+
+
+@pytest.mark.parametrize(("old", "new"), [("TMT10-126", "TMT126"), ("TMT18-131C", "TMT131C"), ("precursor_area", "LFQ")])
+def test_a_cdap_label_becomes_canonical(tmp_path, old, new):
+    """Before QPX 1.4.0 CDAP datasets kept the names of its report columns as labels."""
+    source = tmp_path / "old"
+    source.mkdir()
+    feature = _lfq_feature(intensities=[{"label": old, "intensity": 10.0}])
+    _write(source / "old.feature.parquet", [feature], creator=b"cdap", extra_metadata={b"qpx_version": b"1.2"})
+    run = {"run_accession": RUN, "run_file_name": RUN, "samples": [{"sample_accession": "S1", "label": old}]}
+    _write(source / "old.run.parquet", [run], creator=b"cdap", extra_metadata={b"qpx_version": b"1.2"})
+    out = tmp_path / "new"
+    migrate_dataset(source, out)
+
+    (feature,), (run,) = (pq.read_table(out / f"old.{view}.parquet").to_pylist() for view in ("feature", "run"))
+    assert [entry["label"] for entry in (*feature["intensities"], *run["samples"])] == [new, new]
 
 
 @pytest.mark.parametrize(("creator", "name"), [(b"diann", "irt"), (b"spectronaut", "empirical_irt")])
@@ -553,15 +728,20 @@ def test_a_diann_pg_drops_the_score_repeating_its_pg_qvalue(tmp_path, name, spec
     assert names == {PROTEIN: ["pg_pep"], "Q1": [name, "pg_pep"]}
 
 
-def test_a_diann_1_0_2_feature_moves_the_score_qvalue_to_precursor_qvalue(tmp_path):
-    """Writer 1.0.2 kept DIA-NN's Q.Value as the score qvalue, with the PSM-level term in the ontology view."""
+@pytest.mark.parametrize("filled", [{}, {"precursor_qvalue": 0.004}], ids=["converted", "rewritten"])
+def test_a_diann_1_0_2_feature_moves_the_score_qvalue_to_precursor_qvalue(tmp_path, filled):
+    """Writer 1.0.2 kept DIA-NN's Q.Value as the score qvalue, with the PSM-level term in the ontology view.
+
+    A rewrite through a writer fills the column and keeps the score.
+    """
     source = tmp_path / "old"
     source.mkdir()
     scores = [
         {"score_name": "qvalue", "score_value": 0.004, "higher_better": False},
         {"score_name": "diann_evidence", "score_value": 1.5, "higher_better": True},
     ]
-    _write(source / "old.feature.parquet", [_lfq_feature(additional_scores=scores)], extra_metadata={b"qpx_version": b"1.0.2"})
+    feature = {**_lfq_feature(additional_scores=scores), **filled}
+    _write(source / "old.feature.parquet", [feature], extra_metadata={b"qpx_version": b"1.0.2"})
     _write(
         source / "old.ontology.parquet",
         [_ontology_row("qvalue", "feature", "PSM-level q-value", "MS:1002354", "Q.Value", "DIA-NN")],
@@ -613,18 +793,99 @@ def test_the_column_row_takes_the_source_of_a_moved_score(tmp_path, moved):
         assert sources["pg_qvalue", "pg"] == (None, None)
 
 
-def test_a_quantms_pg_coverage_becomes_a_percentage_once(tmp_path):
-    """The quantms converter of QPX 1.0 wrote the mzTab fraction, 0 for none; a migrated file keeps its percentage.
+@pytest.mark.parametrize("pg_row", ["qvalue", "pg_qvalue"], ids=["converted", "migrated by QPX 1.4.0"])
+def test_the_ontology_names_the_column_of_each_spectronaut_qvalue(tmp_path, pg_row):
+    """The score qvalue of Spectronaut moves on feature only: PG.Qvalue is the global q-value of a protein group."""
+    source = tmp_path / "old"
+    source.mkdir()
+    footer = {"creator": b"spectronaut", "extra_metadata": {b"qpx_version": b"1.2"}}
+    qvalues = {"qvalue": 0.004, "pg_qvalue": 0.001}
+    scores = [{"score_name": name, "score_value": value, "higher_better": False} for name, value in qvalues.items()]
+    pg = {**make_pg_record(anchor_protein=PROTEIN), "pg_qvalue": 0.01, "global_qvalue": 0.001}
+    _write(source / "old.feature.parquet", [_lfq_feature(additional_scores=scores)], **footer)
+    _write(source / "old.pg.parquet", [pg], **footer)
+    named = (("qvalue", "feature", "EG.Qvalue"), ("pg_qvalue", "feature", "PG.Qvalue"), (pg_row, "pg", "PG.Qvalue"))
+    rows = [_ontology_row(field, view, source=name, tool="x") for field, view, name in named]
+    _write(source / "old.ontology.parquet", [*rows, _ontology_row("global_qvalue", "pg")])
+    migrate_dataset(source, tmp_path / "new")
+    rows = pq.read_table(tmp_path / "new" / "old.ontology.parquet").to_pylist()
+    sources = {(row["view"], row["field_name"]): row["source_column_name"] for row in rows}
+    assert (sources["feature", "precursor_qvalue"], sources["feature", "pg_qvalue"]) == ("EG.Qvalue", "PG.Qvalue")
+    assert (sources["pg", "global_qvalue"], sources["pg", "pg_qvalue"]) == ("PG.Qvalue", None)
 
-    A value above 1 is a percent protein-properties filled in.
+
+@pytest.mark.parametrize(
+    ("column", "values", "scored", "expected"),
+    [
+        ("Protein Probability", (0.0013, 0.0), False, [(None, [0.9987]), (None, [1.0])]),
+        # QPX before 1.1.2 wrote the probability itself.
+        ("Protein Probability", (0.9987, 1.0), False, [(None, [0.9987]), (None, [1.0])]),
+        # Development versions before QPX 1.4.0 wrote the score as well.
+        ("Protein Probability", (0.0013, 0.0), True, [(None, [0.9987]), (None, [1.0])]),
+        ("Protein FDR", (0.0013, 0.0), False, [(0.0013, []), (0.0, [])]),
+    ],
+)
+def test_a_fragpipe_probability_becomes_a_score(tmp_path, column, values, scored, expected):
+    """QPX before 1.4.0 wrote it, or 1 minus it, as the pg_qvalue of a report without a column of q-values."""
+    source = tmp_path / "old"
+    source.mkdir()
+    rows = [{**make_pg_record(anchor_protein=name), "pg_qvalue": value} for name, value in zip(("P1", "P2"), values)]
+    for row, (_, probabilities) in zip(rows if scored else [], expected):
+        row["additional_scores"] = [
+            {"score_name": "protein_probability", "score_value": value, "higher_better": True} for value in probabilities
+        ]
+    _write(source / "old.pg.parquet", rows, creator=b"fragpipe")
+    _write(source / "old.ontology.parquet", [_ontology_row("pg_qvalue", "pg", source=column, tool="FragPipe")])
+    migrate_dataset(source, tmp_path / "new")
+    migrate_dataset(tmp_path / "new", tmp_path / "again")
+
+    for folder in (tmp_path / "new", tmp_path / "again"):
+        rows = pq.read_table(folder / "old.pg.parquet").to_pylist()
+        assert [(row["pg_qvalue"], [s["score_value"] for s in row["additional_scores"] or []]) for row in rows] == expected
+        (named,) = [
+            row["field_name"]
+            for row in pq.read_table(folder / "old.ontology.parquet").to_pylist()
+            if row["source_column_name"] == column
+        ]
+        assert named == ("pg_qvalue" if column == "Protein FDR" else "protein_probability")
+
+
+@pytest.mark.parametrize("creator", [b"fragpipe", b"spectronaut"])
+@pytest.mark.parametrize(("unique", "kept"), [((0, 0), False), ((0, 2), True)])
+def test_unique_peptides_that_a_report_does_not_tell_are_no_count(tmp_path, creator, unique, kept):
+    """Older conversions wrote 0 for every group of a report without a column of them; ``peptides`` has the total too."""
+    source = tmp_path / "old"
+    source.mkdir()
+    counts = [{"unique_sequences": count, "total_sequences": 9} for count in unique]
+    rows = [{**make_pg_record(anchor_protein=name), "peptide_counts": count} for name, count in zip(("P1", "P2"), counts)]
+    _write(source / "old.pg.parquet", rows, creator=creator)
+    migrate_dataset(source, tmp_path / "new")
+
+    migrated = pq.read_table(tmp_path / "new" / "old.pg.parquet").to_pylist()
+    assert [row["peptide_counts"] for row in migrated] == (counts if kept else [None, None])
+    assert [row["peptides"] for row in migrated] == [row["peptides"] for row in rows]
+
+
+@pytest.mark.parametrize("rewritten", [False, True], ids=["converted", "rewritten"])
+def test_a_quantms_pg_coverage_becomes_a_percentage_once(tmp_path, rewritten):
+    """The quantms converter of QPX 1.0 wrote the mzTab fraction, 0 for none, as a score too; a migrated file keeps its percentage.
+
+    A value above 1, or without the score as protein-properties fills it in, is a percentage. A rewrite states a newer
+    specification.
     """
     source = tmp_path / "old"
     source.mkdir()
+    converted = ((PROTEIN, 0.25), ("Q1", 0.0), ("Q4", 45.0))
     rows = [
-        {**make_pg_record(anchor_protein=anchor), "sequence_coverage": value}
-        for anchor, value in ((PROTEIN, 0.25), ("Q1", 0.0), ("Q2", None), ("Q3", 45.0))
+        {**make_pg_record(anchor_protein=anchor), "sequence_coverage": value, "additional_scores": None}
+        for anchor, value in (*converted, ("Q2", None), ("Q3", 45.0), ("sp|Q00402|NUM1_YEAST", 0.5))
     ]
+    for row, (_, value) in zip(rows, converted):
+        row["additional_scores"] = [{"score_name": "sequence_coverage_percent", "score_value": value, "higher_better": True}]
     _write(source / "old.pg.parquet", rows, creator=b"quantms")
+    if rewritten:
+        normalize_parquet(source / "old.pg.parquet", source / "old.pg.parquet")
+        assert pq.read_metadata(source / "old.pg.parquet").metadata[b"qpx_version"].decode() == QPX_SPEC_VERSION
     migrate_dataset(source, tmp_path / "new")
     migrate_dataset(tmp_path / "new", tmp_path / "again")
 
@@ -635,6 +896,8 @@ def test_a_quantms_pg_coverage_becomes_a_percentage_once(tmp_path):
             "Q1": None,
             "Q2": None,
             "Q3": 45.0,
+            "Q4": 45.0,
+            "Q00402": 0.5,
         }
 
 
@@ -759,6 +1022,7 @@ def test_sdrf_terms_kept_as_given_are_split_into_names_and_accessions(old_datase
             "cell_line": cell_line,
             "cellosaurus_accession": cellosaurus,
             "antibody": antibody,
+            "spiked_compound": "SP=Yeast;CT=protein;AC=P00924;QY=10",
             "factor_treatment": "NT=drug;AC=CHEBI:1",
         }
         for index, (organism, cell_line, cellosaurus, antibody) in enumerate(terms)
@@ -773,6 +1037,9 @@ def test_sdrf_terms_kept_as_given_are_split_into_names_and_accessions(old_datase
         dict(zip(columns, ["Homo sapiens", "NCBITaxon:9606", "HeLa", "CVCL_0030", "anti-CD3", "AB:1"])),
         dict(zip(columns, ["Homo sapiens; Mus musculus", "NCBITaxon:9606; NCBITaxon:10090", "HeLa; HEK293", None, "none", None])),
     ]
+    # A value without a name stays as it is, beside its accession.
+    assert table.column("spiked_compound").to_pylist() == ["SP=Yeast;CT=protein;AC=P00924;QY=10"] * 2
+    assert table.column("spiked_compound_accession").to_pylist() == ["P00924"] * 2
     # A factor value is not a term.
     assert table.column("factor_treatment").to_pylist() == ["NT=drug;AC=CHEBI:1"] * 2
 
@@ -938,7 +1205,8 @@ def _ontology_row(field, view, name=None, accession=None, source=None, tool=None
         "ontology_name": name,
         "ontology_accession": accession,
         "ontology_source": "MS" if accession else None,
-        "ontology_version": "4.1.100" if accession else None,
+        # QPX before 1.1.5 wrote a version without a term too.
+        "ontology_version": "4.1.100",
         "view": view,
         "description": "old",
         "source_column_name": source,
@@ -947,17 +1215,22 @@ def _ontology_row(field, view, name=None, accession=None, source=None, tool=None
 
 
 def test_ontology_rows_take_the_current_terms(old_dataset, tmp_path):
-    """The terms QPX defines are those of a new conversion, also where a row had no accession; each row keeps
-    its source. An old FragPipe pg_qvalue, 1 - Protein Probability, gains none."""
+    """The terms QPX defines are those of a new conversion, also where a row had no accession; each row keeps its source."""
     old = [
         _ontology_row("rt", "feature", "scan start time", "MS:1000016", "RT", "DIA-NN"),
         _ontology_row("is_decoy", "pg", "decoy peptide", "MS:1002217", "Reverse", "MaxQuant"),
         _ontology_row("intensity", "pg", "LC-MS feature intensity", "MS:1001840"),
-        _ontology_row("pg_qvalue", "pg", source="Protein Probability", tool="FragPipe"),
         _ontology_row("lfq", "pg", "label-free quantity"),
         _ontology_row("pg_global_qvalue", "feature", source="Global.PG.Q.Value", tool="DIA-NN"),
+        _ontology_row("proteotypic", "feature"),
     ]
     _write(old_dataset / "old.ontology.parquet", old)
+    # A DIA-NN group would take the name maxlfq.
+    pg = old_dataset / "old.pg.parquet"
+    _write(pg, pq.read_table(pg).to_pylist(), creator=b"maxquant")
+    feature = old_dataset / "old.feature.parquet"
+    (row,) = pq.read_table(feature).to_pylist()
+    _write(feature, [{**row, "cv_params": [{"cv_name": "proteotypic", "cv_value": "1"}]}])
     migrate_dataset(old_dataset, tmp_path / "new")
 
     table = pq.read_table(tmp_path / "new" / "old.ontology.parquet").to_pylist()
@@ -972,12 +1245,53 @@ def test_ontology_rows_take_the_current_terms(old_dataset, tmp_path):
     assert rows["is_decoy", "pg"]["ontology_accession"] is None
     assert rows["is_decoy", "pg"]["description"] == "MaxQuant Reverse (no CV term)"
     assert ("intensity", "pg") not in rows
-    fragpipe = rows["pg_qvalue", "pg"]
-    assert (fragpipe["ontology_accession"], fragpipe["source_column_name"], fragpipe["source_tool"]) == (
-        None,
-        "Protein Probability",
-        "FragPipe",
-    )
     assert rows["lfq", "pg"]["ontology_name"] == "MaxLFQ intensity"
     global_qvalue = rows["pg_global_qvalue", "feature"]
     assert (global_qvalue["ontology_accession"], global_qvalue["source_column_name"]) == ("MS:1002373", "Global.PG.Q.Value")
+    assert rows["proteotypic", "feature"]["ontology_version"] is None
+
+
+@pytest.mark.parametrize(
+    ("runs", "features", "psms", "expected"),
+    [
+        ({"a.d.zip": ["a.d.zip"], "blank.d.zip": ["blank.d.zip"]}, ["a"], ["a"], ["a", "blank"]),
+        ({"a_1": ["a_1.5ug.raw"], "b": ["b.raw"]}, ["a_1.5ug", "b"], [], ["a_1.5ug", "b"]),
+        ({"a_1": ["a_1.5ug.raw"]}, [], ["a_1.5ug"], ["a_1.5ug"]),
+        ({"a_1": ["a_1.5ug.raw", "a_1.7ug.raw"]}, ["a_1.5ug", "a_1.7ug"], [], ["a_1"]),
+        ({"a.d.zip": ["a.d.zip"]}, ["a.d.zip"], [], ["a.d.zip"]),
+        ({"a_HCD": ["a.raw"]}, ["a_HCD"], ["a"], ["a_HCD"]),
+        ({"a.d.zip": ["a.d.zip"]}, [], [], ["a.d.zip"]),
+    ],
+    ids=[
+        "a-kept-suffix",
+        "cut-at-a-dot",
+        "psms-only",
+        "two-files-cut-to-one-run",
+        "named-so-by-the-features",
+        "split-by-method",
+        "no-view-to-tell",
+    ],
+)
+def test_runs_that_only_run_parquet_names_apart_take_the_names_of_their_files(tmp_path, caplog, runs, features, psms, expected):
+    """QPX before 1.4.0 kept some suffixes of a data file in run.parquet, and QPX 1.0 cut its name at the first dot."""
+    folder = tmp_path / "old"
+    folder.mkdir()
+    rows = [
+        {
+            "run_accession": run,
+            "run_file_name": run,
+            "file_name": files[0],
+            "samples": [{"sample_accession": f"S_{name}", "label": "LFQ"} for name in files],
+        }
+        for run, files in runs.items()
+    ]
+    _write(folder / "old.run.parquet", rows)
+    for view, record, names in (("feature", make_feature_record, features), ("psm", make_psm_record, psms)):
+        if names:
+            _write(folder / f"old.{view}.parquet", [record(run_file_name=name) for name in names])
+    migrate_dataset(folder, tmp_path / "new")
+
+    migrated = pq.read_table(tmp_path / "new" / "old.run.parquet").to_pylist()
+    assert [(row["run_accession"], row["run_file_name"]) for row in migrated] == [(name, name) for name in expected]
+    assert [row["file_name"] for row in migrated] == [files[0] for files in runs.values()]
+    assert "not in run.parquet" not in caplog.text

@@ -14,14 +14,10 @@ from .protein_properties import _validate_destination
 
 
 def _provenance_step(modifications, steps_path: Path, destination: Path) -> None:
-    import pyarrow.parquet as pq
-
     from qpx._version import __version__
-    from qpx.writers.provenance import ProvenanceWriter
+    from qpx.writers.provenance import append_provenance_step
 
-    steps = pq.read_table(steps_path).to_pylist() if steps_path.is_file() else []
     step = {
-        "step_order": max((s.get("step_order") or 0 for s in steps), default=0) + 1,
         "step_category": "annotation",
         "step_name": "site_quantification_from_features",
         "tool_name": "qpx",
@@ -29,8 +25,7 @@ def _provenance_step(modifications, steps_path: Path, destination: Path) -> None
         "parameters": [{"key": "modifications", "value": ",".join(modifications)}],
         "output_views": ["site"],
     }
-    with ProvenanceWriter(destination, creator="qpx") as writer:
-        writer.write_batch([*steps, step])
+    append_provenance_step(steps_path, destination, step)
 
 
 @click.command("site")

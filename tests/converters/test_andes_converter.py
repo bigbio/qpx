@@ -417,9 +417,20 @@ def test_migrate_warns_that_the_feature_psm_ids_are_dropped(tmp_path, caplog):
     ]
 
 
-def test_migrate_gives_andes_rows_one_modification_entry_and_snake_case_scores(tmp_path):
-    """andes writes one modification entry per site and pg scores such as ``andes:best_peptide_score``."""
-    migrate_dataset(ANDES, tmp_path / "migrated")
+@pytest.mark.parametrize("command", [None, "gene-map"])
+def test_migrate_gives_andes_rows_one_modification_entry_and_snake_case_scores(tmp_path, command):
+    """andes writes one modification entry per site and pg scores such as ``andes:best_peptide_score``.
+
+    A command that rewrites its files keeps their ``software_provider``, by which migrate knows such rows.
+    """
+    source = ANDES
+    if command:
+        source = tmp_path / "rewritten"
+        fasta = tmp_path / "proteins.fasta"
+        fasta.write_text(">sp|P12345|TEST_HUMAN Test GN=GENE1\nMPEPTIDEK\n")
+        arguments = ["transform", command, "--dataset", str(ANDES), "--fasta", str(fasta), "--output-folder", str(source)]
+        CliRunner().invoke(qpx_main, arguments, catch_exceptions=False)
+    migrate_dataset(source, tmp_path / "migrated")
     features = pq.read_table(tmp_path / "migrated" / "quantms.feature.parquet").to_pylist()
     (feature,) = [row for row in features if row["peptidoform"] == "[UNIMOD:2016]-LASS[UNIMOD:21]PK[UNIMOD:2016]"]
     assert [(mod["name"], [p["position"] for p in mod["positions"]]) for mod in feature["modifications"]] == [
