@@ -88,8 +88,10 @@ labels, quantified side by side in one run. QPX encodes them as follows:
   `run.samples`.
 - **The feature peptidoform is the lightest partner's**: no SILAC label, the
   lightest dimethyl or mTRAQ label inline. The identity composite is unchanged
-  and one multiplet has one `feature_id`. `calculated_mz`, `observed_mz` and
-  `mass_error_ppm` describe that partner, as MaxQuant reports them.
+  and one multiplet has one `feature_id`. `calculated_mz` is that partner's, and so
+  are `observed_mz` and `mass_error_ppm`, as MaxQuant reports them. If DIA-NN or
+  OpenMS did not measure it, `observed_mz` is that of the lightest partner measured
+  and `mass_error_ppm` is null.
 - **`feature.identified_labels`** lists the labels whose partner was identified
   by MS/MS (MaxQuant `Labeling state`); the others were quantified by their
   isotope pattern only.

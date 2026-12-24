@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Iterable
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -32,6 +33,12 @@ def footer_kind(footer: dict[bytes, bytes]) -> tuple[bytes | None, bytes | None]
     return footer.get(b"identity_composite"), footer.get(UNIQUE_DEFINITION_FOOTER_KEY)
 
 
+def common_footer(footers: Iterable[dict[bytes, bytes]]) -> dict[bytes, bytes]:
+    """The keys that all of the *footers*, at least one, state with one value."""
+    first, *others = footers
+    return {key: value for key, value in first.items() if all(footer.get(key) == value for footer in others)}
+
+
 def view_footers(paths) -> dict[Path, dict[bytes, bytes]]:
     """The footer of each of the local files *paths*, with ``qpx.unique_definition`` if its ``unique`` has an older definition."""
     footers = {}
@@ -58,7 +65,7 @@ def shared_footer(paths) -> dict[bytes, bytes]:
                 f"{first} and {path} have different identity composites or definitions of unique, "
                 "and the footer of one file states one of each: read and write the files of each on their own"
             )
-    return {key: value for key, value in footers[first].items() if all(footer.get(key) == value for footer in footers.values())}
+    return common_footer(footers.values())
 
 
 def table_footer(table: pa.Table, paths) -> dict[bytes, bytes] | None:

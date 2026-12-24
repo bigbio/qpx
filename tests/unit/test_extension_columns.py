@@ -52,6 +52,15 @@ def test_a_dataframe_warns_about_columns_it_drops(tmp_path, caplog):
     assert "['cluster']" in caplog.text
 
 
+def test_a_number_of_a_dataframe_is_written_as_a_string(tmp_path):
+    out = tmp_path / "x.psm.parquet"
+    frame = pd.DataFrame({"x_mytool_value": [1.5], **{key: [value] for key, value in make_psm_record().items()}})
+    with PsmWriter(out, extra_columns=["x_mytool_value"]) as writer:
+        writer.write_dataframe(frame)
+
+    assert pq.read_table(out, columns=["x_mytool_value"]).to_pylist() == [{"x_mytool_value": "1.5"}]
+
+
 def _validated_warnings(tmp_path, columns):
     with PsmWriter(tmp_path / "x.psm.parquet") as writer:
         writer.write_batch([make_psm_record()])

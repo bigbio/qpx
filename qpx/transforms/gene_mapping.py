@@ -42,7 +42,6 @@ from qpx.core.lazy_pandas import pd
 from qpx.core.parquet_io import shared_footer
 from qpx.core.protein_annotation import NO_GENE_NAME
 from qpx.core.struct_lists import file_layouts
-from qpx.version import UNIQUE_DEFINITION_FOOTER_KEY
 from qpx.writers.struct_lists import struct_schema
 
 logger = logging.getLogger(__name__)
@@ -385,30 +384,22 @@ class GeneMappingTransform:
         in memory. As in :meth:`annotate_dataframe`, existing names stay where the
         FASTA resolves none.
         """
-        from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
-
         gene_map = self.gene_map
         file_paths = structure.file_paths
         footer = shared_footer(file_paths)
         source_composite = footer.get(b"identity_composite")
         identity_composite = tuple(source_composite.decode().split(",")) if source_composite else None
         struct_layouts = _shared_struct_layouts(file_paths)
-        # The columns outside the schema that the view allows: a merge's source_dataset, x_<namespace>_<name>.
-        schema = writer_class.view_schema()
-        known = set(schema.get_arrow_schema().names)
-        beyond = list(dict.fromkeys(name for path in file_paths for name in pq.read_schema(path).names if name not in known))
-        refused = schema.undeclared_columns(beyond)
+        columns = [name for path in file_paths for name in pq.read_schema(path).names]
         n_mapped = n_rows = 0
         with writer_class(
             output_path,
             override_provided_ids=False,
             identity_composite=identity_composite,
             struct_layouts=struct_layouts,
-            extra_columns=[name for name in beyond if name not in refused],
+            extra_columns=writer_class.view_schema().extension_columns(columns),
         ) as writer:
-            # The values keep their rounding and their definition of unique, so the footer keeps saying so.
-            kept = (MANTISSA_BITS_FOOTER_KEY, UNIQUE_DEFINITION_FOOTER_KEY)
-            writer.add_footer_metadata({key: footer[key] for key in kept if key in footer})
+            writer.keep_footer(footer)
             names_type = writer.arrow_schema.field("gg_names").type
             for table in _view_batches(file_paths):
                 table, mapped = _annotate_table(table, gene_map, names_type)

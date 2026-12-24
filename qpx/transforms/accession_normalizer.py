@@ -13,6 +13,7 @@ import contextlib
 import logging
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +38,7 @@ _LIST_ACCESSION_COLUMNS = {
     "partner_protein_accessions": "accession",
     "sequence_edits": "protein_accession",
     "pg_positions": "protein_accession",
+    "peptides": "protein_name",
 }
 # The top-down views are left out: `proteoform_composition.protein_accession` is part of its
 # identity, so rewriting it would invalidate `proteoform_id` and the prsm links; the
@@ -63,6 +65,24 @@ def to_bare(accession: str) -> str:
     P04114                         → P04114  (no-op)
     """
     return canonical_accession(accession)
+
+
+def with_accessions(row: dict, change: Callable[[str], str]) -> dict:
+    """The *row* of a view with *change* made to each accession in it."""
+
+    def changed(member, field: str):
+        if isinstance(member, str):
+            return change(member)
+        return {**member, field: change(member[field])} if member and member.get(field) else member
+
+    row = dict(row)
+    for column in _SCALAR_ACCESSION_COLUMNS:
+        if row.get(column):
+            row[column] = change(row[column])
+    for column, field in _LIST_ACCESSION_COLUMNS.items():
+        if row.get(column):
+            row[column] = [changed(member, field) for member in row[column]]
+    return row
 
 
 def normalize_parquet(parquet_path: Path, output_path: Path) -> dict:

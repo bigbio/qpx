@@ -535,6 +535,33 @@ def test_cdap_pg_distinct_groups_sharing_leader(tmp_path):
     assert len(memberships) == 2
 
 
+def test_cdap_decoys_stay_apart_from_their_targets(tmp_path):
+    """A decoy keeps the marker of its accession, so its area stays out of the target's group.
+
+    A target peptide does not come from a decoy protein that holds its sequence.
+    """
+    rows = [
+        _base_row(PeptideSequence="PEPTIDEA", Protein="P1(pre=K,post=A);XXX_P2(pre=K,post=A)", PrecursorArea="10"),
+        _base_row(PeptideSequence="AEDITPEP", Protein="XXX_P1(pre=K,post=A)", PrecursorArea="1000"),
+    ]
+    _write_psm(tmp_path / "psm", "run_a.psm", rows)
+
+    CdapConverter().convert(tmp_path / "psm", tmp_path / "out", output_prefix="c")
+
+    psms, features, groups = (
+        pq.read_table(tmp_path / "out" / f"c.{view}.parquet").to_pylist() for view in ("psm", "feature", "pg")
+    )
+    assert [(row["protein_accessions"], row["is_decoy"]) for row in psms] == [(["P1", "XXX_P2"], False), (["XXX_P1"], True)]
+    assert {(row["anchor_protein"], len(row["pg_accessions"]), row["unique"], row["is_decoy"]) for row in features} == {
+        ("P1", 1, True, False),
+        ("XXX_P1", 1, True, True),
+    }
+    assert {(*row["pg_accessions"], row["intensity"], row["is_decoy"]) for row in groups} == {
+        ("P1", 10.0, False),
+        ("XXX_P1", 1000.0, True),
+    }
+
+
 # Two features of one group, their proteins listed in different orders.
 _ONE_GROUP_TWO_ORDERS = [
     _base_row(PeptideSequence="PEPTIDEA", Protein="P1(pre=K,post=A);P2(pre=K,post=A);P3(pre=K,post=A)"),

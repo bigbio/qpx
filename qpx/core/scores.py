@@ -411,12 +411,10 @@ _PRECURSOR_INVERSE_ION_MOBILITY = {
 }
 
 # Source columns holding another quantity than the term of their view names: CDAP gives
-# a PSM the retention time at half of its precursor's elution, not the start of the MS2 scan,
-# and older FragPipe conversions wrote 1 - Protein Probability, a ProteinProphet score, as pg_qvalue.
+# a PSM the retention time at half of its precursor's elution, not the start of the MS2 scan.
 # A 1/K0 column (MaxQuant, Proteome Discoverer) fixes the kind of ion mobility, which the column leaves open.
 _SOURCE_FIELD_CV_MAP: dict[tuple[str, str, str], Optional[dict]] = {
     ("psm", "rt", "RTAtPrecursorHalfElution"): _FIELD_CV_MAP["rt"],
-    ("pg", "pg_qvalue", "Protein Probability"): None,
     ("psm", "ion_mobility", "1/K0"): _PRECURSOR_INVERSE_ION_MOBILITY,
     ("feature", "ion_mobility", "1/K0"): _PRECURSOR_INVERSE_ION_MOBILITY,
 }

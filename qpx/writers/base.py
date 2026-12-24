@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Sequence
+from typing import TYPE_CHECKING, Container, Optional, Sequence
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -24,7 +24,7 @@ from qpx.core.data.schema import (
 from qpx.core.engine import scratch_connection
 from qpx.core.sql import literal_path, sql_build, validate_identifier
 from qpx.core.struct_tables import FIXED_STRUCT_TABLES
-from qpx.version import QPX_SPEC_VERSION
+from qpx.version import QPX_SPEC_VERSION, UNIQUE_DEFINITION_FOOTER_KEY
 from qpx.writers.encoding import ROW_GROUP_BYTES, ROW_GROUP_ROWS, RowGroupQueue, row_group_rows
 from qpx.writers.identity import IdentityMixin
 from qpx.writers.parallel_parquet import ParallelParquetWriter
@@ -35,6 +35,8 @@ if TYPE_CHECKING:
     import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+MANTISSA_BITS_FOOTER_KEY = b"qpx.mantissa_bits"
 
 
 def _cast_column(column: pa.ChunkedArray, target: pa.DataType) -> pa.ChunkedArray | pa.Array:
@@ -146,6 +148,16 @@ class BaseWriter(IdentityMixin):
     _schema_class = None  # Override in subclasses
     # Keys a record may carry that the writer turns into schema columns.
     _record_only_keys: tuple[str, ...] = ()
+    # What a footer says of the rows, which holds for them in another file too, such as the software that wrote
+    # their fields: migrate knows andes' own rows by it. The writer states the other keys itself.
+    _row_footer_keys: tuple[bytes, ...] = (
+        b"creator",
+        b"software_provider",
+        b"scan_format",
+        b"spectrum_content",
+        MANTISSA_BITS_FOOTER_KEY,
+        UNIQUE_DEFINITION_FOOTER_KEY,
+    )
 
     def __init__(
         self,
@@ -272,6 +284,11 @@ class BaseWriter(IdentityMixin):
         """Declare a confirmed format before close, including after streamed batches."""
         self._guard(self._set_scan_format, scan_format)
 
+    def keep_footer(self, footer: dict[bytes, bytes], without: Container[bytes] = ()) -> None:
+        """State again what the *footer* of a file says of its rows, before they are written here, except the keys *without*."""
+        kept = {key: footer[key] for key in self._row_footer_keys if key in footer and key not in without}
+        self.add_footer_metadata(kept)
+
     def add_footer_metadata(self, entries: dict[bytes, bytes]) -> None:
         """Add footer keys before close, including after streamed batches."""
         self._guard(self._add_footer_metadata, entries)
@@ -397,6 +414,8 @@ class BaseWriter(IdentityMixin):
             df = df.copy()
             for name in missing:
                 df[name] = None
+        # Columns outside the schema are strings, whatever the frame holds.
+        df = df.astype({name: "string" for name in self._columns.extensions if name in df.columns})
         table = pa.Table.from_pandas(df, schema=relaxed, preserve_index=False)
         self.write_table(table)
 

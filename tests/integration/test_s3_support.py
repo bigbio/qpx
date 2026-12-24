@@ -195,7 +195,7 @@ def test_datasets_are_read_and_merged(tmp_path, s3):
     merged = [pq.read_table(path) for path in sorted((tmp_path / "merged").glob("*.feature.parquet"))]
     footers = [table.schema.metadata.get(b"qpx.unique_definition") for table in merged]
     assert [table["run_file_name"].to_pylist() for table in merged] == [["a"], ["b"]]
-    assert footers == [b"1.4", None]
+    assert footers == [b"1.3", None]
 
 
 def test_a_dataset_is_read_from_its_own_server(tmp_path):

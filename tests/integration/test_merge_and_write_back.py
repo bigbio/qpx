@@ -747,6 +747,17 @@ class TestSaveStructure:
             path = ds.save_structure(table, "pg")
         assert pq.read_table(path).num_rows == table.num_rows
 
+    @pytest.mark.parametrize("form", ["to_arrow", "to_df", "to_pylist"])
+    def test_the_columns_that_a_merge_or_a_tool_added_are_kept(self, tmp_path, form):
+        """In a table, a DataFrame and records."""
+        added = {"source_dataset": "a", "x_mytool_note": "b"}
+        with FeatureWriter(tmp_path / "study.feature.parquet", extra_columns=list(added)) as writer:
+            writer.write_batch([{**make_feature_record(), **added}])
+        with qpx.open_dataset(str(tmp_path)) as ds:
+            rows = ds.feature.to_df() if form == "to_df" else ds.feature.to_arrow()
+            path = ds.save_structure(rows.to_pylist() if form == "to_pylist" else rows, "feature")
+        assert pq.read_table(path, columns=list(added)).to_pylist() == [added]
+
     def test_a_typo_key_raises(self, tmp_path):
         with PgWriter(tmp_path / "x.pg.parquet") as writer:
             with pytest.raises(ValueError, match=r"keys outside the schema: \['anchr_protein'\]"):

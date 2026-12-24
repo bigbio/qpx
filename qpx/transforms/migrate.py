@@ -9,39 +9,43 @@ import shutil
 import uuid
 from functools import lru_cache
 from pathlib import Path
+from typing import Sequence
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from qpx.converters.cdap.constants import CANONICAL_LABELS
 from qpx.converters.channel_labels import normalize_label
-from qpx.converters.ontology_util import dedupe_ontology_entries, reconcile_ontology_entries, refresh_ontology_entries
+from qpx.converters.ontology_util import dedupe_ontology_entries, describe_views, described_views, refresh_ontology_entries
 from qpx.converters.ptm import _add_nterm_dash, _unimod_title_of, name_to_unimod, normalize_peptidoform
 from qpx.converters.sdrf import _SAMPLE_TERM_FIELDS, _is_sentinel, _joined_terms, _sample_term
 from qpx.converters.utils import canonical_accession
 from qpx.core.data import SampleSchema
+from qpx.core.data.identity import derive_id
 from qpx.core.engine import create_connection
-from qpx.core.scores import field_ontology_entries
+from qpx.core.scan import scan_from_native_id
 from qpx.core.semantic_validation import _CANONICAL, _TAGS
 from qpx.core.sql import sql_build, validate_identifier
 from qpx.core.struct_lists import file_layouts, restore_table
 from qpx.dataset import Dataset
-from qpx.transforms.accession_normalizer import _LIST_ACCESSION_COLUMNS, _SCALAR_ACCESSION_COLUMNS, ACCESSION_VIEWS, _entry_names
-from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
+from qpx.transforms.accession_normalizer import ACCESSION_VIEWS, _entry_names, with_accessions
+from qpx.transforms.measured_mz import RowFix, follow_measured_mz
 from qpx.transforms.producer_rows import (
-    RowFix,
     Specificity,
     _compensation_voltage_row,
     _diann_feature_row,
     _irt_row,
     _msnet_row,
     _raw_msnet_row,
-    _row_fix,
+    _written_by_andes,
+    follow_calibrated_rt,
+    row_fixes,
 )
 from qpx.transforms.protein_properties import _rewrite_view
 from qpx.transforms.relayout import ID_REFERENCES, ORDINAL_IDS, _quoted
-from qpx.version import QPX_SPEC_VERSION, parse_spec_version, unique_definition_footer
-from qpx.writers.xic import XIC_FOOTER_KEYS
+from qpx.transforms.run_names import respell_runs, run_spellings
+from qpx.version import QPX_SPEC_VERSION, UNIQUE_DEFINITION_FOOTER_KEY, unique_definition_footer
 
 logger = logging.getLogger(__name__)
 
@@ -67,17 +71,12 @@ _PRODUCER_FEATURE_COMPOSITES = {
 }
 # These producers supply PSM ids that cannot be re-derived from the persisted columns.
 _PRODUCER_PSM_IDS = {"mzidentml"}
-# Non-conformant label-free labels of 1.0.2: an erratum, not an older vocabulary.
-_LABEL_ERRATA = {"raw": "LFQ", "precursor_area": "LFQ"}
+# Labels that converters wrote outside the vocabulary: label-free ones of 1.0.2, and CDAP's column names before 1.4.0.
+_LABEL_ERRATA = {"raw": "LFQ", "precursor_area": "LFQ", **CANONICAL_LABELS}
 _FILE_LEVEL_DATASET_COLUMNS = ("file_checksums", "file_row_counts", "file_sizes_bytes", "total_structures", "packaged_at")
 _NOT_MIGRATED_SUFFIXES = (".h5mu", ".h5ad")
 # What the semantic validator removes from a peptidoform to compare it with its sequence.
 _MODIFICATION_MARKS = re.compile(rf"{_TAGS}|[-?]")
-# Run names old converters spelled apart from run.parquet: with the suffix of a quantms idXML, without the
-# dissociation suffix of a dataset split by it, or without a "%".
-_IDXML_RUN_SUFFIX = "_consensus_fdr_filter.idXML"
-_SPLIT_RUN_SUFFIXES = ("_CID", "_HCD")
-_RUN_NAMES_SQL = "SELECT DISTINCT $column FROM read_parquet($source)"
 _LINKED_FEATURES_SQL = "SELECT count(*) FROM read_parquet($source) WHERE len(psm_ids) > 0"
 _UNKEPT_PSM_LINKS = (
     "%d features of %s name their PSMs in psm_ids, which a dataset without a psm view cannot keep: "
@@ -85,10 +84,14 @@ _UNKEPT_PSM_LINKS = (
 )
 # openms-consensus spelled the PSM q-value score `q-value`; score names are snake_case (ontology.md).
 _PSM_SCORE_NAMES = {"q-value": "qvalue"}
-# The DIA-NN scores of QPX 1.0.2 that a migration moves to the column they repeat (producer_rows.py).
-_MOVED_SCORES = {("feature", "qvalue"): "precursor_qvalue", ("pg", "qvalue"): "pg_qvalue"}
-# The first specification whose DIA-NN observed_mz is the measured MS1 apex rather than Precursor.Mz.
-_MEASURED_DIANN_MZ = (1, 3)
+# The scores that a migration moves to the column they repeat (producer_rows.py), and the producers whose files have them.
+_MOVED_SCORES = {
+    ("feature", "qvalue"): ("precursor_qvalue", {b"diann", b"spectronaut"}),
+    ("pg", "qvalue"): ("pg_qvalue", {b"diann"}),
+}
+# The pg fields of report columns for which older ontology views name others: the global q-value of Spectronaut was
+# qvalue, by the migrate of QPX 1.4.0 pg_qvalue, and the ProteinProphet probability of FragPipe was pg_qvalue.
+_PG_FIELDS = {"PG.Qvalue": "global_qvalue", "Protein Probability": "protein_probability"}
 # The rows that repeat an id, except the first, or for a feature the first copy holding its group's
 # q-value: QPX 1.0.2 repeated a quantms feature once per q-value of its first protein.
 _REPEATED_ROWS_SQL = (
@@ -144,28 +147,12 @@ def _accession(value: str) -> str:
     return canonical_accession(value)
 
 
-def _member(value, field: str):
-    """A list member with a bare accession: a string, or a struct whose *field* holds it."""
-    if isinstance(value, str):
-        return _accession(value)
-    if value and value.get(field):
-        return {**value, field: _accession(value[field])}
-    return value
-
-
 def _canonical_accessions(row: dict) -> dict:
     """Bare UniProt accessions, as the converters write them; a null pg_names takes the members' entry names."""
-    row = dict(row)
     members = row.get("pg_accessions")
     if "pg_names" in row and row["pg_names"] is None and members and isinstance(members[0], str):
-        row["pg_names"] = _entry_names(members)
-    for column in _SCALAR_ACCESSION_COLUMNS:
-        if row.get(column):
-            row[column] = _accession(row[column])
-    for column, field in _LIST_ACCESSION_COLUMNS.items():
-        if row.get(column):
-            row[column] = [_member(value, field) for value in row[column]]
-    return row
+        row = {**row, "pg_names": _entry_names(members)}
+    return with_accessions(row, _accession)
 
 
 def _listed_scores(position: dict) -> dict:
@@ -247,6 +234,9 @@ def _psm_row(record: dict) -> dict:
 
 def _flat_pg_rows(record: dict) -> list[dict]:
     """One pg row per label of a pre-1.1 row, keyed by a one-run grouped_runs."""
+    if not any(record["pg_accessions"]):
+        # QPX 1.0 also wrote the precursors for which DIA-NN names no protein, with a blank accession.
+        return []
     row = {key: value for key, value in record.items() if key not in _DROPPED_ID_COLUMNS}
     if "run_file_name" in row:
         row["grouped_runs"] = [row.pop("run_file_name")]
@@ -273,7 +263,9 @@ def _flat_pg_rows(record: dict) -> list[dict]:
 
 
 def _run_row(record: dict) -> dict:
-    return {**record, "samples": _entries(record.get("samples"))}
+    """A run without the nameless modification that QPX before 1.1.6 read from each blank SDRF cell."""
+    named = [entry for entry in record.get("modification_parameters") or [] if entry["accession"] or entry["name"]]
+    return {**record, "samples": _entries(record.get("samples")), "modification_parameters": named or None}
 
 
 def _dataset_row(record: dict) -> dict:
@@ -283,8 +275,16 @@ def _dataset_row(record: dict) -> dict:
 
 
 def _mz_row(record: dict) -> dict:
+    """A spectrum with the run and the scan of its id, ``run:native id``, and without the ion injection time 0.
+
+    QPX 1.0 wrote neither. QPX before 1.1.6 wrote the number after ``scan=`` alone, and before 1.2.0 the time 0 for none.
+    """
+    run, _, native_id = record["id"].rpartition(":")
     scan = record.get("scan")
-    return {**record, "scan": [scan] if isinstance(scan, int) else scan}
+    if not isinstance(scan, list):
+        scan = scan_from_native_id(native_id) or (None if scan is None else [scan])
+    injection_time = record.get("ion_injection_time") or None
+    return {"run_file_name": run or None, **record, "scan": scan, "ion_injection_time": injection_time}
 
 
 # The SDRF converter kept characteristics[cellosaurus accession] as an extra sample column.
@@ -318,7 +318,7 @@ def _old_cells(value: str) -> list[str]:
 def _split_terms(row: dict, name: str, *, omit_sentinels: bool) -> None:
     """Write the names of a value holding SDRF terms to *name* and their accessions to its companion, as a conversion does."""
     value = row.get(name)
-    if not isinstance(value, str) or "NT=" not in value:
+    if not isinstance(value, str) or not ("NT=" in value or "AC=" in value):
         return
     row[name], accession = _joined_terms((_sample_term(cell, None) for cell in _old_cells(value)), omit_sentinels=omit_sentinels)
     if accession is not None:
@@ -362,18 +362,17 @@ def _holds_each_label_once(row: dict) -> bool:
     return len(labels) == len(set(labels))
 
 
-def _migrated_pairs(view: str, footer: dict[bytes, bytes], records: list[dict], fix: RowFix | None) -> list[tuple[dict, dict]]:
+def _migrated_pairs(view: str, footer: dict[bytes, bytes], records: list[dict], fixes: list[RowFix]) -> list[tuple[dict, dict]]:
     """Keep each source row beside its migrated rows, including producer-specific identities.
 
     A feature holding a label twice is two features merged into one row, which cannot be told apart: it is left out.
     """
     if view == "feature" and footer.get(b"creator") == b"diann":
-        measured_mz = (parse_spec_version(footer.get(b"qpx_version", b"").decode()) or (0, 0)) >= _MEASURED_DIANN_MZ
-        pairs = [(record, _identity_row(_diann_feature_row(record, measured_mz))) for record in records]
+        pairs = [(record, _identity_row(_diann_feature_row(record))) for record in records]
     else:
         migrate_row = _ROW_MIGRATIONS.get(view, lambda record: [record])
         pairs = [(record, row) for record in records for row in migrate_row(record)]
-    if fix is not None:
+    for fix in fixes:
         pairs = [(record, fix(row)) for record, row in pairs]
     if view in ACCESSION_VIEWS:
         pairs = [(record, _canonical_accessions(row)) for record, row in pairs]
@@ -382,67 +381,80 @@ def _migrated_pairs(view: str, footer: dict[bytes, bytes], records: list[dict], 
     return pairs
 
 
-def _writer_options(view: str, footer: dict[bytes, bytes]) -> dict:
-    creator = footer.get(b"creator", b"qpx").decode()
-    options = {"creator": creator}
-    if b"scan_format" in footer:
-        options["scan_format"] = footer[b"scan_format"].decode()
-    if view == "feature":
-        declared = footer.get(b"identity_composite")
-        composite = tuple(declared.decode().split(",")) if declared else _PRODUCER_FEATURE_COMPOSITES.get(creator)
-        # Files written before the decoy flags joined the DIA-NN composite declare its first three fields.
-        if creator == "diann":
-            composite = _PRODUCER_FEATURE_COMPOSITES[creator]
-        if composite is not None:
-            options["identity_composite"] = composite
-    return options
+def _identity_composite(view: str, footer: dict[bytes, bytes]) -> Sequence[str] | None:
+    """The columns that the ids of the migrated rows hash, None for those of the schema."""
+    if view != "feature":
+        return None
+    creator = footer.get(b"creator", b"").decode()
+    # Files written before the decoy flags joined the DIA-NN composite declare its first three fields.
+    if b"identity_composite" in footer and creator != "diann":
+        return footer[b"identity_composite"].decode().split(",")
+    return _PRODUCER_FEATURE_COMPOSITES.get(creator)
 
 
 def _extra_column_options(writer_class, source: Path) -> dict:
     """The writer option keeping the source columns outside the schema, such as the SDRF characteristics of a sample."""
     schema = writer_class.view_schema()
-    known = set(schema.get_arrow_schema().names)
     names = pq.read_schema(source).names
     if schema.view_name == "sample":
         # With the accessions split from the values of the characteristics outside the schema.
-        names = list(dict.fromkeys(name for record in pq.read_table(source).to_pylist() for name in _sample_row(record)))
-    extra = [name for name in names if name not in known and name != _CELLOSAURUS]
-    refused = schema.undeclared_columns(extra)
-    kept = [name for name in extra if name not in refused]
+        names = [name for record in pq.read_table(source).to_pylist() for name in _sample_row(record)]
+    kept = [name for name in schema.extension_columns(names) if name != _CELLOSAURUS]
     if not kept:
         return {}
     logger.info("Keeping the %s columns outside the schema as strings: %s", schema.view_name, kept)
     return {"extra_columns": kept}
 
 
+def _pg_field_rows(record: dict) -> list[dict]:
+    """The ontology *record* as a row per report column it names, each under the pg field that now holds the column."""
+    if record["view"] != "pg":
+        return [record]
+    names = (record["source_column_name"] or "").split(";")
+    return [
+        {**record, "field_name": _PG_FIELDS.get(name, record["field_name"]), "source_column_name": name or None} for name in names
+    ]
+
+
+def _joined_rows(records: list[dict]) -> list[dict]:
+    """One row per field and view with the report columns and tools of all, as merge() joins the rows of its datasets."""
+    joined: dict[tuple[str, str], dict] = {}
+    for record in records:
+        row = joined.setdefault((record["view"], record["field_name"]), record)
+        for column in ("source_column_name", "source_tool"):
+            names = {name for entry in (row, record) for name in (entry[column] or "").split(";")} - {""}
+            row[column] = ";".join(sorted(names)) or None
+    return list(joined.values())
+
+
 def _migrate_ontology(source: Path, target: Path) -> int:
     """One row per field and view, naming only fields the migrated views emit, with the current terms."""
     writer_class, suffix = Dataset.writer_for("ontology")
-    prefix = target.name.removesuffix(suffix)
-    records = refresh_ontology_entries(dedupe_ontology_entries(pq.read_table(source).to_pylist()), target.parent, prefix)
-    entries = _follow_moved_scores(records, reconcile_ontology_entries(records, target.parent, prefix))
-    with writer_class(target, **_writer_options("ontology", _footer(source))) as writer:
+    views = described_views(target.parent, target.name.removesuffix(suffix))
+    creators = {view: {path: _footer(path).get(b"creator") for path in files} for view, files in views.items()}
+    records = dedupe_ontology_entries(pq.read_table(source).to_pylist())
+    follow_measured_mz(records, creators.get("feature", {}))
+    records = follow_calibrated_rt(records, creators.get("feature", {}).values())
+    records = _joined_rows([row for record in records for row in _pg_field_rows(record)])
+    records = refresh_ontology_entries(records, views)
+    records = [record for record in records if record["view"] in views]
+    entries = _follow_moved_scores(records, creators, describe_views(records, views))
+    with writer_class(target) as writer:
+        writer.keep_footer(_footer(source), without=(b"software_provider",))
         writer.write_batch(entries)
     return len(entries)
 
 
-def _follow_moved_scores(records: list[dict], entries: list[dict]) -> list[dict]:
+def _follow_moved_scores(records: list[dict], creators: dict[str, dict[Path, bytes | None]], entries: list[dict]) -> list[dict]:
     """Give the row of a column that took the values of a moved score the source of the score's dropped row."""
     kept = {(entry["view"], entry["field_name"]) for entry in entries}
-    moved = {
-        (record["view"], _MOVED_SCORES[key]): record
-        for record in records
-        if (key := (record["view"], record["field_name"])) in _MOVED_SCORES and key not in kept and record["source_column_name"]
-    }
-    followed = []
-    for entry in entries:
-        score = moved.get((entry["view"], entry["field_name"]))
-        if score is not None and entry["source_column_name"] is None:
-            entry = field_ontology_entries(
-                entry["view"], {entry["field_name"]: score["source_column_name"]}, score["source_tool"]
-            )[0]
-        followed.append(entry)
-    return followed
+    moved = []
+    for record in records:
+        view, score = record["view"], record["field_name"]
+        column, producers = _MOVED_SCORES.get((view, score), (None, set()))
+        if (view, score) not in kept and producers & set(creators[view].values()):
+            moved.append({**record, "field_name": column})
+    return _joined_rows([*entries, *moved])
 
 
 def _followed(value, new_ids: dict[int, int], field: str):
@@ -455,57 +467,23 @@ def _followed(value, new_ids: dict[int, int], field: str):
     return new_ids.get(value)
 
 
-def _follow_ids(pairs: list[tuple[dict, dict]], references: dict[str, dict[int, int]], keep_psm_ids: bool) -> None:
-    """Give each migrated row the new ids its references hold; mzIdentML PSM ids stay."""
-    for record, row in pairs:
-        if keep_psm_ids:
-            row["psm_id"] = record["psm_id"]
+def _keep_psm_ids(pairs: list[tuple[dict, dict]], first: int) -> None:
+    """Give the migrated mzIdentML rows, of which *pairs* holds those from position *first* on, the ids they had.
+
+    QPX 1.0 wrote none. Its rows get the hash of their position, because rows of one peptide linked to several
+    partners are alike in the composite.
+    """
+    for position, (record, row) in enumerate(pairs, first):
+        row["psm_id"] = record["psm_id"] if "psm_id" in record else derive_id([row["run_file_name"], position])
+
+
+def _follow_ids(pairs: list[tuple[dict, dict]], references: dict[str, dict[int, int]]) -> None:
+    """Give each migrated row the new ids its references hold."""
+    for _, row in pairs:
         for reference, new_ids in references.items():
             column, _, field = reference.partition(".")
             if row.get(column) is not None:
                 row[column] = _followed(row[column], new_ids, field)
-
-
-def _kept_footer(footer: dict[bytes, bytes]) -> dict[bytes, bytes]:
-    """The footer keys that still hold: the values stay rounded, and the traces keep their selection."""
-    return {key: footer[key] for key in (MANTISSA_BITS_FOOTER_KEY, *XIC_FOOTER_KEYS) if key in footer}
-
-
-def _run_names(folder: Path) -> set[str]:
-    paths = folder.glob(f"*{Dataset.writer_for('run')[1]}")
-    return {name for path in paths for name in pq.read_table(path, columns=["run_file_name"]).column(0).to_pylist()}
-
-
-def _old_spellings(run: str) -> set[str]:
-    """The spellings of *run* that old converters wrote in psm files."""
-    return {run + _IDXML_RUN_SUFFIX, run.replace("%", ""), *(run.removesuffix(s) for s in _SPLIT_RUN_SUFFIXES)} - {run}
-
-
-def _run_spellings(view: str, source: Path) -> dict[str, str]:
-    """The spelling in run.parquet of the run names of a psm *source* it lacks, when each matches one run.
-
-    A matched run the file names already would merge two runs, so then no name is respelled.
-    """
-    runs = _run_names(source.parent) if view == "psm" else set()
-    if not runs:
-        return {}
-    column = "reference_file_name" if "reference_file_name" in pq.read_schema(source).names else "run_file_name"
-    sql = sql_build(_RUN_NAMES_SQL, column=validate_identifier(column), source=_quoted(source))
-    with create_connection() as con:
-        names = {name for (name,) in con.sql(sql).fetchall()}
-    missing = names - runs - {None}
-    if not missing:
-        return {}
-    matches: dict[str, set[str]] = {}
-    for run in runs:
-        for spelling in _old_spellings(run):
-            matches.setdefault(spelling, set()).add(run)
-    spellings = {name: next(iter(matches[name])) for name in missing if len(matches.get(name, ())) == 1}
-    if len(spellings) < len(missing) or len(set(spellings.values())) < len(spellings) or set(spellings.values()) & names:
-        logger.warning("%d run_file_name values of %s are not in run.parquet", len(missing), source.name)
-        return {}
-    logger.warning("Respelling %d run_file_name values of %s as run.parquet does", len(spellings), source.name)
-    return spellings
 
 
 def _warn_unkept_psm_links(files: dict[str, list[Path]]) -> None:
@@ -516,13 +494,6 @@ def _warn_unkept_psm_links(files: dict[str, list[Path]]) -> None:
                 ((linked,),) = con.sql(sql_build(_LINKED_FEATURES_SQL, source=_quoted(path))).fetchall()
             if linked:
                 logger.warning(_UNKEPT_PSM_LINKS, linked, path.name)
-
-
-def _respell_runs(pairs: list[tuple[dict, dict]], spellings: dict[str, str]) -> None:
-    if not spellings:
-        return
-    for _, row in pairs:
-        row["run_file_name"] = spellings.get(row["run_file_name"], row["run_file_name"])
 
 
 def _migrate_view(
@@ -538,21 +509,24 @@ def _migrate_view(
         return _migrate_ontology(source, target)
     writer_class, _ = Dataset.writer_for(view)
     footer = _footer(source)
-    fix = _row_fix(view, footer, specificity)
+    fixes = row_fixes(source, view, footer, specificity)
     keep_ids = view == "psm" and footer.get(b"creator", b"").decode() in _PRODUCER_PSM_IDS
     references = {column: ids.get(referenced, {}) for column, referenced in _ID_REFERENCES.get(view, {}).items()}
-    spellings = _run_spellings(view, source)
+    spellings = run_spellings(view, source)
     old_ids = []
     rows = source_rows = 0
     dropped: set[str] = set()
-    with writer_class(target, **_writer_options(view, footer), **_extra_column_options(writer_class, source)) as writer:
-        # Added before the rows, the keys are in the Arrow schema too. The andes fix sets unique itself.
-        if kept := _kept_footer(footer) | (unique_definition_footer(writer.arrow_schema.names, footer) if fix is None else {}):
-            writer.add_footer_metadata(kept)
+    composite = _identity_composite(view, footer)
+    with writer_class(target, identity_composite=composite, **_extra_column_options(writer_class, source)) as writer:
+        # The rows are now those that qpx writes for the creator, and the andes fix sets unique itself.
+        without = (b"software_provider", UNIQUE_DEFINITION_FOOTER_KEY) if _written_by_andes(footer) else (b"software_provider",)
+        writer.keep_footer(footer | unique_definition_footer(writer.arrow_schema.names, footer), without)
         for records in _batches(source):
-            pairs = _migrated_pairs(view, footer, records, fix)
-            _respell_runs(pairs, spellings)
-            _follow_ids(pairs, references, keep_ids)
+            pairs = _migrated_pairs(view, footer, records, fixes)
+            respell_runs(pairs, spellings)
+            _follow_ids(pairs, references)
+            if keep_ids:
+                _keep_psm_ids(pairs, source_rows)
             if track:
                 old_ids.extend(record.get(ORDINAL_IDS[view]) for record, _ in pairs)
             writer.write_batch(_keep_schema_fields(writer, [row for _, row in pairs], dropped))
@@ -632,22 +606,16 @@ def _without_repeated_ids(output: Path, files: dict[str, list[Path]], written: d
 def _append_migration_step(target: Path, source_version: str) -> None:
     """Record the migration as the last provenance step."""
     from qpx._version import __version__
-    from qpx.writers.provenance import ProvenanceWriter
+    from qpx.writers.provenance import append_provenance_step
 
-    rows = pq.read_table(target).to_pylist()
     step = {
-        "step_order": len(rows) + 1,
         "step_category": "format_conversion",
         "step_name": "qpxc migrate",
         "tool_name": "qpx",
         "tool_version": __version__,
-        "tool_uri": None,
         "parameters": [{"key": "source_qpx_version", "value": source_version}],
-        "config": None,
-        "output_views": None,
     }
-    with ProvenanceWriter(target) as writer:
-        writer.write_batch([*rows, step])
+    append_provenance_step(target, target, step)
 
 
 def migrate_dataset(source: Path, output: Path) -> dict[str, int]:
@@ -659,13 +627,14 @@ def migrate_dataset(source: Path, output: Path) -> dict[str, int]:
     `site.pg_id`, follow them, and labels, peptidoforms, sequences, modification
     names and UniProt accessions take their canonical spelling. DIA-NN feature ids use the
     current composite and library-decoy flags, with the old caret prefix removed
-    from their peptidoforms; files before specification 1.3 lose their theoretical
-    `observed_mz`. Rows that repeat an id keep one copy, and a feature holding a
-    label twice is dropped. Sample and run keep their columns outside the schema.
+    from their peptidoforms. Where QPX before 1.4.0 wrote the theoretical m/z as
+    `observed_mz`, it becomes the measured one, or null if the file has none.
+    Rows that repeat an id keep one copy, and a feature holding a label twice is
+    dropped. Sample and run keep their columns outside the schema.
     MSNet psm files take the columns scripts/convert_msnet.py writes, also those it
     never converted, and a null is_decoy there becomes False.
     psm run names an old converter spelled apart from run.parquet take its spelling
-    when each matches one run.
+    when each matches one run, and a run that only run.parquet names apart takes the name of its data file.
     A fixed modification the old file left out cannot be recovered: re-convert
     from the source files to get one.
     """

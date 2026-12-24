@@ -23,7 +23,7 @@ The PSM (Peptide Spectrum Match) view captures spectrum-level identification res
 | `posterior_error_probability` | PEP | PEP | 1 − PeptideProphet Probability (Probability in FragPipe 22) |
 | `is_decoy` | Reverse | --- | --- |
 | `calculated_mz` | From the peptidoform (`Mass` when a modification has no known mass) | --- | Calculated M/Z |
-| `observed_mz` | calculated_mz + m/z × Mass error [ppm] × 10⁻⁶; msms.txt `m/z` is theoretical, and it and its mass error leave isobaric labels out | --- | Observed M/Z |
+| `observed_mz` | m/z × (1 + Mass error [ppm] × 10⁻⁶); msms.txt `m/z` is theoretical without isobaric labels, and its mass error includes them | --- | Observed M/Z |
 | `protein_accessions` | Proteins | Protein.Group | Protein, Mapped Proteins |
 | `run_file_name` | Raw file | Run | Spectrum File |
 | `scan` | Scan number | --- | Scan |
@@ -111,7 +111,7 @@ The Protein Group view captures protein-level quantification and inference resul
 | `intensity` | Intensity [exp], Intensity L/M/H [exp] (SILAC), or Reporter intensity | PG.Quantity | `<exp> Intensity`, `<exp> Total Intensity`, or `<exp> MaxLFQ Intensity` for LFQ. Reporter intensity for isobaric data |
 | `additional_intensities` | LFQ intensity, iBAQ, MS/MS count; Ratio X/Y [normalized] [exp] (SILAC) | PG.MaxLFQ, PG.Normalised, PG.TopN, Genes.MaxLFQ, Genes.MaxLFQ.Unique, Genes.TopN, Genes.Quantity, Genes.Normalised | MaxLFQ (Unique) Intensity, Unique Intensity, Spectral Count, Unique Spectral Count, Total Spectral Count [exp] |
 | `is_decoy` | Reverse | Decoy (`--report-decoys`; accessions prefixed `DECOY_`) | --- |
-| `contaminant` | Potential contaminant | --- | --- |
+| `contaminant` | Potential contaminant, `Contaminant` before MaxQuant 1.5 | --- | --- |
 
 ## Top-Down Field Mappings
 

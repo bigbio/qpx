@@ -532,8 +532,9 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
             "run_file_name": row["run_file_name"],
             "scan": [scan_number] if scan_number is not None else [],
             "rt": row["rt"],
+            # MSstats writes 0 for a channel without a quantity.
             "intensities": [
-                {"label": label, "intensity": intensity}
+                {"label": label, "intensity": intensity or None}
                 for label, intensity in zip(row["labels"], row["intensity_values"], strict=True)
             ],
             "pg_accessions": pg_accessions,

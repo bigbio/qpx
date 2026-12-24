@@ -120,7 +120,7 @@ def test_a_writer_takes_the_structs_of_a_file_read_with_its_footer(diann, tmp_pa
         footers = [pq.read_metadata(path).metadata for path in (tmp_path / folder).rglob("*.parquet")]
         assert not any(map(file_layouts, footers))
         # A FeatureWriter takes the rows for new ones.
-        assert {footer.get(b"qpx.unique_definition") for footer in footers} == {None if folder == "file" else b"1.4"}
+        assert {footer.get(b"qpx.unique_definition") for footer in footers} == {None if folder == "file" else b"1.3"}
         assert _rows(tmp_path / folder, "feature", prefix) == _rows(diann / "source", "feature")
 
 

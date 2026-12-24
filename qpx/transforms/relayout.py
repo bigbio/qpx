@@ -13,9 +13,9 @@ import pyarrow.parquet as pq
 
 from qpx.core.engine import create_connection
 from qpx.core.sql import escape_path, sql_build, validate_identifier
-from qpx.transforms.mantissa import MANTISSA_BITS, MANTISSA_BITS_FOOTER_KEY, mantissa_footer, round_table, rounding_plan
+from qpx.transforms.mantissa import MANTISSA_BITS, mantissa_footer, round_table, rounding_plan
 from qpx.transforms.protein_properties import rewritten_schema
-from qpx.writers.base import _cast_column
+from qpx.writers.base import MANTISSA_BITS_FOOTER_KEY, _cast_column
 from qpx.writers.encoding import ROW_GROUP_ROWS, SampledParquetWriter, row_group_rows
 from qpx.writers.run_batches import RUN_BATCH, RUN_BATCH_GROUPS, run_batches_sql
 

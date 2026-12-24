@@ -139,10 +139,7 @@ class CdapBaseAdapter(BaseConverter):
             else:
                 # Fall back to the raw token (no flanking residue annotation).
                 accession, pre, post = token, None, None
-            is_decoy_token = accession.startswith(DECOY_PREFIX)
-            if is_decoy_token:
-                accession = accession[len(DECOY_PREFIX) :]
-            decoy_flags.append(is_decoy_token)
+            decoy_flags.append(accession.startswith(DECOY_PREFIX))
             records.append({"accession": accession, "pre": pre, "post": post})
 
         is_decoy = bool(records) and all(decoy_flags)

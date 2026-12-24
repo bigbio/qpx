@@ -204,8 +204,6 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         maps_built = pool.submit(self._build_protein_group_maps, protein_groups_path) if pool else None
         # Step 1: Load evidence into DuckDB
         self._load_evidence(evidence_path)
-        if loaded:
-            loaded(self.experiment_runs())
 
         # Step 2: Resolve column mappings against actual input columns
         actual_cols = {
@@ -215,6 +213,9 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             ).fetchall()
         }
         self._resolved = resolve_columns(_FEATURE_MAP, actual_cols)
+        self._require_identity_columns(evidence_path, self._resolved)
+        if loaded:
+            loaded(self.experiment_runs())
         self._shared_peptides = self._peptides_not_unique(peptides_path, actual_cols)
 
         # Step 3: Load the experiment type, isobaric channels, SILAC labels and fixed modifications
@@ -605,17 +606,9 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
     def _feature_numbers(self, batch: pa.RecordBatch, calculated_mz: np.ndarray) -> dict[str, np.ndarray]:
         """The float fields of a batch's features, NaN for a missing value."""
         r = self._resolved
-        mz = floats(batch, r.get("observed_mz", "m/z"))
-        # MaxQuant's m/z shifted by the recalibrated mass error is the measured m/z.
-        observed_mz = mz + mz * floats(batch, r.get("mass_error_ppm", "Mass error [ppm]")) * 1e-6
-        with np.errstate(divide="ignore", invalid="ignore"):
-            # Both m/z values must be positive for the error to be measurable.
-            error = (observed_mz - calculated_mz) / calculated_mz * 1e6
         parent_ion_fraction = floats(batch, "PIF")
         return {
-            "calculated_mz": calculated_mz,
-            "observed_mz": observed_mz,
-            "mass_error_ppm": np.where((calculated_mz > 0) & (observed_mz > 0), error, np.nan),
+            **self._mz_fields(batch, r, calculated_mz),
             "rt": floats(batch, r.get("rt", "Retention time")) * _SECONDS_PER_MINUTE,
             "rt_aligned": floats(batch, r.get("rt_aligned", "Calibrated retention time")) * _SECONDS_PER_MINUTE,
             "rt_start": floats(batch, r.get("rt_start", "Calibrated retention time start")) * _SECONDS_PER_MINUTE,

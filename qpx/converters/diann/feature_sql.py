@@ -514,11 +514,6 @@ def _build_channel_sql_parts(channel_col: str | None, qvalue_col: str | None, ha
     return "cl.canonical_label", helpers, channel_join
 
 
-# Fields describing the multiplet's peptidoform, which is the lightest partner's,
-# and so taken from the lightest channel's row.
-_LIGHTEST_CHANNEL_FIELDS = {"observed_mz", "mass_error_ppm"}
-
-
 _CHANNEL_AGGREGATES = {
     "channel_details": """LIST(STRUCT_PACK(
                 label := intensities[1].label,
@@ -530,6 +525,11 @@ _CHANNEL_AGGREGATES = {
     "representative_label": (
         "FIRST(intensities[1].label ORDER BY _qvalue NULLS LAST, intensities[1].label) AS representative_label"
     ),
+    # Of the lightest measured partner. The peptidoform and its calculated m/z are those of the lightest channel, whose
+    # mass offset is 0, so a multiplet that was not measured in that one has no mass error.
+    "observed_mz": "FIRST(observed_mz ORDER BY _channel_mass NULLS LAST, intensities[1].label) AS observed_mz",
+    "mass_error_ppm": """FIRST(mass_error_ppm ORDER BY intensities[1].label)
+            FILTER (WHERE COALESCE(_channel_mass, 0) = 0) AS mass_error_ppm""",
 }
 
 
@@ -589,8 +589,6 @@ def _aggregate_channel_rows_sql(row_sql: str, target_schema: pa.Schema) -> str:
                 "FILTER (WHERE additional_intensities IS NOT NULL) "
                 "AS additional_intensities"
             )
-        elif name in _LIGHTEST_CHANNEL_FIELDS:
-            select_parts.append(f"FIRST({quoted} ORDER BY _channel_mass NULLS LAST, intensities[1].label) AS {quoted}")
         else:
             select_parts.append(f"FIRST({quoted} ORDER BY _qvalue NULLS LAST, intensities[1].label) AS {quoted}")
 
