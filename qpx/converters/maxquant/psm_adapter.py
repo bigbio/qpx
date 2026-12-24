@@ -331,17 +331,8 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
     def _psm_numbers(self, batch: pa.RecordBatch, calculated_mz: np.ndarray) -> dict[str, np.ndarray]:
         """The float fields of a batch's PSMs, NaN for a missing value."""
         r = self._resolved
-        mz = floats(batch, r.get("observed_mz", "m/z"))
-        error_ppm = floats(batch, r.get("mass_error_ppm", "Mass error [ppm]"))
-        # The mass error leaves the labels out, so it shifts the m/z of the peptidoform that carries them.
-        observed_mz = np.where(np.isnan(calculated_mz), mz, calculated_mz) + mz * error_ppm * 1e-6
-        with np.errstate(divide="ignore", invalid="ignore"):
-            # Both m/z values must be positive for the error to be measurable.
-            error = (observed_mz - calculated_mz) / calculated_mz * 1e6
         return {
-            "calculated_mz": calculated_mz,
-            "observed_mz": observed_mz,
-            "mass_error_ppm": np.where((calculated_mz > 0) & (observed_mz > 0), error, np.nan),
+            **self._mz_fields(batch, r, calculated_mz),
             "rt": floats(batch, r.get("rt", "Retention time")) * _SECONDS_PER_MINUTE,
             "posterior_error_probability": floats(batch, r.get("posterior_error_probability", "PEP")),
             "ion_mobility": floats(batch, "1/K0"),

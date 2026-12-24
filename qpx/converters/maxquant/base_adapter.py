@@ -142,6 +142,25 @@ class MaxQuantBaseAdapter(BaseConverter, ABC):
         calculated[known] = (neutral[known] + charge[known] * PROTON_MASS) / charge[known]
         return calculated
 
+    @staticmethod
+    def _mz_fields(batch: pa.RecordBatch, resolved: dict[str, str], calculated_mz: np.ndarray) -> dict[str, np.ndarray]:
+        """The m/z fields of a batch's features or PSMs, NaN for a missing value.
+
+        MaxQuant's ``m/z`` is theoretical and leaves isobaric labels out. The
+        recalibrated mass error is the measurement's deviation from it, labels
+        included, so ``m/z`` shifted by the error is the measured m/z.
+        """
+        mz = floats(batch, resolved.get("observed_mz", "m/z"))
+        observed_mz = mz + mz * floats(batch, resolved.get("mass_error_ppm", "Mass error [ppm]")) * 1e-6
+        with np.errstate(divide="ignore", invalid="ignore"):
+            # Both m/z values must be positive for the error to be measurable.
+            error = (observed_mz - calculated_mz) / calculated_mz * 1e6
+        return {
+            "calculated_mz": calculated_mz,
+            "observed_mz": observed_mz,
+            "mass_error_ppm": np.where((calculated_mz > 0) & (observed_mz > 0), error, np.nan),
+        }
+
     @classmethod
     def _protein_list(cls, cell) -> list[str]:
         """Normalised accessions of a ``;``-separated MaxQuant protein cell.
@@ -336,8 +355,8 @@ class MaxQuantBaseAdapter(BaseConverter, ABC):
         if not fixed:
             self.logger.warning(
                 "Neither the SDRF nor MaxQuant's parameters.txt or summary.txt declares a fixed modification that can "
-                "be placed, so peptidoforms carry none; MaxQuant leaves fixed modifications out of 'Modified sequence' "
-                "although calculated_mz includes them"
+                "be placed, and MaxQuant leaves them out of 'Modified sequence', so peptidoforms carry none: the "
+                "calculated_mz of a peptide with one lacks its mass, which is then part of mass_error_ppm"
             )
         label = label_unimod(read_sdrf_labels(sdrf_path))
         if label is not None and all(accession != f"UNIMOD:{label}" for accession, _, _ in fixed):

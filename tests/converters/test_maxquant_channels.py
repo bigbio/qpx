@@ -232,6 +232,30 @@ def test_labels_no_column_count_places_fail(labels, n_columns):
         plex_for_columns("TMT", set(labels), n_columns)
 
 
+@pytest.mark.parametrize("table", ["evidence.txt", "msms.txt"])
+@pytest.mark.parametrize(("fields", "error"), [({}, pytest.approx(-2.6, abs=0.1)), ({"Charge": "0", "Mass": ""}, None)])
+def test_measured_mz_carries_the_isobaric_label(tmp_path, table, fields, error):
+    """MaxQuant's m/z leaves the TMT label out and its mass error includes it, in msms.txt as in evidence.txt.
+
+    The measured m/z does not need the calculated one, which a row without a charge or mass lacks.
+    """
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+    from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
+
+    _, _, sdrf = _write_inputs(tmp_path, TMT10, TMT10, 0)
+    # A precursor of PXD014145 (MaxQuant 1.6.0.16), which both tables list with these values.
+    row = dict(zip(_EVIDENCE_COLUMNS, _EVIDENCE_VALUES)) | {"Sequence": "AAAAAAAK", "Modified sequence": "_AAAAAAAK_"}
+    row |= {"m/z": "322.689939", "Mass": "643.365324", "Mass error [ppm]": "710160", "Scan number": "100", "Proteins": "P1"}
+    row |= fields
+    source = _write_tsv(tmp_path / table, list(row.items()) + _reporter(len(TMT10), 0))
+    with (MaxQuantFeatureAdapter if table == "evidence.txt" else MaxQuantPsmAdapter)() as adapter:
+        adapter.convert(str(source), str(tmp_path / "out.parquet"), sdrf_path=str(sdrf))
+    (converted,) = pq.read_table(tmp_path / "out.parquet").to_pylist()
+    assert converted["peptidoform"] == "[UNIMOD:737]-AAAAAAAK[UNIMOD:737]"
+    assert converted["observed_mz"] == pytest.approx(551.85144, abs=1e-3)
+    assert converted["mass_error_ppm"] == error
+
+
 def _quote_all(path):
     """Write the table *path* again with every field quoted, as a table saved with ``csv.QUOTE_ALL`` is."""
     rows = list(csv.reader(path.read_text().splitlines(), delimiter="\t"))

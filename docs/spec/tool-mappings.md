@@ -23,7 +23,7 @@ The PSM (Peptide Spectrum Match) view captures spectrum-level identification res
 | `posterior_error_probability` | PEP | PEP | 1 − PeptideProphet Probability (Probability in FragPipe 22) |
 | `is_decoy` | Reverse | --- | --- |
 | `calculated_mz` | From the peptidoform (`Mass` when a modification has no known mass) | --- | Calculated M/Z |
-| `observed_mz` | calculated_mz + m/z × Mass error [ppm] × 10⁻⁶; msms.txt `m/z` is theoretical, and it and its mass error leave isobaric labels out | --- | Observed M/Z |
+| `observed_mz` | m/z × (1 + Mass error [ppm] × 10⁻⁶); msms.txt `m/z` is theoretical without isobaric labels, and its mass error includes them | --- | Observed M/Z |
 | `protein_accessions` | Proteins | Protein.Group | Protein, Mapped Proteins |
 | `run_file_name` | Raw file | Run | Spectrum File |
 | `scan` | Scan number | --- | Scan |
