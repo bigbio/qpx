@@ -751,7 +751,7 @@ The converter supports multiple native ID formats for scan number extraction:
 - **Compressed files**: Supports both `.mzid` and `.mzid.gz` formats
 - **Modifications**: Full support for UNIMOD and custom modifications
 - **Scores**: Extracts all CV-term scores with `higher_better` flag annotation
-- **Decoy detection**: Automatic detection via `isDecoy` attribute; a file that marks no decoy falls back to the accession prefixes `DECOY`, `decoy_` and `rev_` (Kojak). A decoy that shares its target's accession (xiFDR) gets `DECOY_` before it in every view
+- **Decoy detection**: Automatic detection via `isDecoy` attribute; a file that marks no decoy falls back to the accession prefixes `DECOY`, `decoy_` and `rev_` (Kojak). A decoy whose accession has no marker, which is that of its target (xiFDR), gets `DECOY_` before it in every view; one with a marker (`XXX_`, `REV_`) keeps it
 - **Repeated identifications**: an identification that a spectrum result lists twice (xiFDR) is one PSM, the first
 - **Multi-file support**: Handles mzIdentML referencing multiple spectra files
 
@@ -939,8 +939,8 @@ qpxc convert cdap \
 Depending on `--view`:
 
 - **PSM**: `{output-prefix}.psm.parquet`
-- **Feature**: `{output-prefix}.feature.parquet`, one row per peptidoform, charge and fraction run, with one `intensities` entry per channel (null where CDAP reports no signal)
-- **Protein Group**: `{output-prefix}.pg.parquet`, one row per group, channel and quantification unit. `grouped_runs` is the plex: from `--sdrf-file`, else the runs that differ only in a `_fNN` suffix. `pdc2qpx` takes it from PDC metadata
+- **Feature**: `{output-prefix}.feature.parquet`, one row per peptidoform, charge and fraction run, with one `intensities` entry per channel (null where CDAP reports no signal). A target feature lists its target proteins alone
+- **Protein Group**: `{output-prefix}.pg.parquet`, one row per group, channel and quantification unit. `grouped_runs` is the plex: from `--sdrf-file`, else the runs that differ only in a `_fNN` suffix. `pdc2qpx` takes it from PDC metadata. Decoy accessions keep CDAP's `XXX_` marker, so decoys form groups of their own
 - **Ontology**: `{output-prefix}.ontology.parquet`
 - **Provenance**: `{output-prefix}.provenance.parquet`
 - **Dataset**: `{output-prefix}.dataset.parquet`
