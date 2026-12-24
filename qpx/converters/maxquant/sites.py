@@ -71,7 +71,7 @@ def _quantities(row: dict, experiment: str, labels: list[tuple[str, str, str]]) 
 
 def _site_rows(row: dict, modification: dict, experiment_runs: dict[str, list[str]], labels: list) -> list[dict]:
     positions = [cv for column, name in _TRACE_COLUMNS.items() if (cv := _trace(row, column, name))]
-    if row.get("Potential contaminant") == "+":
+    if "+" in (row.get("Potential contaminant"), row.get("Contaminant")):
         positions.append({"cv_name": "potential_contaminant", "cv_value": "true"})
     base = {
         **modification,

@@ -261,6 +261,15 @@ class MaxQuantBaseAdapter(BaseConverter, ABC):
             raise ValueError(f"{protein_groups_path} has no 'Protein IDs' column, which lists the members of each group")
 
     @staticmethod
+    def _require_identity_columns(path: str, resolved: dict[str, str]) -> None:
+        """Every row of evidence.txt and msms.txt names its run, peptidoform and charge."""
+        fields = {"run_file_name": "Raw file", "modified_sequence": "Modified sequence", "charge": "Charge"}
+        if missing := [f"'{column}'" for field, column in fields.items() if field not in resolved]:
+            raise ValueError(
+                f"{path} has no {' or '.join(missing)} column. MaxQuant 1.2, which writes 'Raw File', is not supported"
+            )
+
+    @staticmethod
     def _detect_pg_columns(df: pd.DataFrame) -> tuple:
         """Detect accession, q-value, and gene name columns in proteinGroups."""
         acc_col = "Protein IDs" if "Protein IDs" in df.columns else None

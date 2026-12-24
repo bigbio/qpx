@@ -142,6 +142,7 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
             for c in self._conn.execute("SELECT column_name FROM information_schema.columns WHERE table_name='msms'").fetchall()
         }
         self._resolved = resolve_columns(_PSM_MAP, actual_cols)
+        self._require_identity_columns(msms_path, self._resolved)
         self._states = self._labeling_states(msms_path, actual_cols, sdrf_path)
         self._drop_duplicate_psms()
 

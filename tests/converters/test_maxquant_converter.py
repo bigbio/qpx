@@ -625,6 +625,36 @@ def test_feature_pg_qvalue_and_genes_keyed_on_full_membership(tmp_path):
     assert by_seq["PEPTIDEB"]["gg_names"] == ["GENEB"]
 
 
+@pytest.mark.parametrize("table", ["evidence.txt", "msms.txt"])
+def test_a_table_without_the_columns_of_the_identity_stops_the_conversion(tmp_path, table):
+    """MaxQuant 1.2 capitalises column names: its rows, read without run and peptidoform, collapsed into a few."""
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+    from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
+
+    path = tmp_path / table
+    path.write_text("Raw File\tSequence\tModified Sequence\tCharge\tScan Number\nrun1\tPEPTIDEK\t_PEPTIDEK_\t2\t7\n")
+    adapter_class = MaxQuantFeatureAdapter if table == "evidence.txt" else MaxQuantPsmAdapter
+
+    with adapter_class() as adapter, pytest.raises(ValueError, match="no 'Raw file' or 'Modified sequence' column"):
+        adapter.convert(str(path), str(tmp_path / "out.parquet"))
+
+
+@pytest.mark.parametrize("column", ["Potential contaminant", "Contaminant"])
+def test_pg_reads_the_contaminant_column_of_every_maxquant(tmp_path, column):
+    """MaxQuant before 1.5 names it ``Contaminant``."""
+    from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
+
+    evidence, protein_groups = tmp_path / "evidence.txt", tmp_path / "proteinGroups.txt"
+    evidence.write_text("Raw file\tExperiment\nrun1\tA\n")
+    protein_groups.write_text(f"id\tProtein IDs\tIntensity A\t{column}\n0\tP1\t100\t\n1\tCON__P2\t50\t+\n")
+    out = tmp_path / "out.pg.parquet"
+    with MaxQuantPgAdapter() as adapter:
+        adapter.convert(str(protein_groups), str(out), evidence_path=str(evidence))
+
+    rows = pq.read_table(out, columns=["anchor_protein", "contaminant"]).to_pylist()
+    assert {row["anchor_protein"]: row["contaminant"] for row in rows} == {"P1": False, "CON__P2": True}
+
+
 def test_feature_warns_on_dropped_tmt_channels(caplog):
     """Bug #248 (M): channels with no reporter column must warn, not vanish silently."""
     from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter

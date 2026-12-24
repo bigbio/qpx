@@ -111,7 +111,7 @@ The Protein Group view captures protein-level quantification and inference resul
 | `intensity` | Intensity [exp], Intensity L/M/H [exp] (SILAC), or Reporter intensity | PG.Quantity | `<exp> Intensity`, `<exp> Total Intensity`, or `<exp> MaxLFQ Intensity` for LFQ. Reporter intensity for isobaric data |
 | `additional_intensities` | LFQ intensity, iBAQ, MS/MS count; Ratio X/Y [normalized] [exp] (SILAC) | PG.MaxLFQ, PG.Normalised, PG.TopN, Genes.MaxLFQ, Genes.MaxLFQ.Unique, Genes.TopN, Genes.Quantity, Genes.Normalised | MaxLFQ (Unique) Intensity, Unique Intensity, Spectral Count, Unique Spectral Count, Total Spectral Count [exp] |
 | `is_decoy` | Reverse | Decoy (`--report-decoys`; accessions prefixed `DECOY_`) | --- |
-| `contaminant` | Potential contaminant | --- | --- |
+| `contaminant` | Potential contaminant, `Contaminant` before MaxQuant 1.5 | --- | --- |
 
 ## Top-Down Field Mappings
 

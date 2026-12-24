@@ -193,7 +193,7 @@ maxquant:
       anchor_protein: ["Majority protein IDs"]
       global_qvalue: ["Q-value"]
       is_decoy: ["Reverse"]
-      contaminant: ["Potential contaminant"]
+      contaminant: ["Potential contaminant", "Contaminant"]
       sequence_coverage: ["Sequence coverage [%]"]
       molecular_weight: ["Mol. weight [kDa]"]
       peptide_count_total: ["Peptides"]

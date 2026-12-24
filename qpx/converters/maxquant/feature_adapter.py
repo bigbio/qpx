@@ -204,8 +204,6 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
         maps_built = pool.submit(self._build_protein_group_maps, protein_groups_path) if pool else None
         # Step 1: Load evidence into DuckDB
         self._load_evidence(evidence_path)
-        if loaded:
-            loaded(self.experiment_runs())
 
         # Step 2: Resolve column mappings against actual input columns
         actual_cols = {
@@ -215,6 +213,9 @@ class MaxQuantFeatureAdapter(MaxQuantBaseAdapter):  # pylint: disable=too-many-i
             ).fetchall()
         }
         self._resolved = resolve_columns(_FEATURE_MAP, actual_cols)
+        self._require_identity_columns(evidence_path, self._resolved)
+        if loaded:
+            loaded(self.experiment_runs())
         self._shared_peptides = self._peptides_not_unique(peptides_path, actual_cols)
 
         # Step 3: Load the experiment type, isobaric channels, SILAC labels and fixed modifications
