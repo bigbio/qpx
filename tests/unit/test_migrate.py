@@ -1251,29 +1251,8 @@ def test_ontology_rows_take_the_current_terms(old_dataset, tmp_path):
     assert rows["proteotypic", "feature"]["ontology_version"] is None
 
 
-@pytest.mark.parametrize(
-    ("runs", "features", "psms", "expected"),
-    [
-        ({"a.d.zip": ["a.d.zip"], "blank.d.zip": ["blank.d.zip"]}, ["a"], ["a"], ["a", "blank"]),
-        ({"a_1": ["a_1.5ug.raw"], "b": ["b.raw"]}, ["a_1.5ug", "b"], [], ["a_1.5ug", "b"]),
-        ({"a_1": ["a_1.5ug.raw"]}, [], ["a_1.5ug"], ["a_1.5ug"]),
-        ({"a_1": ["a_1.5ug.raw", "a_1.7ug.raw"]}, ["a_1.5ug", "a_1.7ug"], [], ["a_1"]),
-        ({"a.d.zip": ["a.d.zip"]}, ["a.d.zip"], [], ["a.d.zip"]),
-        ({"a_HCD": ["a.raw"]}, ["a_HCD"], ["a"], ["a_HCD"]),
-        ({"a.d.zip": ["a.d.zip"]}, [], [], ["a.d.zip"]),
-    ],
-    ids=[
-        "a-kept-suffix",
-        "cut-at-a-dot",
-        "psms-only",
-        "two-files-cut-to-one-run",
-        "named-so-by-the-features",
-        "split-by-method",
-        "no-view-to-tell",
-    ],
-)
-def test_runs_that_only_run_parquet_names_apart_take_the_names_of_their_files(tmp_path, caplog, runs, features, psms, expected):
-    """QPX before 1.4.0 kept some suffixes of a data file in run.parquet, and QPX 1.0 cut its name at the first dot."""
+def _migrated_runs(tmp_path, runs, named):
+    """The run rows of a migrated dataset with *runs*, each given with its data files, and views with a row per run in *named*."""
     folder = tmp_path / "old"
     folder.mkdir()
     rows = [
@@ -1286,12 +1265,60 @@ def test_runs_that_only_run_parquet_names_apart_take_the_names_of_their_files(tm
         for run, files in runs.items()
     ]
     _write(folder / "old.run.parquet", rows)
-    for view, record, names in (("feature", make_feature_record, features), ("psm", make_psm_record, psms)):
-        if names:
-            _write(folder / f"old.{view}.parquet", [record(run_file_name=name) for name in names])
+    records = {"feature": make_feature_record, "pg": make_pg_record, "psm": make_psm_record}
+    for view, names in named.items():
+        _write(folder / f"old.{view}.parquet", [records[view](run_file_name=name) for name in names])
     migrate_dataset(folder, tmp_path / "new")
+    return pq.read_table(tmp_path / "new" / "old.run.parquet").to_pylist()
 
-    migrated = pq.read_table(tmp_path / "new" / "old.run.parquet").to_pylist()
+
+@pytest.mark.parametrize(
+    ("runs", "named", "expected"),
+    [
+        ({"a.d.zip": ["a.d.zip"], "blank.d.zip": ["blank.d.zip"]}, {"feature": ["a"], "psm": ["a"]}, ["a", "blank"]),
+        ({"a_1": ["a_1.5ug.raw"], "b": ["b.raw"]}, {"feature": ["a_1.5ug", "b"]}, ["a_1.5ug", "b"]),
+        ({"a_1": ["a_1.5ug.raw"]}, {"psm": ["a_1.5ug"]}, ["a_1.5ug"]),
+        ({"a.d.zip": ["a.d.zip"]}, {"pg": ["a"]}, ["a"]),
+        ({"a_1": ["a_1.5ug.raw", "a_1.7ug.raw"]}, {"feature": ["a_1.5ug", "a_1.7ug"]}, ["a_1"]),
+        ({"a.d.zip": ["a.d.zip"]}, {"feature": ["a.d.zip"]}, ["a.d.zip"]),
+        ({"a_HCD": ["a.raw"]}, {"feature": ["a_HCD"], "psm": ["a"]}, ["a_HCD"]),
+        ({"a_HCD": ["a.raw"]}, {"pg": ["a_HCD"], "psm": ["a"]}, ["a_HCD"]),
+        ({"a.d.zip": ["a.d.zip"]}, {}, ["a.d.zip"]),
+    ],
+    ids=[
+        "a-kept-suffix",
+        "cut-at-a-dot",
+        "psms-only",
+        "protein-groups-only",
+        "two-files-cut-to-one-run",
+        "named-so-by-the-features",
+        "split-by-method",
+        "split-by-method-without-features",
+        "no-view-to-tell",
+    ],
+)
+def test_runs_that_only_run_parquet_names_apart_take_the_names_of_their_files(tmp_path, caplog, runs, named, expected):
+    """QPX before 1.4.0 kept some suffixes of a data file in run.parquet, and QPX 1.0 cut its name at the first dot."""
+    migrated = _migrated_runs(tmp_path, runs, named)
     assert [(row["run_accession"], row["run_file_name"]) for row in migrated] == [(name, name) for name in expected]
     assert [row["file_name"] for row in migrated] == [files[0] for files in runs.values()]
     assert "not in run.parquet" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("files", "named"),
+    [
+        ({"a.d.zip": "a.d.zip", "a.wiff2": "a.wiff2"}, {"feature": ["a"]}),
+        ({"a": "a.raw", "a.wiff2": "a.wiff2"}, {"feature": ["a"]}),
+        ({"a.d.zip": "a.d.zip", "a.wiff2": "a.wiff2"}, {"feature": ["a", "a.d.zip"]}),
+        ({"a_CID": "a.raw", "a_HCD": "a.raw"}, {"psm": ["a"]}),
+    ],
+    ids=["two-suffixes", "the-name-of-another-run", "one-named-by-the-features", "split-by-method"],
+)
+def test_runs_with_data_files_of_one_name_keep_theirs(tmp_path, caplog, files, named):
+    """With one name for two runs, a feature would have the samples of both."""
+    migrated = _migrated_runs(tmp_path, {run: [name] for run, name in files.items()}, named)
+    assert [(row["run_accession"], row["run_file_name"], row["file_name"]) for row in migrated] == [
+        (run, run, name) for run, name in files.items()
+    ]
+    assert "The rows of a can be of several runs" in caplog.text

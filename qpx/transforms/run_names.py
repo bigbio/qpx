@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from pathlib import Path
-from typing import Iterator
+from typing import Iterable, Iterator
 
 import pyarrow.parquet as pq
 
 from qpx.core.engine import create_connection
 from qpx.core.files import run_file_stem
-from qpx.core.sql import sql_build, validate_identifier
+from qpx.core.sql import sql_build
 from qpx.dataset import Dataset
 from qpx.transforms.relayout import _quoted
 
@@ -21,18 +22,27 @@ logger = logging.getLogger(__name__)
 _IDXML_RUN_SUFFIX = "_consensus_fdr_filter.idXML"
 _SPLIT_RUN_SUFFIXES = ("_CID", "_HCD")
 _RUN_NAMES_SQL = "SELECT DISTINCT $column FROM read_parquet($source)"
+# The columns that name the runs of a view; the last one is that of the raw MSNet psm files.
+_RUN_COLUMNS = {
+    "run_file_name": "run_file_name",
+    "grouped_runs": "unnest(grouped_runs)",
+    "reference_file_name": "reference_file_name",
+}
 
 
-def _files(folder: Path, view: str) -> Iterator[Path]:
-    return folder.glob(f"*{Dataset.writer_for(view)[1]}")
+def _files(folder: Path, views: Iterable[str]) -> Iterator[Path]:
+    return (path for view in views for path in folder.glob(f"*{Dataset.writer_for(view)[1]}"))
 
 
-def _listed_runs(source: Path) -> set[str]:
-    """The runs that the rows of a feature or psm *source* name."""
-    column = "reference_file_name" if "reference_file_name" in pq.read_schema(source).names else "run_file_name"
-    sql = sql_build(_RUN_NAMES_SQL, column=validate_identifier(column), source=_quoted(source))
+def _listed_runs(sources: Iterable[Path]) -> set[str]:
+    """The runs that the rows of the view files *sources* name."""
+    listed = set()
     with create_connection() as con:
-        return {name for (name,) in con.sql(sql).fetchall()} - {None}
+        for source in sources:
+            for name in _RUN_COLUMNS.keys() & set(pq.read_schema(source).names):
+                sql = sql_build(_RUN_NAMES_SQL, column=_RUN_COLUMNS[name], source=_quoted(source))
+                listed.update(run for (run,) in con.sql(sql).fetchall())
+    return listed - {None}
 
 
 def _file_stem(row: dict) -> str | None:
@@ -41,22 +51,33 @@ def _file_stem(row: dict) -> str | None:
     return run_file_stem(row.get("file_name") or "") if len(labels) == len(set(labels)) else None
 
 
+def _data_file_names(folder: Path) -> dict[str, str]:
+    """The runs of run.parquet, each with the name of its data file, or its own if it has none or several."""
+    rows = (row for path in _files(folder, ["run"]) for row in pq.read_table(path).to_pylist())
+    return {row["run_file_name"]: _file_stem(row) or row["run_file_name"] for row in rows}
+
+
 def _run_names(folder: Path) -> dict[str, str]:
-    """The runs of run.parquet, each with the name it takes: that of its data file, where the features or PSMs have this one.
+    """The runs of run.parquet, each with the name it takes: that of its data file, where the other views have this one.
 
     QPX 1.0 cut the name of a data file at its first dot in run.parquet, which made one run of files that differ after it,
-    and versions before 1.4.0 kept a suffix there, such as ``.d.zip`` or ``.wiff2``. A run without features and PSMs
-    follows the others.
+    and versions before 1.4.0 kept a suffix there, such as ``.d.zip`` or ``.wiff2``. A run without rows in the other views
+    follows the others. Runs that would take one name, such as those of a file split by dissociation method, keep theirs.
     """
-    rows = [row for path in _files(folder, "run") for row in pq.read_table(path).to_pylist()]
-    names = {row["run_file_name"]: row["run_file_name"] for row in rows}
-    stems = {row["run_file_name"]: _file_stem(row) for row in rows}
-    stems = {run: stem for run, stem in stems.items() if stem and stem not in names}
-    if stems:
-        listed = set().union(*map(_listed_runs, [*_files(folder, "feature"), *_files(folder, "psm")]))
-        if listed & set(stems.values()):
-            names |= {run: stem for run, stem in stems.items() if run not in listed}
-    return names
+    stems = _data_file_names(folder)
+    names = {run: run for run in stems}
+    if stems == names:
+        return names
+    listed = _listed_runs(_files(folder, set(Dataset.structure_names()) - {"run"}))
+    claims = Counter([*names, *(stem for run, stem in stems.items() if stem != run)])
+    moved = {run: stem for run, stem in stems.items() if stem != run and run not in listed}
+    if shared := sorted(stem for stem in listed & set(moved.values()) if claims[stem] > 1):
+        logger.warning(
+            "The rows of %s can be of several runs in run.parquet, whose data files have that name: these runs keep theirs",
+            ", ".join(shared),
+        )
+    unique = {run: stem for run, stem in moved.items() if claims[stem] == 1}
+    return names | unique if listed & set(unique.values()) else names
 
 
 def _old_spellings(run: str) -> set[str]:
@@ -74,7 +95,7 @@ def run_spellings(view: str, source: Path) -> dict[str, str]:
     if view == "run" or not names:
         return names
     runs = set(names.values())
-    listed = _listed_runs(source)
+    listed = _listed_runs([source])
     missing = listed - runs
     if not missing:
         return {}
