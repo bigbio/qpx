@@ -131,3 +131,14 @@ def test_a_fraction_with_one_label_keeps_the_channels_of_its_unit(tmp_path):
         ["AAK", 6.0, "F1;F2|L"],
         ["CCK", 3.0, "F1;F2|L"],
     ]
+
+
+def test_a_channel_the_run_does_not_list_is_not_given_its_one_sample(tmp_path):
+    """A TMT run listing only TMT126 keeps TMT127N unmatched, as validation reports it; only a label-free sample takes any label."""
+    channels = [{"label": "TMT126", "intensity": 101.0}, {"label": "TMT127N", "intensity": 53.0}]
+    _write(tmp_path, [make_feature_record(intensities=channels)], sample_label="TMT126")
+
+    with Dataset(tmp_path) as ds:
+        rows = ds.peptide_view.intensity().to_df()
+
+    assert rows[["sample_accession", "label", "intensity"]].values.tolist() == [["SAMPLE_01", "TMT126", 101.0]]

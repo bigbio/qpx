@@ -14,10 +14,11 @@ Key schema changes:
 from __future__ import annotations
 
 import logging
-import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
+import duckdb
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -27,8 +28,10 @@ from qpx.converters.diann.base_adapter import (
     BATCH_ROWS,
     DiaNNBaseAdapter,
     decoy_protein_group_sql,
-    run_name_sql,
 )
+from qpx.converters.diann.constants import to_proforma
+from qpx.converters.diann.feature_sql import _qvalue_filter_sql, decoy_flag_sql, register_group_specificity
+from qpx.converters.diann.group_specificity import group_join_sql, group_unique_select
 from qpx.converters.diann.pg_columns import (
     _ADDITIONAL_QUANTITIES,
     _ADDITIONAL_SCORES,
@@ -42,7 +45,7 @@ from qpx.converters.diann.pg_columns import (
     _text,
 )
 from qpx.converters.mappings import get_field_mappings
-from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
+from qpx.core.files import file_basename, run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.query import _escape_sql_string
 from qpx.core.sql import sql_build, validate_identifier
@@ -53,20 +56,17 @@ logger = logging.getLogger(__name__)
 _BATCH_SQL = """
             SELECT
                 $select_clause
-            FROM report
+            FROM report r
+            $specificity_join
             $channel_join
-            WHERE $run_col IN ($placeholders)
-              AND $pg_col IS NOT NULL
+            WHERE r.$run_col IN ($placeholders)
+              AND r.$pg_col IS NOT NULL
               $qvalue_filter
             """
 
-_EXT_RE = re.compile(RUN_FILE_SUFFIX_PATTERN)
-
 # Extra columns needed for PG aggregation but not in the field mappings
 _PG_EXTRA_COLS = [
-    ('"Proteotypic"', "proteotypic"),
     ('"Stripped.Sequence"', "stripped_sequence"),
-    ('"Precursor.Id"', "precursor_id"),
     # Raw protein-group quantity (label-free primary intensity). Kept distinct
     # from PG.MaxLFQ (additional_intensities) so the primary value is not the
     # MaxLFQ matrix number duplicated under the "LFQ" label.
@@ -90,14 +90,14 @@ _PG_EXTRA_COLS = [
     ('"Protein.Q.Value"', "protein_qvalue"),
 ]
 
-# Precursor q-value column filtered by ``qvalue_threshold``, as in the feature view.
-_PRECURSOR_QVALUE_COL = "Q.Value"
-
-# Present when DIA-NN ran with --report-decoys (1 = decoy precursor).
-_DECOY_COL = "Decoy"
-
-# Proteotypic flags in a text column: int, float and bool flags as they print.
-_PROTEOTYPIC_VALUES = ("1", "1.0", "True")
+# The report column of each name the pg view writes in additional_intensities and additional_scores,
+# the source column of its ontology row.
+_ALIAS_COLUMNS = {alias: column.strip('"') for column, alias in _PG_EXTRA_COLS} | {
+    "lfq": get_field_mappings("diann", "pg")["lfq"][0]
+}
+PG_SOURCE_COLUMNS = {name: [_ALIAS_COLUMNS[alias]] for alias, name in _ADDITIONAL_QUANTITIES} | {
+    name: [_ALIAS_COLUMNS[name]] for name in _ADDITIONAL_SCORES
+}
 
 # Protein-group quantities, aggregated per (group, run, channel).
 _QUANTITY_COLUMNS = ("pg_quantity_raw", *(alias for alias, _ in _ADDITIONAL_QUANTITIES))
@@ -107,23 +107,37 @@ _ROWS_VIEW = "diann_pg_batch_rows"
 
 # One row per (protein group, run): its smallest producer representation, the
 # batch positions of its first rows in report order with a name and with a gene,
-# and its distinct stripped sequences and features, overall and among proteotypic
-# rows.
+# and its counts of sequences and (light peptidoform, charge) pairs. bool_and
+# ignores nulls: any false wins; a null result means every observation was unknown.
 _GROUPS_SQL = f"""
-    SELECT
-        _key,
-        _run,
-        min(_raw) AS _leader,
-        arg_min(_row, _order) FILTER (WHERE _has_names) AS _names_row,
-        arg_min(_row, _order) FILTER (WHERE _has_genes) AS _genes_row,
-        count(DISTINCT _sequence) AS total_sequences,
-        count(DISTINCT _sequence) FILTER (WHERE _proteotypic) AS unique_sequences,
-        count(DISTINCT _feature) AS total_features,
-        count(DISTINCT _feature) FILTER (WHERE _proteotypic) AS unique_features
-    FROM {_ROWS_VIEW}
-    WHERE _key >= 0
-    GROUP BY _key, _run
-    ORDER BY _key, _run
+    WITH annotations AS (
+        SELECT _key, _run,
+            min(_raw) AS _leader,
+            arg_min(_row, _order) FILTER (WHERE _has_names) AS _names_row,
+            arg_min(_row, _order) FILTER (WHERE _has_genes) AS _genes_row
+        FROM {_ROWS_VIEW}
+        WHERE _key >= 0
+        GROUP BY _key, _run
+    ), objects AS (
+        SELECT _key, _run, grouping(_sequence) = 0 AS is_sequence,
+            CASE WHEN grouping(_sequence) = 0 THEN _sequence IS NOT NULL
+                 ELSE _peptidoform IS NOT NULL AND _charge IS NOT NULL END AS identified,
+            bool_and(_specific) AS specific
+        FROM {_ROWS_VIEW}
+        WHERE _key >= 0
+        GROUP BY GROUPING SETS ((_key, _run, _sequence), (_key, _run, _peptidoform, _charge))
+    ), counts AS (
+        SELECT _key, _run,
+            count(*) FILTER (WHERE is_sequence AND identified) AS total_sequences,
+            count(*) FILTER (WHERE is_sequence AND identified AND specific) AS unique_sequences,
+            bool_and(identified AND specific IS NOT NULL) FILTER (WHERE is_sequence) AS peptide_counts_known,
+            count(*) FILTER (WHERE NOT is_sequence AND identified) AS total_features,
+            count(*) FILTER (WHERE NOT is_sequence AND identified AND specific) AS unique_features,
+            bool_and(identified AND specific IS NOT NULL) FILTER (WHERE NOT is_sequence) AS feature_counts_known
+        FROM objects
+        GROUP BY _key, _run
+    )
+    SELECT * FROM annotations JOIN counts USING (_key, _run) ORDER BY _key, _run
 """
 
 
@@ -179,15 +193,11 @@ def _positive(column: pa.ChunkedArray) -> np.ndarray:
     return np.where(values > 0, values, np.nan)
 
 
-def _proteotypic(column: pa.ChunkedArray) -> pa.ChunkedArray:
-    """Whether DIA-NN flags each row proteotypic: 1 in a numeric column, true in a boolean one, or their text."""
-    if pa.types.is_boolean(column.type):
-        flags = column
-    elif pa.types.is_integer(column.type) or pa.types.is_floating(column.type):
-        flags = pc.equal(column, 1)
-    else:
-        flags = pc.is_in(pc.cast(column, pa.string()), value_set=pa.array(_PROTEOTYPIC_VALUES))
-    return pc.fill_null(flags, False)
+def _peptidoform_codes(values: pa.ChunkedArray, mod_masses: tuple[tuple[str, float], ...]) -> pa.Array:
+    """Code the light peptidoforms, parsing each distinct DIA-NN notation once per batch."""
+    encoded = values.combine_chunks().dictionary_encode()
+    forms = pa.array([to_proforma(value, mod_masses) or None for value in encoded.dictionary.to_pylist()], pa.string())
+    return forms.dictionary_encode().indices.take(encoded.indices)
 
 
 def _annotated(column: pa.ChunkedArray) -> pa.ChunkedArray:
@@ -222,6 +232,19 @@ class DiannPgAdapter(DiaNNBaseAdapter):
             )
     """
 
+    def __init__(
+        self,
+        duckdb_memory: str | None = None,
+        duckdb_threads: int | None = None,
+        conn: duckdb.DuckDBPyConnection | None = None,
+        *,
+        mod_masses: tuple[tuple[str, float], ...] = (),
+    ):
+        super().__init__(duckdb_memory, duckdb_threads, conn)
+        self._resolved_feature: dict[str, str] = {}
+        self._mod_masses = mod_masses
+        self.additional_maxlfq_from_matrix = False
+
     def convert(
         self,
         diann_report: str,
@@ -237,7 +260,7 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         Args:
             diann_report: Path to the DIA-NN ``report.tsv``.
             pg_matrix_path: Optional DIA-NN ``pg_matrix.tsv``. A label-free group
-                without PG.MaxLFQ in the report takes the matrix value; the
+                without a positive PG.MaxLFQ in the report takes the matrix value; the
                 report alone gives the pg view, and DIA-NN writes no matrix for
                 a channel (plexDIA) report.
             output_path: Destination Parquet path.
@@ -252,10 +275,10 @@ class DiannPgAdapter(DiaNNBaseAdapter):
                 carried for every group and never filtered (bigbio/qpx#342).
         """
         # Step 1: Load report into DuckDB
-        self._load_diann_report(diann_report)
+        runs = self._load_diann_report(diann_report, sdrf_path)
 
         # Step 2: Load PG matrix and pre-index for O(1) lookups
-        pg_matrix_indexed = self._load_pg_matrix(pg_matrix_path).set_index("pg_accessions") if pg_matrix_path else None
+        pg_matrix_indexed = self._load_pg_matrix(pg_matrix_path, runs).set_index("pg_accessions") if pg_matrix_path else None
 
         # Step 3: Cache report columns and resolve mappings (once, not per batch)
         report_cols = {
@@ -263,13 +286,14 @@ class DiannPgAdapter(DiaNNBaseAdapter):
             for c in self._conn.execute("SELECT column_name FROM information_schema.columns WHERE table_name='report'").fetchall()
         }
         self._resolved_pg = resolve_columns(get_field_mappings("diann", "pg"), report_cols)
+        self._resolved_feature = resolve_columns(get_field_mappings("diann", "feature"), report_cols)
+        register_group_specificity(self._conn, self._resolved_feature, report_cols, qvalue_threshold)
         channel_col = self._register_channel_labels(report_cols, sdrf_path)
 
-        # Step 4: Get unique runs and process in batches
-        runs = self._get_unique_runs()
-
+        # Step 4: Process in batches of runs
         quantified = 0
-        batches = list(self._run_batches(validate_identifier(self._resolved_pg["run_file_name"]), runs, batch_rows))
+        self.additional_maxlfq_from_matrix = False
+        batches = list(self._run_batches(validate_identifier(self._resolved_pg["run_file_name"]), list(runs), batch_rows))
         # A worker thread queries the next batch's rows, on its own cursor, while this one is aggregated and written.
         with (
             PgWriter(output_path, creator=creator, struct_tables="diann") as writer,
@@ -304,10 +328,10 @@ class DiannPgAdapter(DiaNNBaseAdapter):
     # Data loading
     # ------------------------------------------------------------------
 
-    def _load_pg_matrix(self, path: str) -> pd.DataFrame:
-        """Load the DIA-NN PG matrix TSV."""
-        # Resolve against TSV header columns (may differ from report)
-        header = pd.read_csv(path, sep="\t", nrows=0).columns.tolist()
+    def _load_pg_matrix(self, path: str, reported: dict[str, str]) -> pd.DataFrame:
+        """Load the DIA-NN PG matrix TSV, with the name of each *reported* run for its column, and no other run columns."""
+        # Resolve against TSV header columns (may differ from report), read as a row: pandas renames a repeated column
+        header = pd.read_csv(path, sep="\t", header=None, nrows=1, dtype=str, keep_default_na=False).iloc[0].tolist()
         header_set = set(header)
         pg_matrix_resolved = resolve_columns(get_field_mappings("diann", "pg"), header_set)
         pg_col = pg_matrix_resolved["pg_accessions"]
@@ -315,19 +339,25 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         genes_col = pg_matrix_resolved["gg_accessions"]
 
         meta_cols = {pg_col, names_col, genes_col, "Protein.Ids", "First.Protein.Description"}
-        run_cols = [c for c in header if c not in meta_cols]
-        usecols = [pg_col, names_col, genes_col] + run_cols
-        df = pd.read_csv(path, sep="\t", usecols=usecols)
+        run_cols = [c for c in header if c and c not in meta_cols]
+        # A run's column has the path of its raw file, which the report names without the extension, or with it as given
+        names = [run_file_stem(c) for c in run_cols], [file_basename(c) for c in run_cols]
+        named = max(names, key=lambda columns: len(reported.keys() & columns))
+        repeated = sorted(run for run, count in Counter(reported[run] for run in named if run in reported).items() if count > 1)
+        if repeated:
+            raise ValueError("DIA-NN PG matrix has several columns of the same run: " + ", ".join(repeated[:10]))
+        runs = {column: reported[run] for column, run in zip(run_cols, named) if run in reported}
+        usecols = [pg_col, names_col, genes_col, *runs]
+        df = pd.read_csv(path, sep="\t", usecols=usecols, dtype={pg_col: str})
         df.rename(
             columns={
                 pg_col: "pg_accessions",
                 names_col: "pg_names",
                 genes_col: "gg_accessions",
+                **runs,
             },
             inplace=True,
         )
-        # Strip common file extensions from run column names
-        df.columns = [_EXT_RE.sub("", c) for c in df.columns]
         df["pg_accessions"] = df["pg_accessions"].map(_canonical_pg_membership)
         duplicate_keys = sorted(df.loc[df["pg_accessions"].duplicated(keep=False), "pg_accessions"].unique())
         if duplicate_keys:
@@ -335,18 +365,6 @@ class DiannPgAdapter(DiaNNBaseAdapter):
                 "DIA-NN PG matrix contains duplicate canonical protein-group memberships: " + ", ".join(duplicate_keys[:10])
             )
         return df
-
-    def _get_unique_runs(self) -> list[str]:
-        """Get sorted list of unique Run values from the report."""
-        run_col = self._resolved_pg["run_file_name"]
-        qcol = validate_identifier(run_col)
-        rows = self._conn.execute(
-            sql_build(
-                "SELECT DISTINCT $col FROM report ORDER BY $col",
-                col=qcol,
-            )
-        ).fetchall()
-        return [r[0] for r in rows]
 
     # ------------------------------------------------------------------
     # Batch processing
@@ -358,23 +376,27 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         r = self._resolved_pg
 
         # Decoy rows form their own group with DECOY_ accessions.
-        pg_group = f'"{r["pg_accessions"]}"'
-        if _DECOY_COL in actual_report_cols:
-            pg_group = decoy_protein_group_sql(pg_group, f'"{_DECOY_COL}"')
+        feature = self._resolved_feature
+        pg_col = f'r."{r["pg_accessions"]}"'
+        decoy_col = feature.get("decoy")
+        pg_group = decoy_protein_group_sql(pg_col, f'r."{decoy_col}"') if decoy_col else pg_col
         select_parts = [f"{pg_group} AS pg_accessions"]
-        select_parts += [f'"{col}" AS {qpx_field}' for qpx_field, col in r.items() if qpx_field != "pg_accessions"]
+        select_parts += [f'r."{col}" AS {qpx_field}' for qpx_field, col in r.items() if qpx_field != "pg_accessions"]
         # Add extra columns needed for aggregation (guarded by presence)
         for src_col, alias in _PG_EXTRA_COLS:
             raw_name = src_col.strip('"')
             if raw_name in actual_report_cols:
-                select_parts.append(f'"{raw_name}" AS {alias}')
+                select_parts.append(f'r."{raw_name}" AS {alias}')
+        for field, kind in (("modified_sequence", "VARCHAR"), ("charge", "SMALLINT")):
+            source = f'r."{feature[field]}"' if field in feature else "NULL"
+            select_parts.append(f"CAST({source} AS {kind}) AS {field}")
+        members = f"list_filter(string_split({pg_col}, ';'), lambda x: trim(x) <> '')"
+        select_parts.append(group_unique_select(feature, actual_report_cols, members, decoy_flag_sql(feature, bool(decoy_col))))
         if channel_col:
             select_parts.append("cl.canonical_label AS channel_label")
-        select_parts.append("report.file_row_number AS report_row")
+        select_parts.append("r.file_row_number AS report_row")
 
-        # Push run_file_name extension stripping into SQL
-        run_col = r["run_file_name"]
-        select_parts.append(f"{run_name_sql(validate_identifier(run_col))} AS run_file_name_clean")
+        select_parts.append(f"run_name(r.{validate_identifier(r['run_file_name'])}) AS run_file_name_clean")
 
         return select_parts
 
@@ -391,41 +413,27 @@ class DiannPgAdapter(DiaNNBaseAdapter):
 
         select_clause = ",\n                ".join(select_parts)
 
-        # Use resolved column names for filtering
-        pg_col = r["pg_accessions"]
-
-        # The q-value filter is opt-in (bigbio/qpx#241) and precursor-level, so
-        # pg aggregates exactly the rows the feature view keeps. PG-level
-        # q-values are carried for every group, never used as a cutoff: a
-        # protein FDR is left to downstream tools (bigbio/qpx#342).
-        qvalue_filter = ""
-        if qvalue_threshold is not None:
-            if _PRECURSOR_QVALUE_COL not in actual_report_cols:
-                raise ValueError(f"qvalue_threshold requires the DIA-NN report column {_PRECURSOR_QVALUE_COL}")
-            qvalue_filter = sql_build(
-                "AND report.$qv_col < $threshold",
-                qv_col=validate_identifier(_PRECURSOR_QVALUE_COL),
-                threshold=str(float(qvalue_threshold)),
-            )
-
         placeholders = ", ".join(f"'{_escape_sql_string(str(run))}'" for run in runs)
         channel_join = ""
         if channel_col:
             channel_join = sql_build(
                 """
                 JOIN diann_channel_labels cl
-                  ON CAST(report.$channel_col AS VARCHAR) = cl.channel_value
+                  ON CAST(r.$channel_col AS VARCHAR) = cl.channel_value
                 """,
                 channel_col=validate_identifier(channel_col),
             )
         stmt = sql_build(
             _BATCH_SQL,
             select_clause=select_clause,
+            specificity_join=group_join_sql(self._resolved_feature, actual_report_cols),
             channel_join=channel_join,
             run_col=validate_identifier(r["run_file_name"]),
             placeholders=placeholders,
-            pg_col=validate_identifier(pg_col),
-            qvalue_filter=qvalue_filter,
+            pg_col=validate_identifier(r["pg_accessions"]),
+            # The q-value filter is opt-in (bigbio/qpx#241) and precursor-level, so pg aggregates exactly the rows
+            # the feature view keeps. PG-level q-values are carried, never a cutoff (bigbio/qpx#342).
+            qvalue_filter=_qvalue_filter_sql(qvalue_threshold, self._resolved_feature.get("precursor_qvalue")),
         )
         return stmt
 
@@ -465,8 +473,12 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         if pg_matrix_indexed is not None and not channel_col:
             fallback = _matrix_fallback(
                 [codes.keys[k] for k in group_key], [codes.run_names[r] for r in group_run], pg_matrix_indexed
+            )[owner]
+            missing_lfq = np.isnan(values["lfq"])
+            self.additional_maxlfq_from_matrix = self.additional_maxlfq_from_matrix or bool(
+                np.any(missing_lfq & ~np.isnan(fallback) & ~np.isnan(values["pg_quantity_raw"]))
             )
-            values["lfq"] = np.where(np.isnan(values["lfq"]), fallback[owner], values["lfq"])
+            values["lfq"] = np.where(missing_lfq, fallback, values["lfq"])
         labels = pa.array(codes.labels, pa.string()).take(channels.column("_label").to_numpy())
         columns = {
             **_record_columns(schema, report, groups, channels, codes, owner),
@@ -524,7 +536,6 @@ class DiannPgAdapter(DiaNNBaseAdapter):
         """
         rows = report.num_rows
         sequences = _codes(report.column("stripped_sequence"))
-        features = _codes(report.column("precursor_id")) if "precursor_id" in report.column_names else sequences
         missing = pa.nulls(rows, pa.float64())
         table = pa.table(
             {
@@ -537,8 +548,9 @@ class DiannPgAdapter(DiaNNBaseAdapter):
                 "_has_names": _annotated(report.column("pg_names")),
                 "_has_genes": _annotated(report.column("gg_accessions")),
                 "_sequence": sequences,
-                "_feature": features,
-                "_proteotypic": _proteotypic(report.column("proteotypic")),
+                "_peptidoform": _peptidoform_codes(report.column("modified_sequence"), self._mod_masses),
+                "_charge": report.column("charge"),
+                "_specific": report.column("is_group_unique"),
                 **{
                     column: pa.array(quantities[column], from_pandas=True) if column in quantities else missing
                     for column in _QUANTITY_COLUMNS

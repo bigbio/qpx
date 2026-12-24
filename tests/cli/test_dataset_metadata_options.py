@@ -29,6 +29,7 @@ _METADATA_COMMANDS = (
     "quantms-msstats",
     "spectronaut",
     "cdap",
+    "andes",
 )
 _DIANN_SMALL = Path(__file__).resolve().parents[1] / "examples" / "diann" / "small"
 

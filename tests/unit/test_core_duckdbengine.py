@@ -123,7 +123,7 @@ def test_memory_limit_bytes_reads_a_limit_on_the_calling_thread(monkeypatch):
 
 def test_command_resources_reach_connections_opened_in_the_block(tmp_path):
     """duckdb_defaults sets memory, threads and the spill folder of connections without their own, until the block ends."""
-    spill = tmp_path / "spill dir"
+    spill = tmp_path / "it's a [spill] dir"
     settings = "SELECT current_setting('memory_limit'), current_setting('threads'), current_setting('temp_directory')"
     with duckdb_defaults(memory_limit="1GiB", threads=1, temp_directory=spill):
         engine = DuckDBEngine()
@@ -270,6 +270,27 @@ def test_query_result(feature_parquet):
         assert {row[1] for row in charged.fetchall()} == {2}
     finally:
         engine.close()
+
+
+def test_fetchall_exact_reads_the_rows_once_as_fetchall_does():
+    """A TIME_NS keeps its nanoseconds as text; the rows are read once, those left after fetchone() are fetchall()'s,
+    and rows that failed to come are still there."""
+    connection = duckdb.connect()
+    sql = "SELECT i, TIME_NS '01:02:03.123456789' AS t FROM range(2) r(i)"
+    result = QueryResult(connection, sql)
+    assert result.fetchall_exact() == [(0, "01:02:03.123456789"), (1, "01:02:03.123456789")]
+    assert (result.fetchall_exact(), result.fetchall(), result.fetchone()) == ([], [], None)
+    partial = QueryResult(connection, sql)
+    assert partial.fetchone()[0] == 0
+    assert [i for i, _ in partial.fetchall_exact()] == [1]
+    assert partial.fetchall_exact() == []
+    # Rows that failed to come are not read.
+    connection.sql("CREATE TABLE t AS SELECT 'bad' AS v")
+    failed = QueryResult(connection, "SELECT v::INTEGER AS v, TIME_NS '00:00:00.000000001' AS t FROM t")
+    with pytest.raises(duckdb.ConversionException):
+        failed.fetchall_exact()
+    connection.sql("UPDATE t SET v = '42'")
+    assert failed.fetchall_exact() == [(42, "00:00:00.000000001")]
 
 
 def test_parquet_io(feature_parquet, dataset_parquet):

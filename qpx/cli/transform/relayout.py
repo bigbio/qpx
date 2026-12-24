@@ -25,6 +25,24 @@ def _sort_keys(view: str, sort_by: Optional[str]) -> tuple[str, ...]:
     return DEFAULT_SORT_KEYS[view]
 
 
+def _refuse_partitioned_references(dataset: Path, sort_keys: dict) -> None:
+    """A partitioned view holding ids relayout renumbers would keep the old ones, as only flat views are rewritten."""
+    import pyarrow.parquet as pq
+
+    from qpx.transforms.relayout import ID_REFERENCES, ORDINAL_IDS
+
+    renumbered = {view for view in sort_keys if view in ORDINAL_IDS}
+    for view, references in ID_REFERENCES.items():
+        columns = {column.split(".", maxsplit=1)[0] for column, target in references.items() if target in renumbered}
+        if not columns:
+            continue
+        for path in (dataset / view).rglob("*.parquet"):
+            # A Hive partition key is a column too, named by the folders: feature_id=12/.
+            keys = {part.split("=", 1)[0] for part in path.relative_to(dataset / view).parts[:-1] if "=" in part}
+            if columns & (keys | set(pq.read_schema(path).names)):
+                raise click.ClickException(f"Partitioned {view} data holds ids relayout renumbers; use flat Parquet views")
+
+
 def _output_folder(dataset: Path, output_folder: Optional[Path]) -> Path:
     """The folder relayout writes to: the dataset itself, or a copy of it in *output_folder*, outside the dataset."""
     if output_folder is None:
@@ -130,6 +148,7 @@ def transform_relayout_cmd(**options):
     prefix = _gene_map_dataset_prefix(dataset, command="relayout")
     views = options["views"] or [view for view in DEFAULT_SORT_KEYS if (dataset / f"{prefix}.{view}.parquet").is_file()]
     sort_keys = {view: _sort_keys(view, options["sort_by"]) for view in views}
+    _refuse_partitioned_references(dataset, sort_keys)
     out_dir = _output_folder(dataset, output_folder)
 
     _relayout_into(

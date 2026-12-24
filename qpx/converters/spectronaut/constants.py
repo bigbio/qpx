@@ -58,7 +58,8 @@ def localization_sites(localization: str, sequence: str) -> dict[str, dict[int, 
         name, _, percent = text.rpartition(": ")
         if name and percent.endswith("%"):
             position = vendor_position(name, position, sequence)
-            sites.setdefault(modification_tag(name, *position_site(sequence, position)), {})[position] = float(percent[:-1]) / 100
+            probability = float(percent[:-1].replace(",", ".")) / 100
+            sites.setdefault(modification_tag(name, *position_site(sequence, position)), {})[position] = probability
     return sites
 
 

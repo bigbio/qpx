@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import re
 
-from qpx.converters.diann.base_adapter import run_name_sql
 from qpx.converters.diann.feature_sql import _build_channel_sql_parts, _qvalue_filter_sql, decoy_flag_sql
 from qpx.core.sql import sql_build, validate_identifier
 
@@ -109,7 +108,7 @@ def build_fragment_sql(
         qvalue_filter=_qvalue_filter_sql(qvalue_threshold, qvalue_col),
     )
     common = {
-        "run": run_name_sql("r." + validate_identifier(resolved["run_file_name"])),
+        "run": f"run_name(r.{validate_identifier(resolved['run_file_name'])})",
         "charge": charge,
         "label": label,
         # Both flags are part of the feature identity (feature_sql).

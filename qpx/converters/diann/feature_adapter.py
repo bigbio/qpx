@@ -25,10 +25,15 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from qpx.converters.base import resolve_columns
-from qpx.converters.channel_labels import experiment_runs_from_sdrf
-from qpx.converters.diann.base_adapter import BATCH_ROWS, DiaNNBaseAdapter, run_name_sql
+from qpx.converters.channel_labels import sdrf_runs
+from qpx.converters.diann.base_adapter import BATCH_ROWS, DiaNNBaseAdapter
 from qpx.converters.diann.constants import occupancy_sites, to_proforma
-from qpx.converters.diann.feature_sql import _SCORE_MAPPINGS, _build_batch_sql, build_pepmap_sql
+from qpx.converters.diann.feature_sql import (
+    _SCORE_MAPPINGS,
+    _build_batch_sql,
+    build_pepmap_sql,
+    register_group_specificity,
+)
 from qpx.converters.diann.fragment_sql import build_fragment_sql
 from qpx.converters.fragments import write_fragment_view
 from qpx.converters.localization import LOCALIZATION_SCORE, localize_modifications
@@ -174,7 +179,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         Runs are converted in batches of about ``batch_rows`` report rows.
         """
         # 1. Create VIEW over report (lazy — no data loaded into memory)
-        self._load_diann_report(diann_report)
+        self._load_diann_report(diann_report, sdrf_path)
 
         # 2. SDRF for sample mapping and enzyme info
         enzyme_name: str | None = None
@@ -204,7 +209,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
             if diann_col in report_cols:
                 self._discovered_scores.add(score_name)
 
-        # 7. Build SQL template (once, reused for all batches)
+        # 7. Build SQL template (once, reused for all batches), and the group specificity it joins
         sql_template = _build_batch_sql(
             self._resolved,
             report_cols,
@@ -213,6 +218,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
             channel_col,
             target_schema,
         )
+        register_group_specificity(self._conn, self._resolved, report_cols, qvalue_threshold)
 
         # 8. Discover runs
         run_names = self._discover_runs(mzml_info_folder, sdrf_path)
@@ -347,7 +353,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
             info_files = []
 
         if info_files:
-            run_names = [f.stem.replace("_ms_info", "") for f in info_files]
+            run_names = [f.name.removesuffix("_ms_info.parquet") for f in info_files]
             self.logger.info(f"Found {len(run_names)} MS info files")
             # The feature SQL filters `run IN (run_names)`, so any report Run
             # without a matching *_ms_info.parquet is silently dropped from
@@ -368,7 +374,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         run_col = validate_identifier(self._resolved["run_file_name"])
         by_name: dict[str, list[str]] = {}
         rows = self._conn.execute(
-            sql_build("SELECT DISTINCT $run, $name FROM report ORDER BY 1", run=run_col, name=run_name_sql(run_col))
+            sql_build("SELECT DISTINCT $run, $name FROM report ORDER BY 1", run=run_col, name=f"run_name({run_col})")
         ).fetchall()
         for raw, name in rows:
             by_name.setdefault(name, []).append(raw)
@@ -377,9 +383,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
     def _report_run_names(self) -> set[str]:
         """Return the distinct extension-stripped Run values in the report."""
         run_col = validate_identifier(self._resolved["run_file_name"])
-        rows = self._conn.execute(
-            sql_build("SELECT DISTINCT $run AS run_file_name FROM report", run=run_name_sql(run_col))
-        ).fetchall()
+        rows = self._conn.execute(sql_build("SELECT DISTINCT run_name($run) FROM report", run=run_col)).fetchall()
         return {row[0] for row in rows}
 
     def _warn_on_dropped_runs(self, kept_runs: set[str]) -> None:
@@ -407,8 +411,7 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         reports the PRM identifications of each raw file as a virtual run named after
         it with '-PRM' added, which an SDRF listing the raw files lacks.
         """
-        sdrf_runs = {run for runs in (experiment_runs_from_sdrf(sdrf_path) or {}).values() for run in runs}
-        missing = sorted(self._report_run_names() - sdrf_runs)
+        missing = sorted(self._report_run_names() - sdrf_runs(sdrf_path))
         if missing:
             self.logger.warning(
                 "%d report run(s) are not in the SDRF, so no run or sample row describes them; "
@@ -516,11 +519,8 @@ class DiannFeatureAdapter(DiaNNBaseAdapter):
         scans: list = []
 
         for run_name, group_df in df.groupby("run_file_name", sort=False):
-            ms_info_path = next(
-                Path(mzml_info_folder).glob(f"*{run_name}_ms_info.parquet"),
-                None,
-            )
-            if ms_info_path:
+            ms_info_path = Path(mzml_info_folder) / f"{run_name}_ms_info.parquet"
+            if ms_info_path.is_file():
                 group_df = self._merge_scan_info(group_df, ms_info_path)
             rows.append(group_df.index.to_numpy())
             scans.extend(group_df["scan"])

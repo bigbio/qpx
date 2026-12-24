@@ -28,26 +28,11 @@ def safe_float(val) -> Optional[float]:
 # ------------------------------------------------------------------
 
 
-def parse_uniprot_id(entry: str) -> tuple[str, str]:
-    """Split a UniProt-style ``db|ACCESSION|NAME`` id into ``(accession, name)``.
-
-    ``sp|P12345|PROT_HUMAN`` -> ``("P12345", "PROT_HUMAN")``. With only two
-    pipe-fields the accession doubles as the name; with none the whole ``entry``
-    is both. Used by the FragPipe protein-field parser.
-    """
-    parts = entry.split("|")
-    if len(parts) >= 3:
-        return parts[1], parts[2]
-    if len(parts) == 2:
-        return parts[1], parts[1]
-    return entry, entry
-
-
 def uniprot_entry_name(entry: str) -> Optional[str]:
     """The entry name of a ``db|ACCESSION|NAME`` id, or None when it has none.
 
-    Unlike :func:`parse_uniprot_id`, a bare accession does not double as its own
-    name: ``pg_names`` should be null rather than repeat ``pg_accessions``.
+    A bare accession does not double as its own name: ``pg_names`` should be null
+    rather than repeat ``pg_accessions``.
     """
     parts = str(entry).split("|")
     return parts[2] if len(parts) >= 3 and parts[2] else None
@@ -66,13 +51,18 @@ def is_contaminant_accession(accession) -> bool:
 
 # The decoy affixes OpenMS recognises (DecoyHelper): a prefix with any underscores after it, or a suffix after one.
 DECOY_AFFIXES = "decoy|dec|reversed|reverse|rev|__id_decoy|xxx|shuffled|shuffle|pseudo|random"
+DECOY_PREFIX = re.compile(rf"^(?:{DECOY_AFFIXES})_*", re.IGNORECASE)
 DECOY_SUFFIX = re.compile(rf"_(?:{DECOY_AFFIXES})$", re.IGNORECASE)
+# The marker a search engine puts before or after the accession of a decoy (XXX_P12345, P12345-DECOY).
+DECOY_MARKER = re.compile(rf"^(?:{DECOY_AFFIXES})_|[-_](?:{DECOY_AFFIXES})$", re.IGNORECASE)
 
 _UNIPROT_ID = re.compile(r"^(?P<marker>[A-Za-z]+_{1,2})?(?:sp|tr)\|(?P<accession>[^|]+)(?:\|.*)?$")
-# A UniProtKB accession, optionally an isoform, behind the decoy, contaminant or entrapment marker of its
-# database; quantms writes ``Cont_`` in any case, as is_contaminant_accession reads it.
+# The decoy, contaminant or entrapment marker of a database; quantms writes ``Cont_`` and FragPipe ``contam_``,
+# read in any case as is_contaminant_accession reads them.
+_MARKER = re.compile(r"(?:DECOY_|decoy_|REV__?|rev_|XXX_)?(?:ENTRAP_|(?i:CONTAM_|CONT_))?")
+# A UniProtKB accession, optionally an isoform, behind the marker of its database.
 _UNIPROT_ACCESSION = re.compile(
-    r"^(?:DECOY_|REV__|rev_)?(?:CONTAM_|ENTRAP_|(?i:CONT_))?"
+    rf"^{_MARKER.pattern}"
     r"(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-\d+)?$"
 )
 
@@ -81,7 +71,8 @@ def canonical_accession(accession: str) -> str:
     """Return the accession of a UniProt ``db|ACCESSION|NAME`` id, keeping a decoy or contaminant marker.
 
     ``sp|P55011|S12A2_HUMAN`` -> ``P55011``; ``REV__sp|Q00402|NUM1_YEAST`` ->
-    ``REV__Q00402``; ``CONTAM_sp|CONTAM_P02768|ALBU_HUMAN`` -> ``CONTAM_P02768``.
+    ``REV__Q00402``; ``XXX_sp|P04066|FUCO_HUMAN`` (MS-GF+ and andes decoys) -> ``XXX_P04066``;
+    ``CONTAM_sp|CONTAM_P02768|ALBU_HUMAN`` -> ``CONTAM_P02768``.
     Any other id, including a ``sp|``/``tr|`` header whose accession is not a
     UniProtKB accession and a decoy marked by a suffix, as ``tr|A9ET61|A9ET61_SORC5_rev``,
     is returned unchanged. The marker stays so that a decoy
@@ -94,6 +85,63 @@ def canonical_accession(accession: str) -> str:
     marker, bare = match.group("marker") or "", match.group("accession")
     canonical = bare if bare.startswith(marker) else marker + bare
     return canonical if _UNIPROT_ACCESSION.match(canonical) else accession
+
+
+def accession_key(identifier: str) -> str:
+    """The accession a protein *identifier* is looked up by besides itself.
+
+    Its canonical accession, which keeps a decoy or contaminant marker (``CONTAM_sp|P05787|K2C8_HUMAN`` ->
+    ``CONTAM_P05787``), else the second field of a ``db|ID|...`` id with such a marker of its own
+    (``contam_sp|CUSTOM1|NAME`` -> ``contam_CUSTOM1``, as FragPipe writes it), else the identifier.
+    """
+    canonical = canonical_accession(identifier)
+    if canonical != identifier:
+        return canonical
+    parts = identifier.split("|")
+    if len(parts) < 2 or not parts[1]:
+        return identifier
+    marker = _MARKER.match(identifier).group()
+    return parts[1] if parts[1].startswith(marker) else marker + parts[1]
+
+
+def protein_groups_of(groups) -> dict[str, set[frozenset[str]]]:
+    """Each protein of the protein *groups* with the memberships of the groups that hold it, for :func:`group_unique`."""
+    memberships: dict[str, set[frozenset[str]]] = {}
+    for group in groups:
+        membership = frozenset(group)
+        for protein in membership:
+            memberships.setdefault(protein, set()).add(membership)
+    return memberships
+
+
+def group_unique(mapped, members, groups_of) -> Optional[bool]:
+    """Whether a peptide mapping to the proteins *mapped* is specific to its group *members* (feature.is_group_unique).
+
+    It is when none of those proteins belongs to another group; *groups_of* gives the memberships of the
+    dataset's groups that hold each protein, as :func:`protein_groups_of` does, so that groups sharing a
+    protein stay apart. None when the peptide's proteins, its group or the groups are unknown.
+    """
+    if not mapped or not members or not groups_of:
+        return None
+    group = frozenset(members)
+    return not any(groups_of.get(protein, set()) - {group} for protein in mapped)
+
+
+def peptide_specificity(mapped, members, groups_of, known=()) -> tuple[Optional[bool], Optional[bool]]:
+    """``(unique, is_group_unique)`` of a peptide mapping to the proteins *mapped* in its group *members*.
+
+    Without the proteins it maps to, some may still be *known*, as Proteome Discoverer's master proteins of
+    the groups the peptide is in. Then a group of several proteins, one whose protein another group holds, or
+    several known proteins still make the peptide not unique, and a known protein of another group makes it
+    not specific to its group; otherwise either is unknown. Both are unknown without a group.
+    """
+    if not members:
+        return None, None
+    if not mapped:
+        shared = len(members) > 1 or len(set(known)) > 1 or group_unique(members, members, groups_of) is False
+        return (False if shared else None), (False if group_unique(known, members, groups_of) is False else None)
+    specific = group_unique(mapped, members, groups_of)
+    return len(members) == 1 and len(set(mapped)) == 1 and specific is not False, specific
 
 
 def mq_flag_to_bool(val) -> bool:

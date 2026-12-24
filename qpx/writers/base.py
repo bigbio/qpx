@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Sequence
+from typing import TYPE_CHECKING, Container, Optional, Sequence
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -22,19 +22,21 @@ from qpx.core.data.schema import (
     pg_referential_issues_from_parquet,
 )
 from qpx.core.engine import scratch_connection
-from qpx.core.sql import sql_build, validate_identifier
+from qpx.core.sql import literal_path, sql_build, validate_identifier
 from qpx.core.struct_tables import FIXED_STRUCT_TABLES
-from qpx.version import QPX_SPEC_VERSION
+from qpx.version import QPX_SPEC_VERSION, UNIQUE_DEFINITION_FOOTER_KEY
 from qpx.writers.encoding import ROW_GROUP_BYTES, ROW_GROUP_ROWS, RowGroupQueue, row_group_rows
 from qpx.writers.identity import IdentityMixin
 from qpx.writers.parallel_parquet import ParallelParquetWriter
 from qpx.writers.staging import StagedParquet
-from qpx.writers.struct_lists import pack_struct_lists, struct_schema
+from qpx.writers.struct_lists import pack_struct_lists, struct_schema, unpack_struct_lists
 
 if TYPE_CHECKING:
     import pandas as pd
 
 logger = logging.getLogger(__name__)
+
+MANTISSA_BITS_FOOTER_KEY = b"qpx.mantissa_bits"
 
 
 def _cast_column(column: pa.ChunkedArray, target: pa.DataType) -> pa.ChunkedArray | pa.Array:
@@ -146,6 +148,16 @@ class BaseWriter(IdentityMixin):
     _schema_class = None  # Override in subclasses
     # Keys a record may carry that the writer turns into schema columns.
     _record_only_keys: tuple[str, ...] = ()
+    # What a footer says of the rows, which holds for them in another file too, such as the software that wrote
+    # their fields: migrate knows andes' own rows by it. The writer states the other keys itself.
+    _row_footer_keys: tuple[bytes, ...] = (
+        b"creator",
+        b"software_provider",
+        b"scan_format",
+        b"spectrum_content",
+        MANTISSA_BITS_FOOTER_KEY,
+        UNIQUE_DEFINITION_FOOTER_KEY,
+    )
 
     def __init__(
         self,
@@ -213,11 +225,13 @@ class BaseWriter(IdentityMixin):
     def align_table_to_schema(self, table: pa.Table) -> pa.Table:
         """Project *table* onto the schema: keep matching columns, fill absent ones
         (e.g. the derived id or the optional cross-ref columns) with nulls, then
-        cast. The id is left nullable here so a not-yet-derived (null) id is valid;
-        :meth:`write_table` is the single place that derives it, so the id is never
-        derived twice (which in override mode would double-stash the provided id).
+        cast. Structs that its footer metadata declares become lists again. The id is
+        left nullable here so a not-yet-derived (null) id is valid; :meth:`write_table`
+        is the single place that derives it, so the id is never derived twice (which in
+        override mode would double-stash the provided id).
         """
         relaxed = self._relaxed_id_schema()
+        table = unpack_struct_lists(table, relaxed)
         present = set(table.schema.names)
         self._warn_about_dropped_columns(present)
         n = table.num_rows
@@ -269,6 +283,11 @@ class BaseWriter(IdentityMixin):
     def set_scan_format(self, scan_format: str) -> None:
         """Declare a confirmed format before close, including after streamed batches."""
         self._guard(self._set_scan_format, scan_format)
+
+    def keep_footer(self, footer: dict[bytes, bytes], without: Container[bytes] = ()) -> None:
+        """State again what the *footer* of a file says of its rows, before they are written here, except the keys *without*."""
+        kept = {key: footer[key] for key in self._row_footer_keys if key in footer and key not in without}
+        self.add_footer_metadata(kept)
 
     def add_footer_metadata(self, entries: dict[bytes, bytes]) -> None:
         """Add footer keys before close, including after streamed batches."""
@@ -395,6 +414,8 @@ class BaseWriter(IdentityMixin):
             df = df.copy()
             for name in missing:
                 df[name] = None
+        # Columns outside the schema are strings, whatever the frame holds.
+        df = df.astype({name: "string" for name in self._columns.extensions if name in df.columns})
         table = pa.Table.from_pandas(df, schema=relaxed, preserve_index=False)
         self.write_table(table)
 
@@ -493,7 +514,9 @@ class BaseWriter(IdentityMixin):
         )
         connection = scratch_connection()
         try:
-            total_count, unique_count, null_count = connection.execute(query, [str(self._staged.validation_path)]).fetchall()[0]
+            total_count, unique_count, null_count = connection.execute(
+                query, [literal_path(self._staged.validation_path)]
+            ).fetchall()[0]
         finally:
             connection.close()
 
@@ -638,12 +661,16 @@ class BaseWriter(IdentityMixin):
         rows, Parquet v2.6, plus a sane row-group size (so compression is
         not defeated by ~80-row groups). The qpx footer KV metadata is stamped
         onto every file so partitioned datasets keep ``qpx_version`` /
-        ``file_type`` / ``uuid`` like single files do.
+        ``file_type`` / ``uuid`` like single files do. A feature table read from
+        a file of an older specification, with its footer metadata, also keeps the
+        definition of ``unique`` that the file states.
 
         Parameters
         ----------
         table : pa.Table
-            Data to write.
+            Data to write. A column that shares its memory with numpy or pandas can
+            hang a process that ends right after the call, as an Arrow thread may
+            free it last, for which it needs the GIL (apache/arrow#50482).
         output_dir : str | Path
             Root directory for partitioned output.
         partition_cols : list[str] | None

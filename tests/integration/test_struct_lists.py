@@ -44,7 +44,7 @@ def _rows(folder, view, prefix="d", rounded_like=None):
     if rounded_like:
         footer = pq.read_metadata(rounded_like / f"{prefix}.{view}.parquet").metadata
         table = round_table(table, json.loads(footer[b"qpx.mantissa_bits"]))
-    columns = [name for name in table.schema.names if name not in ("feature_id", "pg_id", "psm_id", "pg_ids", "psm_ids")]
+    columns = sorted(set(table.schema.names) - {"feature_id", "pg_id", "psm_id", "pg_ids", "psm_ids"})
     return sorted(map(repr, table.select(columns).to_pylist()))
 
 
@@ -103,6 +103,25 @@ def test_migrate_reads_structs_and_writes_lists(diann, tmp_path):
             assert _rows(tmp_path / name, view) == _rows(diann / name, view)
             original = pq.read_metadata(diann / name / f"d.{view}.parquet").metadata
             assert footer.get(b"qpx.mantissa_bits") == original.get(b"qpx.mantissa_bits")
+
+
+def test_a_writer_takes_the_structs_of_a_file_read_with_its_footer(diann, tmp_path):
+    """pq.read_table() returns the structs as stored; written as lists, they are no longer declared in the footer."""
+    table = pq.read_table(diann / "source" / "d.feature.parquet")
+    table = table.replace_schema_metadata(table.schema.metadata | {b"qpx_version": b"1.4"})
+    (tmp_path / "file").mkdir()
+    with FeatureWriter(tmp_path / "file" / "d.feature.parquet", override_provided_ids=False) as writer:
+        writer.write_table(table)
+    FeatureWriter.write_partitioned(table, tmp_path / "parts" / "feature")
+    (tmp_path / "saved").mkdir()
+    with Dataset(str(tmp_path / "saved")) as dataset:
+        dataset.save_structure(table, "feature", prefix="d")
+    for folder, prefix in (("file", "d"), ("parts", None), ("saved", "d")):
+        footers = [pq.read_metadata(path).metadata for path in (tmp_path / folder).rglob("*.parquet")]
+        assert not any(map(file_layouts, footers))
+        # A FeatureWriter takes the rows for new ones.
+        assert {footer.get(b"qpx.unique_definition") for footer in footers} == {None if folder == "file" else b"1.3"}
+        assert _rows(tmp_path / folder, "feature", prefix) == _rows(diann / "source", "feature")
 
 
 def test_gene_map_dataset_preserves_structs_and_rounding(diann, tmp_path):

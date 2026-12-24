@@ -16,7 +16,7 @@ from qpx.converters.ptm import (
     parse_unimod_delta,
     position_site,
 )
-from qpx.converters.utils import parse_uniprot_id
+from qpx.converters.utils import accession_key
 
 # ---------------------------------------------------------------------------
 # Decoy detection
@@ -31,8 +31,7 @@ DECOY_PREFIXES = ("rev_", "REV_", "DECOY_", "decoy_")
 def is_decoy_accession(protein_field: str) -> bool:
     """True if any accession in a (possibly comma-joined) protein field is a decoy.
 
-    Operates on the raw string so ``rev_sp|P123|NAME`` is still recognised as a
-    decoy (``parse_uniprot_id`` would otherwise drop the ``rev_`` prefix).
+    Operates on the raw string, as in ``rev_sp|P123|NAME``.
     """
     if not protein_field:
         return False
@@ -42,19 +41,16 @@ def is_decoy_accession(protein_field: str) -> bool:
 def protein_accessions(*fields: object) -> list[str]:
     """Distinct accessions of comma-separated FragPipe protein fields, in order.
 
-    ``sp|P12345|NAME`` gives ``P12345``, the form of FragPipe's ``Protein ID``; a
-    decoy keeps its prefix (``rev_P12345``) so it never merges with its target.
+    ``sp|P12345|NAME`` gives ``P12345``, the form of FragPipe's ``Protein ID``.
+    Decoy and contaminant markers are retained (``rev_P12345``, ``contam_P12345``), and not doubled when the
+    accession field carries one too (``CONTAM_sp|CONTAM_P02768|..`` gives ``CONTAM_P02768``).
     Missing fields are skipped.
     """
     accessions: dict[str, None] = {}
     for field in fields:
         if not isinstance(field, str):
             continue
-        for part in field.split(","):
-            part = part.strip()
-            if part:
-                prefix = next((p for p in DECOY_PREFIXES if part.startswith(p)), "")
-                accessions[prefix + parse_uniprot_id(part[len(prefix) :])[0]] = None
+        accessions.update((accession_key(part.strip()), None) for part in field.split(",") if part.strip())
     return list(accessions)
 
 

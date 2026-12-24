@@ -17,10 +17,28 @@ if TYPE_CHECKING:
     from qpx.dataset import Dataset
 
 
+def pg_softlink(feature: str, pg: str) -> str:
+    """The feature->pg softlink of Dataset.link_feature_pg() as a join condition on the aliases *feature* and *pg*.
+
+    The same members, the feature's run among the pg row's grouped_runs, and a label the feature carries.
+    """
+    return (
+        f"list_sort(list_transform({feature}.pg_accessions, lambda x: x.accession)) = list_sort({pg}.pg_accessions)"
+        f" AND list_contains({pg}.grouped_runs, {feature}.run_file_name)"
+        f" AND len(list_filter({feature}.intensities, lambda i: i.label IS NOT DISTINCT FROM {pg}.label)) > 0"
+    )
+
+
 class Feature(BaseStructure):
     """Quantified peptide features per MS run."""
 
     _schema_class = FeatureSchema
+
+    def join(self, other: BaseStructure, on: str | None = None) -> Feature:
+        """Join; without *on*, a pg view joins on the feature->pg softlink."""
+        if on is None and other.view_name() == "pg":
+            return self._join_where(other, pg_softlink("a", "b"))
+        return super().join(other, on=on)
 
     @classmethod
     def from_file(cls, path, **engine_kwargs) -> Feature:
@@ -51,7 +69,8 @@ class Feature(BaseStructure):
 
     def confident(self, max_qvalue: float = 0.01) -> Feature:
         """Filter to target features at or below a run-level precursor q-value, else their peptide q-value."""
-        return self.filter(f"is_decoy = false AND COALESCE(precursor_qvalue, peptide_qvalue) <= {float(max_qvalue)}")
+        qvalues = ", ".join(self._column_or_null(name) for name in ("precursor_qvalue", "peptide_qvalue"))
+        return self.filter(f"is_decoy = false AND COALESCE({qvalues}) <= {float(max_qvalue)}")
 
     def peptide_intensities(self) -> QueryResult:
         """

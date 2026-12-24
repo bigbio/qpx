@@ -11,13 +11,14 @@ from qpx.transforms.gene_mapping import (
     _annotate_table,
     _parse_fasta_header,
     _parse_gene_names_from_fasta,
+    _resolve_gene_names,
 )
 from qpx.writers.feature import FeatureWriter
 from tests.conftest import make_feature_record
 
 
 def test_write_annotated_features_preserves_source_identity(tmp_path):
-    """Annotation must not replace a producer-specific Feature identity recipe."""
+    """Annotation must not replace a producer-specific Feature identity recipe, or the rounding it leaves as it is."""
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     source_path = source_dir / "fragpipe.feature.parquet"
@@ -36,6 +37,7 @@ def test_write_annotated_features_preserves_source_identity(tmp_path):
     composite = ("quantification_unit_id", "peptidoform", "charge", "compensation_voltage")
     with FeatureWriter(source_path, identity_composite=composite) as writer:
         writer.write_batch(records)
+        writer.add_footer_metadata({b"qpx.mantissa_bits": b'{"calculated_mz":20}'})
 
     dataset = Dataset(source_dir, structures=["feature"])
     fasta = tmp_path / "empty.fasta"
@@ -49,6 +51,7 @@ def test_write_annotated_features_preserves_source_identity(tmp_path):
     output = pq.read_table(output_path)
     assert output.column("feature_id").to_pylist() == source.column("feature_id").to_pylist()
     assert output.schema.metadata[b"identity_composite"] == b",".join(field.encode() for field in composite)
+    assert output.schema.metadata[b"qpx.mantissa_bits"] == b'{"calculated_mz":20}'
 
 
 def test_parse_gene_names_reads_headers_without_biopython(tmp_path):
@@ -86,12 +89,22 @@ def test_parse_fasta_header_handles_each_identifier_shape():
     assert _parse_fasta_header(">sp|P12345|PROT_HUMAN d GN=BRCA1 PE=1") == ("P12345", "PROT_HUMAN", "BRCA1")
     assert _parse_fasta_header(">sp|P12345 description") == ("P12345", "P12345", None)
     assert _parse_fasta_header(">CONTAM_ALBU Albumin GN=ALB") == ("CONTAM_ALBU", "CONTAM_ALBU", "ALB")
+    assert _parse_fasta_header(">CONTAM_sp|P05787|K2C8_HUMAN Keratin GN=KRT8") == ("CONTAM_P05787", "K2C8_HUMAN", "KRT8")
     # quantms contaminant databases mark a protein without a gene GN=unknown
     assert _parse_fasta_header(">sp|CONTAM_P00761|CONTAM_TRYP_PIG Trypsin GN=unknown PE=1") == (
         "CONTAM_P00761",
         "CONTAM_TRYP_PIG",
         None,
     )
+
+
+def test_a_contaminant_header_resolves_to_the_contaminants_gene(tmp_path):
+    """An unknown contaminant header falls back to its marked accession, never to its target's."""
+    fasta = tmp_path / "db.fasta"
+    fasta.write_text(">sp|P05787|K2C8_HUMAN Keratin GN=KRT8\nMPEP\n>CONTAM_sp|P05787|K2C8_HUMAN Keratin GN=KRT8C\nMKKK\n")
+    gene_map = _parse_gene_names_from_fasta(str(fasta), map_by="accession")
+    assert _resolve_gene_names(["CONTAM_sp|P05787|OLD_ENTRY"], gene_map) == ["KRT8C"]
+    assert _resolve_gene_names(["sp|P05787|OLD_ENTRY"], gene_map) == ["KRT8"]
 
 
 def test_annotate_dataframe_maps_genes_and_keeps_existing_accessions(tmp_path):
@@ -365,3 +378,32 @@ def test_unrecognised_map_by_is_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="map_by must be one of"):
         GeneMappingTransform(fasta, map_by="Accession")
+
+
+def test_gene_map_dataset_keeps_the_source_and_extension_columns(tmp_path):
+    """A merged dataset's source_dataset and a tool's x_ columns stay through the annotation."""
+    from click.testing import CliRunner
+
+    from qpx.cli.main import qpx_main
+
+    dataset_dir = tmp_path / "merged"
+    dataset_dir.mkdir()
+    records = [
+        {**make_feature_record(charge=charge), "source_dataset": source, "x_exp_code": "test"}
+        for charge, source in ((2, "d1"), (3, "d2"))
+    ]
+    with FeatureWriter(dataset_dir / "m.feature.parquet", extra_columns=["source_dataset", "x_exp_code"]) as writer:
+        writer.write_batch(records)
+    fasta = tmp_path / "db.fasta"
+    fasta.write_text(">sp|P12345|A_HUMAN a OS=Homo sapiens GN=BRCA1 PE=1 SV=2\nMKV\n")
+
+    result = CliRunner().invoke(
+        qpx_main,
+        ["transform", "gene-map", "--dataset", str(dataset_dir), "--fasta", str(fasta), "--output-folder", str(tmp_path / "out")],
+    )
+
+    assert result.exit_code == 0, result.output
+    table = pq.read_table(tmp_path / "out" / "m.feature.parquet")
+    assert table.column("source_dataset").to_pylist() == ["d1", "d2"]
+    assert table.column("x_exp_code").to_pylist() == ["test", "test"]
+    assert table.column("gg_names").to_pylist() == [["BRCA1"], ["BRCA1"]]

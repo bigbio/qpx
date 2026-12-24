@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Callable, Iterable
 from itertools import chain
 
@@ -17,9 +18,11 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from qpx.converters.channel_labels import sdrf_runs
 from qpx.converters.ptm import compute_precursor_mz, from_proforma
 from qpx.core.cleavage import count_missed_cleavages
 from qpx.core.engine import create_converter_connection
+from qpx.core.files import RUN_FILE_SUFFIX_PATTERN, run_file_stem
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build, validate_identifier, validate_table
 from qpx.core.struct_lists import file_layouts, restore_sql
@@ -158,6 +161,28 @@ class BaseConverter(ABC):
 
         enzymes = SDRFHandler(sdrf_path).get_enzymes()
         return str(enzymes[0]) if enzymes else None
+
+    def _define_run_name(self, reported: list[str], sdrf_path: str | None) -> dict[str, str]:
+        """Define ``run_name(run)`` in SQL, the name of a *reported* run, and return that of each.
+
+        A run the SDRF has keeps its name: that of ``X.raw.raw`` is ``X.raw``. Another loses a raw-file extension:
+        DIA-NN names the run of ``X.wiff.dia``, its copy of ``X.wiff``, ``X.wiff``, and it is the run ``X``. A report
+        of files, where ``X.raw`` is always that of the run ``X``, comes without an SDRF.
+        """
+        complete = {run for run in sdrf_runs(sdrf_path) if run_file_stem(run) != run}
+        name = f"regexp_replace(CAST(run AS VARCHAR), '{RUN_FILE_SUFFIX_PATTERN}', '')"
+        if complete:
+            quoted = ", ".join("'" + run.replace("'", "''") + "'" for run in sorted(complete))
+            name = f"CASE WHEN run IN ({quoted}) THEN run ELSE {name} END"
+        self._conn.execute(sql_build("CREATE OR REPLACE MACRO run_name(run) AS $name", name=name))
+        names = self._conn.execute("SELECT list_transform(?::VARCHAR[], lambda run: run_name(run))", [reported]).fetchall()[0][0]
+        repeated = sorted(name for name, count in Counter(names).items() if count > 1)
+        if repeated:
+            raise ValueError(
+                "Runs of the report have one name without a raw-file extension, and no data file of an SDRF tells them "
+                f"apart: {', '.join(repeated[:10])}"
+            )
+        return dict(zip(reported, names))
 
     def _register_precursor_lookup(self, resolved: dict, enzyme_name: str | None, to_proforma) -> dict:
         """Register the distinct precursors of the ``report`` table as ``precursor_lookup``.

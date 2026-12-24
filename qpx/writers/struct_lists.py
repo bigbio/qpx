@@ -1,4 +1,4 @@
-"""Pack logical name-value lists into the writer's fixed Parquet structs."""
+"""Pack logical name-value lists into the writer's fixed Parquet structs, and turn those of a file back into lists."""
 
 import json
 
@@ -6,7 +6,8 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from qpx.core.struct_lists import STRUCT_LISTS_FOOTER_KEY
+from qpx.core.engine import scratch_connection
+from qpx.core.struct_lists import STRUCT_LISTS_FOOTER_KEY, file_layouts, restore_table
 
 _ENTRY_FIELDS = {
     "additional_scores": ("score_name", "score_value", pa.float64()),
@@ -81,3 +82,18 @@ def pack_struct_lists(table: pa.Table, schema: pa.Schema, layouts: dict[str, lis
             values = _pack_column(values, layout, field, source)
         table = table.set_column(index, field, values)
     return table
+
+
+def unpack_struct_lists(table: pa.Table, schema: pa.Schema) -> pa.Table:
+    """*table* with the structs that its footer metadata declares, as pq.read_table() returns them, as the lists of *schema*."""
+    layouts = file_layouts(table.schema.metadata)
+    if not layouts:
+        return table
+    metadata = {key: value for key, value in table.schema.metadata.items() if key != STRUCT_LISTS_FOOTER_KEY}
+    held = {field.name: layouts[field.name] for field in table.schema if field.name in layouts and pa.types.is_struct(field.type)}
+    with scratch_connection() as con:
+        table = restore_table(con, table, held)
+    for name in held:
+        field = schema.field(name)
+        table = table.set_column(table.schema.get_field_index(name), field, table.column(name).cast(field.type))
+    return table.replace_schema_metadata(metadata)

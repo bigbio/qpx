@@ -8,6 +8,7 @@ from pathlib import Path
 import click
 
 from qpx.cli.resources import convert_resource_options
+from qpx.core.constants import FEATURE, RUN, SAMPLE
 
 from .options import (
     _dataset_metadata_options,
@@ -17,6 +18,7 @@ from .options import (
     _sdrf_file_option,
     _verbose_option,
 )
+from .output import _conversion_folder
 from .postprocess import _finish_conversion
 
 
@@ -60,7 +62,6 @@ def convert_quantms_msstats_cmd(**kwargs):
     msstats_file = kwargs["msstats_file"]
     sdrf_file = kwargs["sdrf_file"]
     output_folder = kwargs["output_folder"]
-    output_prefix = kwargs["output_prefix"]
     project_accession = kwargs["project_accession"]
     max_memory = kwargs["max_memory"]
     max_cpus = kwargs["max_cpus"]
@@ -70,20 +71,22 @@ def convert_quantms_msstats_cmd(**kwargs):
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
 
-    from qpx.converters.quantms_msstats import QuantmsMsstatsConverter
+    from qpx.converters.quantms_msstats import QuantmsMsstatsConverter, dataset_prefix
 
     converter = QuantmsMsstatsConverter(
         max_memory=max_memory,
         max_cpus=max_cpus,
     )
-    prefix = converter.convert(
-        msstats_file=msstats_file,
-        sdrf_file=sdrf_file,
-        output_folder=output_folder,
-        output_prefix=output_prefix,
-        project_accession=project_accession,
-    )
-
-    _finish_conversion(output_folder, prefix, project_accession, metadata)
+    prefix = kwargs["output_prefix"] or dataset_prefix(msstats_file)
+    views = dict.fromkeys((FEATURE, SAMPLE, RUN), True)
+    with _conversion_folder(output_folder, prefix, views, metadata) as folder:
+        converter.convert(
+            msstats_file=msstats_file,
+            sdrf_file=sdrf_file,
+            output_folder=folder,
+            output_prefix=prefix,
+            project_accession=project_accession,
+        )
+        _finish_conversion(folder, prefix, project_accession, metadata)
 
     click.echo(f"QuantMS MSstats conversion complete. Output prefix: {prefix}")

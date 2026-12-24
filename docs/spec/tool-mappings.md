@@ -23,7 +23,7 @@ The PSM (Peptide Spectrum Match) view captures spectrum-level identification res
 | `posterior_error_probability` | PEP | PEP | 1 − PeptideProphet Probability (Probability in FragPipe 22) |
 | `is_decoy` | Reverse | --- | --- |
 | `calculated_mz` | From the peptidoform (`Mass` when a modification has no known mass) | --- | Calculated M/Z |
-| `observed_mz` | calculated_mz + m/z × Mass error [ppm] × 10⁻⁶; msms.txt `m/z` is theoretical, and it and its mass error leave isobaric labels out | --- | Observed M/Z |
+| `observed_mz` | m/z × (1 + Mass error [ppm] × 10⁻⁶); msms.txt `m/z` is theoretical without isobaric labels, and its mass error includes them | --- | Observed M/Z |
 | `protein_accessions` | Proteins | Protein.Group | Protein, Mapped Proteins |
 | `run_file_name` | Raw file | Run | Spectrum File |
 | `scan` | Scan number | --- | Scan |
@@ -53,14 +53,14 @@ The Feature view captures quantified peptide features with intensity data. Featu
 | `predicted_rt` | --- | Predicted.RT | --- | --- |
 | `intensities` | Intensity; Intensity L/M/H (SILAC) | Precursor.Quantity (+ Channel for plexDIA) | Intensity | Intensity + Channel |
 | `identified_labels` | Labeling State, and msms.txt Labeling state of its MS/MS (SILAC) | --- | --- | --- |
-| `pg_accessions` | `Protein IDs` of the group in `Protein group IDs` (the razor group of a shared peptide); `Leading proteins` without proteinGroups.txt | Protein.Group (`DECOY_`-prefixed on decoy rows) | Protein + its Indistinguishable Proteins (combined_protein.tsv) | ProteinName |
-| `anchor_protein` | First `Majority protein IDs` entry of that group; `Leading razor protein` without proteinGroups.txt | First Protein.Group accession | Protein | First ProteinName accession |
+| `pg_accessions` | `Protein IDs` of the group in `Protein group IDs` (the razor group of a shared peptide), without the `REV__` decoys of a target group; `Leading proteins` without proteinGroups.txt | Protein.Group (`DECOY_`-prefixed on decoy rows) | Protein + its Indistinguishable Proteins (combined_protein.tsv) | ProteinName |
+| `anchor_protein` | First `Majority protein IDs` entry among the members of that group; `Leading razor protein` without proteinGroups.txt | First Protein.Group accession | Protein | First ProteinName accession |
 | `pg_positions` | --- | --- | --- | --- |
 | `run_file_name` | Raw file | Run | First raw file of the experiment (experiment_annotation.tsv or SDRF) | Reference / Run resolved through SDRF |
 
 DIA-NN `Q.Value` is precursor-level and is written to the `precursor_qvalue` column; it is not mapped to the peptide-level `peptide_qvalue` field.
 
-MaxQuant `unique` follows the group the feature takes. With proteinGroups.txt, it is true when the peptide is in a single group (`Protein group IDs` names one id) and that group has one protein; a shared peptide carries its razor group and is false. Without proteinGroups.txt, or for a row whose `Protein group IDs` do not resolve, the group falls back to `Leading proteins`, which lists one leader per group, so the group's size is unknown: `unique` is then true when the peptide maps to a single protein (`Proteins`), or, without that column, when it is in a single group of any size. In ontology.parquet the feature `pg_accessions` and `anchor_protein` name the column they were read from: `Protein IDs` and `Majority protein IDs` (proteinGroups.txt) when `Protein group IDs` resolve, otherwise `Leading proteins` and `Leading razor protein`.
+MaxQuant `unique` follows the group the feature takes. With proteinGroups.txt, it is true when the peptide is in a single group (`Protein group IDs` names one id), that group has one protein, and `Proteins` names that protein alone; a shared peptide carries its razor group and is false. MaxQuant puts a reversed protein holding a target peptide's sequence in the target group and in `Proteins` (48 target groups of PXD014145); such a `REV__` decoy does not count for the peptide, in `unique` or in the pepmap view, and it is no member of a target group taken from proteinGroups.txt, nor its `anchor_protein`; a decoy group (`Reverse` is `+`) keeps all its members. MaxQuant gives `Mol. weight [kDa]` and `Sequence coverage [%]` for its leader, the first `Majority protein IDs` entry, so a target group whose leader is such a decoy (2 groups of PXD014145) has a null `molecular_weight` and `sequence_coverage`. `Proteins` lists the proteins MaxQuant associates with the peptide, while peptides.txt's `Unique (Proteins)` tells whether it is unique to a single protein sequence of the FASTA: with `--peptides-file`, a peptide that is not (`no`) is not `unique` either. On PXD066753, 24 features of one-protein groups whose `Proteins` names one protein are not unique by peptides.txt. Without `--peptides-file`, `unique` reflects only what evidence.txt reports; with it, evidence.txt must have `Peptide ID`, which links its rows to peptides.txt. proteinGroups.txt must have `Protein IDs`, the members of each group. For a row whose `Protein group IDs` do not resolve, a single `Leading proteins` entry that names one group of proteinGroups.txt gives that group, as `Protein group IDs` would, and so does the `Leading razor protein` of a peptide of several leading proteins, which is then neither unique nor specific to the group. Without `Leading proteins`, the row takes the group its `Leading razor protein` belongs to alone: the peptide is specific to it when `Proteins` names one protein, and unique when that group has one protein too. With proteinGroups.txt nothing else is a group: a row whose leading protein or razor protein names none of its groups, or that has neither, has an unresolved group, without `anchor_protein`. Without proteinGroups.txt, the group falls back to `Leading proteins`, which lists one leader per group, so the group's size is unknown: `unique` is then whether the peptide maps to a single protein (`Proteins`), or, without that column, false for several leaders and null for one. MaxQuant leaves `Proteins` empty for decoy hits, whose `unique` is therefore null unless their group has several members. In ontology.parquet the feature `pg_accessions` and `anchor_protein` name the column they were read from: `Protein IDs` and `Majority protein IDs` with proteinGroups.txt, which gives the groups of most features, otherwise `Leading proteins` and `Leading razor protein`.
 
 ## XIC Field Mappings
 
@@ -86,7 +86,7 @@ The XIC view stores extracted-ion chromatograms as one row per traced ion. DIA-N
 | `intensity` | `value` | Raw intensity |
 | `mz` | — | Not reported by DIA-NN XIC; null |
 | `label` | — | Set to `LFQ` for label-free DIA-NN output |
-| `xic_id` | — | `<run_file_name>|<pr>|<feature>|<isotope>|<compensation_voltage>` |
+| `xic_id` | — | <code>&lt;run_file_name&gt;&#124;&lt;pr&gt;&#124;&lt;feature&gt;&#124;&lt;isotope&gt;&#124;&lt;compensation_voltage&gt;</code> |
 | `is_decoy` | — | Optional, from the DIA-NN report/feature row |
 | `additional_scores` | — | Null; DIA-NN XIC carries no trace-level scores |
 
@@ -100,18 +100,18 @@ The Protein Group view captures protein-level quantification and inference resul
 
 | QPX Field | MaxQuant | DIA-NN | FragPipe |
 | --- | --- | --- | --- |
-| `pg_accessions` | Protein IDs | Protein.Group | Protein ID + Indistinguishable Proteins |
+| `pg_accessions` | Protein IDs, without the `REV__` decoys of a target group | Protein.Group | Protein ID + Indistinguishable Proteins |
 | `pg_names` | Protein names | Protein.Names | Description |
 | `gg_accessions` | Gene names | Genes | Gene |
 | `grouped_runs` | Raw files of the experiment | Single run from Run | Raw files of the experiment or plex |
-| `peptide_counts` | Unique peptides [exp], Peptides [exp] | Unique.Stripped.Peptides | Unique Peptides [exp], Total Peptides [exp] |
-| `feature_counts` | --- | Distinct precursor counts, total and proteotypic | --- |
+| `peptide_counts` | Unique peptides [exp], Peptides [exp] | Distinct Stripped.Sequence of the run, total and specific to the group | Unique Peptides [exp], Total Peptides [exp] |
+| `feature_counts` | --- | Distinct precursors (peptidoform and charge) of the run, total and specific to the group | --- |
 | `global_qvalue` | Q-value | Global.PG.Q.Value | --- |
 | `label` | SDRF reporter channel, SILAC label or LFQ | Channel for plexDIA, LFQ otherwise | Reporter channel or LFQ |
 | `intensity` | Intensity [exp], Intensity L/M/H [exp] (SILAC), or Reporter intensity | PG.Quantity | `<exp> Intensity`, `<exp> Total Intensity`, or `<exp> MaxLFQ Intensity` for LFQ. Reporter intensity for isobaric data |
 | `additional_intensities` | LFQ intensity, iBAQ, MS/MS count; Ratio X/Y [normalized] [exp] (SILAC) | PG.MaxLFQ, PG.Normalised, PG.TopN, Genes.MaxLFQ, Genes.MaxLFQ.Unique, Genes.TopN, Genes.Quantity, Genes.Normalised | MaxLFQ (Unique) Intensity, Unique Intensity, Spectral Count, Unique Spectral Count, Total Spectral Count [exp] |
 | `is_decoy` | Reverse | Decoy (`--report-decoys`; accessions prefixed `DECOY_`) | --- |
-| `contaminant` | Potential contaminant | --- | --- |
+| `contaminant` | Potential contaminant, `Contaminant` before MaxQuant 1.5 | --- | --- |
 
 ## Top-Down Field Mappings
 

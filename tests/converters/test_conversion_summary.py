@@ -9,6 +9,7 @@ on the softlink. Also checks that the summary degrades gracefully when the
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -125,13 +126,22 @@ def test_conversion_summary_accepts_a_path(converted_output):
     assert summary["n_features"] > 0
 
 
+def test_a_folder_of_several_datasets_is_summarised_by_prefix(converted_output, tmp_path):
+    """The rows of the other datasets are not counted."""
+    for path in converted_output.glob("*.parquet"):
+        view = path.name.split(".", 1)[1]
+        for prefix in ("a", "b"):
+            shutil.copy(path, tmp_path / f"{prefix}.{view}")
+    assert conversion_summary(tmp_path, "b") == conversion_summary(converted_output)
+
+
 def test_format_block_renders_expected_lines(converted_output):
     summary = conversion_summary(str(converted_output))
     block = format_conversion_summary(summary)
 
     assert block.startswith("QPX conversion summary")
     assert "features" in block
-    assert "protein groups" in block
+    assert "pg rows" in block
     assert "peptidoforms" in block
 
 
@@ -150,7 +160,7 @@ def test_summary_degrades_without_pg(converted_output):
     assert summary["n_proteins"] is None
 
     block = format_conversion_summary(summary)
-    assert "protein groups" not in block
+    assert "pg rows" not in block
 
 
 def test_log_summary_logs_a_summary_computed_beforehand(caplog):

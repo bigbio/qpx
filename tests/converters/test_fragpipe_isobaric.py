@@ -21,10 +21,10 @@ _ION_ID = {
 }
 
 
-def _plex(tmp_path, *, ion_channels=(100.0, 0.0), protein_channels=(10.0, 0.0)):
+def _plex(tmp_path, *, runs=_RUNS, ion_channels=(100.0, 0.0), protein_channels=(10.0, 0.0)):
     (tmp_path / "annotation.txt").write_text("126 sample_a\n127N sample_b\n", encoding="utf-8")
     psm = {
-        "Spectrum": [f"{run}.00010.00010.2" for run in _RUNS],
+        "Spectrum": [f"{run}.00010.00010.2" for run in runs],
         "Peptide": "PEPTIDEK",
         "Charge": 2,
         "Calculated Peptide Mass": 927.4,
@@ -97,6 +97,14 @@ def test_pg_has_one_row_per_quantified_channel_over_the_plex_runs(tmp_path):
     assert rows[0]["grouped_runs"] == list(_RUNS)
     assert rows[0]["peptide_counts"] == {"unique_sequences": 2, "total_sequences": 3}
     assert rows[0]["contaminant"] is True
+
+
+def test_every_view_names_a_run_as_its_spectra_do(tmp_path):
+    """The run of X.raw.raw is X.raw, as in PXD013940."""
+    out = _convert(_plex(tmp_path, runs=("X.raw",)))
+    psm, feature, pg = (pq.read_table(out / f"plex1.{view}.parquet").to_pylist()[0] for view in ("psm", "feature", "pg"))
+    assert (psm["run_file_name"], feature["run_file_name"], pg["grouped_runs"]) == ("X.raw", "X.raw", ["X.raw"])
+    assert (psm["scan"], feature["scan"]) == ([10], [10])
 
 
 def test_tmt_report_adds_the_log2_abundance_to_the_pg_row(tmp_path):

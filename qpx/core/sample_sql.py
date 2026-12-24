@@ -59,9 +59,13 @@ _RUN_SAMPLES_CTE = """
 # The label carried by a feature intensity is not always the SDRF channel label
 # in run.samples: label-free converters emit a generic feature label (DIA-NN's
 # ``raw``, ``LFQ``) while the run carries ``label free sample`` or ``LFQ``. A
-# label-free run has exactly one sample, so a single-sample run takes every
-# intensity whatever its label; a multiplexed run needs the exact label. The
-# two cases are two equi-joins, so neither multiplies rows by the channel count.
+# label-free run has exactly one sample, so a run whose one sample is label-free
+# takes every intensity whatever its label; a multiplexed run needs the exact
+# label, also when it lists one channel only. The two cases are two equi-joins,
+# so neither multiplies rows by the channel count.
+# The run.samples labels, lower-cased, of a label-free sample: none, the canonical one and the SDRF term.
+LABEL_FREE_SAMPLE_LABELS = ("", "lfq", "label free sample")
+
 _FEATURE_SAMPLES_CTES = """
     feature_intensities AS (
         SELECT $feature_columns, i.label AS intensity_label, i.intensity AS intensity
@@ -81,6 +85,7 @@ _FEATURE_SAMPLES_CTES = """
         FROM feature_intensities fi
         JOIN run_samples rs ON rs.run_file_name = fi.run_file_name
         WHERE rs.n_samples = 1
+          AND lower(coalesce(rs.sample_label, '')) IN $label_free
           AND (rs.sample_label = fi.intensity_label) IS NOT TRUE
     )"""
 
@@ -150,6 +155,7 @@ def feature_sample_ctes(
         feature_columns_inner=inner,
         source=source,
         feature_where=where,
+        label_free="(" + ", ".join(f"'{label}'" for label in LABEL_FREE_SAMPLE_LABELS) + ")",
     )
 
 

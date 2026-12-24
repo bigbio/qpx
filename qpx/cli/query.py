@@ -10,6 +10,7 @@ Subcommands:
     qpxc query head    — Show first N rows of a structure
 """
 
+import io
 import logging
 import sys
 from pathlib import Path
@@ -19,6 +20,8 @@ import click
 
 from qpx.cli.renamed import DATASET_PATH, RenamedCommand
 from qpx.cli.resources import duckdb_resource_options
+from qpx.core.convert import unique_names
+from qpx.core.sql import sql_build
 from qpx.dataset import Dataset
 
 logger = logging.getLogger("qpx.cli.query")
@@ -133,13 +136,12 @@ def query_sql_cmd(**kwargs):
         logger.info(f"Executing SQL: {sql_query}")
 
         result = ds.sql(sql_query)
-        df = result.to_df()
 
         if output:
-            _write_output(df, output, output_format)
-            click.echo(f"Query results written to: {output} ({len(df)} rows)")
+            count = _write_output(result, output, output_format)
+            click.echo(f"Query results written to: {output} ({count} rows)")
         else:
-            _print_dataframe(df, output_format)
+            _print_table(result, output_format)
 
 
 # ---------------------------------------------------------------------------
@@ -245,17 +247,21 @@ def query_filter_cmd(**kwargs):
             col_list = [c.strip() for c in columns.split(",")]
             query = query.select(*col_list)
 
+        sql = query.query.build_sql()
         if limit is not None:
-            query = query.limit(limit)
+            # LIMIT ends the outer SELECT: it caps the rows of an unnest or aggregate in --columns too, and a
+            # SELECT * around the projection would have DuckDB number a repeated column, which then reads as no id.
+            # On a line of its own, a condition ending in a -- comment does not swallow it.
+            sql = sql_build("$sql\nLIMIT $n", sql=sql, n=str(int(limit)))
 
-        df = query.to_df()
+        result = ds.sql(sql)
 
         if output:
-            _write_output(df, output, output_format)
-            click.echo(f"Filtered {structure}: {len(df)} rows written to {output}")
+            count = _write_output(result, output, output_format)
+            click.echo(f"Filtered {structure}: {count} rows written to {output}")
         else:
-            _print_dataframe(df, output_format)
-            click.echo(f"\n--- {len(df)} rows ---", err=True)
+            count = _print_table(result, output_format)
+            click.echo(f"\n--- {count} rows ---", err=True)
 
 
 # ---------------------------------------------------------------------------
@@ -336,18 +342,18 @@ def query_head_cmd(
             col_list = [c.strip() for c in columns.split(",")]
             query = query.select(*col_list)
 
-        df = query.to_df()
-
         if output_format == "table":
+            df = query.to_df()
+            shown = len(df)
             click.echo(df.to_string(index=False))
-        elif output_format == "csv":
-            click.echo(df.to_csv(index=False))
-        elif output_format == "tsv":
-            click.echo(df.to_csv(index=False, sep="\t"))
+        else:
+            text = io.StringIO()
+            shown = ds.sql(query.query.build_sql()).to_csv(text, _separator(output_format))
+            click.echo(text.getvalue())
 
         total = struct.count()
         click.echo(
-            f"\n--- Showing {len(df)} of {total} rows in {structure} ---",
+            f"\n--- Showing {shown} of {total} rows in {structure} ---",
             err=True,
         )
 
@@ -357,21 +363,73 @@ def query_head_cmd(
 # ---------------------------------------------------------------------------
 
 
-def _json_records(df) -> str:
-    """JSON records with identity columns as decimal strings.
+def _json_records(names, rows) -> str:
+    """JSON records of the rows DuckDB fetched, ids as decimal strings.
 
-    Identity columns are 64-bit: above 2**53 a JavaScript number rounds them and
-    lookups by id fail, so JSON carries them as strings.
+    Ids are 64-bit: above 2**53 a JavaScript number rounds them and lookups by id
+    fail, so JSON carries the integers of an ``*_id`` or ``*_ids`` column or nested
+    field as strings, also those of a repeated column numbered ``feature_id_1``. A float keeps every
+    digit, and NaN and infinities, which JSON cannot hold, become null. Other
+    values take the Python form DuckDB gives them, as a DataFrame did: a map is
+    an object, its keys as text, and a decimal is a number of its own digits,
+    which a float rounds past 15 to 17, whole when its value is. A map whose
+    keys repeat as text keeps its keys and values, as DuckDB gives a map with
+    list keys.
     """
-    import pandas as pd
+    import json
+    import math
+    import re
+    import uuid
+    from decimal import Decimal
 
-    ids = {}
-    for column in df.columns:
-        if column.endswith("_id") and pd.api.types.is_integer_dtype(df[column]):
-            ids[column] = df[column].astype("string")
-        elif column.endswith("_ids") and df[column].map(pd.api.types.is_list_like).any():
-            ids[column] = df[column].map(lambda values: [str(value) for value in values], na_action="ignore")
-    return df.assign(**ids).to_json(orient="records", indent=2)
+    # json writes a float, so a decimal goes in as a placeholder string that its digits replace.
+    token, decimals = uuid.uuid4().hex, []
+
+    def whole(value):
+        return (isinstance(value, int) and not isinstance(value, bool)) or (
+            isinstance(value, Decimal) and value == value.to_integral_value()
+        )
+
+    def digits(value):
+        decimals.append(str(value))
+        return f"{token}{len(decimals) - 1}"
+
+    def text(value):
+        # A map key, or a value JSON has no type for: bytes as UTF-8, a date or time in ISO format as a value.
+        if isinstance(value, (bytes, bytearray)):
+            return bytes(value).decode("utf-8", "backslashreplace")
+        return str(value)
+
+    def plain(value):
+        if isinstance(value, float):
+            return value if math.isfinite(value) else None
+        if isinstance(value, Decimal):
+            return int(value) if whole(value) else digits(value)
+        if isinstance(value, (list, tuple)):
+            return [plain(item) for item in value]
+        if isinstance(value, dict):
+            keys = [key if isinstance(key, str) else text(key) for key in value]
+            if len(set(keys)) < len(keys):
+                return {"key": plain(list(value)), "value": [cell(key, item) for key, item in zip(keys, value.values())]}
+            return {key: cell(key, item) for key, item in zip(keys, value.values())}
+        return value
+
+    def cell(name, value):
+        if name.endswith("_id") and whole(value):
+            return str(int(value))
+        if name.endswith("_ids") and isinstance(value, (list, tuple)):
+            return [str(int(item)) if whole(item) else plain(item) for item in value]
+        return plain(value)
+
+    keys = unique_names(names)
+    records = [{key: cell(name, value) for key, name, value in zip(keys, names, row)} for row in rows]
+    written = json.dumps(
+        records,
+        indent=2,
+        allow_nan=False,
+        default=lambda value: value.isoformat() if hasattr(value, "isoformat") else text(value),
+    )
+    return re.sub(f'"{token}(\\d+)"', lambda match: decimals[int(match.group(1))], written) if decimals else written
 
 
 def _require_file_for_parquet(output: Optional[Path], fmt: str) -> None:
@@ -380,33 +438,35 @@ def _require_file_for_parquet(output: Optional[Path], fmt: str) -> None:
         raise click.UsageError("--output-format parquet needs --output")
 
 
-def _write_output(df, path: Path, fmt: str):
-    """Write a DataFrame to a file in the requested format."""
+def _json(result):
+    """The query result as JSON text, made from the rows DuckDB fetches, and its row count."""
+    rows = result.fetchall_exact()
+    return _json_records(result.columns, rows), len(rows)
+
+
+def _separator(fmt: str) -> str:
+    return "\t" if fmt == "tsv" else ","
+
+
+def _write_output(result, path: Path, fmt: str) -> int:
+    """Write a query result to a file in the requested format, and return its row count."""
     path.parent.mkdir(parents=True, exist_ok=True)
-
-    if fmt == "csv":
-        df.to_csv(path, index=False)
-    elif fmt == "tsv":
-        df.to_csv(path, index=False, sep="\t")
-    elif fmt == "parquet":
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-
-        table = pa.Table.from_pandas(df)
-        pq.write_table(table, str(path), compression="zstd")
-    elif fmt == "json":
-        path.write_text(_json_records(df))
-    else:
-        df.to_csv(path, index=False)
+    if fmt == "parquet":
+        try:
+            return result.to_parquet(path)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+    if fmt == "json":
+        text, count = _json(result)
+        path.write_text(text)
+        return count
+    return result.to_csv(path, _separator(fmt))
 
 
-def _print_dataframe(df, fmt: str):
-    """Print a DataFrame to stdout in the requested format."""
-    if fmt == "csv":
-        sys.stdout.write(df.to_csv(index=False))
-    elif fmt == "tsv":
-        sys.stdout.write(df.to_csv(index=False, sep="\t"))
-    elif fmt == "json":
-        sys.stdout.write(_json_records(df))
-    else:
-        sys.stdout.write(df.to_csv(index=False))
+def _print_table(result, fmt: str) -> int:
+    """Print a query result to stdout in the requested format, and return its row count."""
+    if fmt != "json":
+        return result.to_csv(sys.stdout, _separator(fmt))
+    text, count = _json(result)
+    sys.stdout.write(text)
+    return count

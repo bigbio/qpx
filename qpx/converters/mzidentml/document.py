@@ -12,6 +12,7 @@ import gzip
 from pathlib import Path
 from typing import Any, Iterator
 
+from qpx.converters.utils import DECOY_MARKER
 from qpx.core.cv_terms import CV_SCAN_START_TIME
 
 try:
@@ -28,6 +29,12 @@ _UO_MINUTE = "UO:0000031"
 def is_true(value: str) -> bool:
     """Read an xsd:boolean attribute, which a writer may spell true or 1 (OpenPepXL)."""
     return value.lower() in ("true", "1")
+
+
+def _decoy_accession(accession: str) -> str:
+    """The accession of a decoy, which never shares that of its target: one without a marker (xiFDR) gets DECOY_, as DIA-NN's decoys do."""
+    marked = accession.startswith(DECOY_PREFIXES) or DECOY_MARKER.search(accession)
+    return accession if marked else f"DECOY_{accession}"
 
 
 def scan_start_seconds(element, ns: str) -> float | None:
@@ -68,9 +75,8 @@ class MzidDocument:
             for evidence in root.iter(f"{{{self.ns}}}PeptideEvidence")
             if is_true(evidence.get("isDecoy", "false"))
         } or {ref for ref, accession in accessions.items() if accession.startswith(DECOY_PREFIXES)}
-        # A decoy never shares its target's accession: one that does (xiFDR) gets DECOY_, as DIA-NN's decoys do.
         self.db_accessions = {
-            ref: f"DECOY_{accession}" if ref in self.decoy_sequences and not accession.startswith(DECOY_PREFIXES) else accession
+            ref: _decoy_accession(accession) if ref in self.decoy_sequences else accession
             for ref, accession in accessions.items()
         }
 

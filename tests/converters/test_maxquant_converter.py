@@ -316,6 +316,33 @@ def test_feature_spectral_count_from_evidence(tmp_path):
     }
 
 
+def test_run_names_that_look_like_numbers_stay_text(tmp_path):
+    """Runs of PXD028158 are named 10E1 and 11E1, which are not the numbers 100 and 110."""
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+    from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
+    from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
+
+    runs = ["10E1", "11E1"]
+    evidence, msms = tmp_path / "evidence.txt", tmp_path / "msms.txt"
+    evidence.write_text(
+        _EVIDENCE_HEADER
+        + "".join(
+            f"PEPTIDEA\t_PEPTIDEA_\t2\t{run}\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1\t1000\t898.5\t{number}\n"
+            for number, run in enumerate(runs)
+        )
+    )
+    msms.write_text(
+        "Sequence\tModified sequence\tCharge\tRaw file\tScan number\tm/z\tMass\tPEP\tScore\tid\n"
+        + "".join(f"PEPTIDEA\t_PEPTIDEA_\t2\t{run}\t100\t450.25\t898.5\t0.01\t80\t{number}\n" for number, run in enumerate(runs))
+    )
+    for adapter_class, source in ((MaxQuantFeatureAdapter, evidence), (MaxQuantPsmAdapter, msms)):
+        with adapter_class() as adapter:
+            adapter.convert(str(source), str(tmp_path / "out.parquet"))
+        assert sorted(pq.read_table(tmp_path / "out.parquet")["run_file_name"].to_pylist()) == runs
+    with MaxQuantPgAdapter() as adapter:
+        assert adapter._build_experiment_to_runs(str(evidence)) == {"": runs}
+
+
 _MOD_SDRF_HEADER = (
     "source name\tcomment[data file]\tcomment[label]\tcomment[modification parameters]\t"
     "comment[modification parameters]\tcomment[modification parameters]\tcomment[modification parameters]\n"
@@ -547,6 +574,22 @@ def test_psm_footer_takes_the_callers_creator(tmp_path):
     assert parquet.read().to_pylist()[0]["additional_scores"]["andromeda_score"] == 80.0
 
 
+def test_psm_reads_the_table_of_a_folder_with_glob_characters(tmp_path):
+    """The folder "run [1]" is read, not "run 1" beside it, which its name matches as a glob."""
+    from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
+
+    for folder, run in (("run [1]", "run_a"), ("run 1", "run_b")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "msms.txt").write_text(
+            "Sequence\tModified sequence\tCharge\tRaw file\tScan number\tm/z\tMass\tPEP\tScore\tid\n"
+            f"PEPTIDEK\t_PEPTIDEK_\t2\t{run}\t100\t450.25\t898.5\t0.01\t80\t0\n"
+        )
+    output = tmp_path / "psm.parquet"
+    with MaxQuantPsmAdapter() as adapter:
+        adapter.convert(str(tmp_path / "run [1]" / "msms.txt"), str(output))
+    assert pq.read_table(output)["run_file_name"].to_pylist() == ["run_a"]
+
+
 def test_feature_pg_qvalue_and_genes_keyed_on_full_membership(tmp_path):
     """Bug #248 (M): a shared razor accession must not bind to another group's metadata.
 
@@ -561,13 +604,13 @@ def test_feature_pg_qvalue_and_genes_keyed_on_full_membership(tmp_path):
     evidence.write_text(
         "Sequence\tModified sequence\tCharge\tRaw file\tType\tMS/MS scan number\tm/z\t"
         "Calibrated retention time\tCalibrated retention time start\tCalibrated retention time finish\t"
-        "PEP\tLeading razor protein\tLeading proteins\tGene names\tIntensity\tMass\tid\n"
-        "PEPTIDEA\t_PEPTIDEA_\t2\trun1\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1;P2\t\t1000\t500\t1\n"
-        "PEPTIDEB\t_PEPTIDEB_\t2\trun1\tMULTI-MSMS\t200\t460.25\t31.0\t30.5\t31.5\t0.02\tP1\tP1;P3\t\t2000\t520\t2\n"
+        "PEP\tLeading razor protein\tLeading proteins\tGene names\tIntensity\tMass\tid\tProtein group IDs\n"
+        "PEPTIDEA\t_PEPTIDEA_\t2\trun1\tMULTI-MSMS\t100\t450.25\t30.0\t29.5\t30.5\t0.01\tP1\tP1\t\t1000\t500\t1\t0\n"
+        "PEPTIDEB\t_PEPTIDEB_\t2\trun1\tMULTI-MSMS\t200\t460.25\t31.0\t30.5\t31.5\t0.02\tP1\tP1\t\t2000\t520\t2\t1\n"
     )
     protein_groups = tmp_path / "proteinGroups.txt"
     protein_groups.write_text(
-        "Protein IDs\tMajority protein IDs\tQ-value\tGene names\nP1;P2\tP1;P2\t0.001\tGENEA\nP1;P3\tP1;P3\t0.5\tGENEB\n"
+        "Protein IDs\tMajority protein IDs\tQ-value\tGene names\tid\nP1;P2\tP1;P2\t0.001\tGENEA\t0\nP1;P3\tP1;P3\t0.5\tGENEB\t1\n"
     )
     output = tmp_path / "feature.parquet"
 
@@ -580,6 +623,36 @@ def test_feature_pg_qvalue_and_genes_keyed_on_full_membership(tmp_path):
     assert by_seq["PEPTIDEA"]["gg_names"] == ["GENEA"]
     assert by_seq["PEPTIDEB"]["pg_global_qvalue"] == pytest.approx(0.5)
     assert by_seq["PEPTIDEB"]["gg_names"] == ["GENEB"]
+
+
+@pytest.mark.parametrize("table", ["evidence.txt", "msms.txt"])
+def test_a_table_without_the_columns_of_the_identity_stops_the_conversion(tmp_path, table):
+    """MaxQuant 1.2 capitalises column names: its rows, read without run and peptidoform, collapsed into a few."""
+    from qpx.converters.maxquant.feature_adapter import MaxQuantFeatureAdapter
+    from qpx.converters.maxquant.psm_adapter import MaxQuantPsmAdapter
+
+    path = tmp_path / table
+    path.write_text("Raw File\tSequence\tModified Sequence\tCharge\tScan Number\nrun1\tPEPTIDEK\t_PEPTIDEK_\t2\t7\n")
+    adapter_class = MaxQuantFeatureAdapter if table == "evidence.txt" else MaxQuantPsmAdapter
+
+    with adapter_class() as adapter, pytest.raises(ValueError, match="no 'Raw file' or 'Modified sequence' column"):
+        adapter.convert(str(path), str(tmp_path / "out.parquet"))
+
+
+@pytest.mark.parametrize("column", ["Potential contaminant", "Contaminant"])
+def test_pg_reads_the_contaminant_column_of_every_maxquant(tmp_path, column):
+    """MaxQuant before 1.5 names it ``Contaminant``."""
+    from qpx.converters.maxquant.pg_adapter import MaxQuantPgAdapter
+
+    evidence, protein_groups = tmp_path / "evidence.txt", tmp_path / "proteinGroups.txt"
+    evidence.write_text("Raw file\tExperiment\nrun1\tA\n")
+    protein_groups.write_text(f"id\tProtein IDs\tIntensity A\t{column}\n0\tP1\t100\t\n1\tCON__P2\t50\t+\n")
+    out = tmp_path / "out.pg.parquet"
+    with MaxQuantPgAdapter() as adapter:
+        adapter.convert(str(protein_groups), str(out), evidence_path=str(evidence))
+
+    rows = pq.read_table(out, columns=["anchor_protein", "contaminant"]).to_pylist()
+    assert {row["anchor_protein"]: row["contaminant"] for row in rows} == {"P1": False, "CON__P2": True}
 
 
 def test_feature_warns_on_dropped_tmt_channels(caplog):

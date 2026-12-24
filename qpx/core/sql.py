@@ -15,7 +15,9 @@ runs a parameterised ``conn.sql()`` several times slower.
 
 from __future__ import annotations
 
+import glob
 import re
+from pathlib import Path
 from string import Template
 
 # The result is always double-quoted, so the only character that could break out
@@ -53,13 +55,22 @@ def validate_table(name: str) -> str:
     return name
 
 
-def escape_path(path: str) -> str:
-    """Escape a filesystem path for use inside a SQL single-quoted literal.
+def literal_path(path: str | Path) -> str:
+    """*path* for DuckDB to read as it stands: a ``[``, ``*`` or ``?`` in it would match other files instead.
+
+    >>> literal_path("run [1]/report.tsv")
+    'run [[]1]/report.tsv'
+    """
+    return glob.escape(str(path))
+
+
+def escape_path(path: str | Path) -> str:
+    """Escape the path of a file to read for use inside a SQL single-quoted literal (see :func:`literal_path`).
 
     >>> escape_path("C:/data/file's.parquet")
     "C:/data/file''s.parquet"
     """
-    return str(path).replace("'", "''")
+    return literal_path(path).replace("'", "''")
 
 
 def sql_build(template: str, **kwargs: str) -> str:

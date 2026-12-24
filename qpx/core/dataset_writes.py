@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pyarrow.parquet as pq
-
 from qpx._version import __version__
+from qpx.core.parquet_io import shared_footer, table_footer
 from qpx.version import QPX_SPEC_VERSION
 
 
@@ -114,25 +113,24 @@ class _DatasetWriteMixin:
                 return path.name[: -len(suffix)]
         return Path(self.path).name
 
-    def _source_writer_options(self, structure: str) -> dict:
-        """Writer options that keep what the structure's footer declares, and its ids.
+    @staticmethod
+    def _source_writer_options(writer_cls, data, footer: dict[bytes, bytes]) -> dict:
+        """The writer options that keep the ids of *data* and its columns outside the schema, given the *footer* of the view.
 
-        Hashing other columns than the source's composite would change every id
-        and leave ``psm.feature_id`` dangling.
+        Hashing other columns than the source's composite would change every id and leave ``psm.feature_id`` dangling.
         """
-        options: dict = {"override_provided_ids": False}
-        files = [path for name, path in self._existing_files(structure) if name == structure]
-        metadata = pq.read_schema(files[0]).metadata or {} if files else {}
-        for key, option in (
-            (b"creator", "creator"),
-            (b"software_provider", "software_provider"),
-            (b"scan_format", "scan_format"),
-        ):
-            if key in metadata:
-                options[option] = metadata[key].decode()
-        if b"identity_composite" in metadata:
-            options["identity_composite"] = metadata[b"identity_composite"].decode().split(",")
-        return options
+        import pyarrow as pa
+
+        if isinstance(data, list):
+            columns = sorted(set().union(*data))
+        else:
+            columns = data.column_names if isinstance(data, pa.Table) else data.columns
+        composite = footer.get(b"identity_composite")
+        return {
+            "override_provided_ids": False,
+            "identity_composite": composite.decode().split(",") if composite else None,
+            "extra_columns": writer_cls.view_schema().extension_columns(columns),
+        }
 
     @classmethod
     def writer_for(cls, structure: str) -> tuple[type, str]:
@@ -151,7 +149,9 @@ class _DatasetWriteMixin:
         """Write validated Parquet back into the dataset directory.
 
         Rows keep their ids; a row without one gets it from the identity composite
-        the existing file declares, which the new footer declares too.
+        the existing file declares, which the new footer declares too. An Arrow table
+        that ``pq.read_table()`` read from a QPX file of another dataset keeps what that
+        file declares, the first one if it read several.
 
         Only supported for local datasets. For S3-backed datasets, use the
         appropriate writer (e.g. ``FeatureWriter(path)``) with an explicit
@@ -172,8 +172,18 @@ class _DatasetWriteMixin:
         -------
         Path
             Path to the written Parquet file.
+
+        Raises
+        ------
+        ValueError
+            If the file is one of several that the view is read from: open the
+            dataset with its ``file_prefix`` to replace it. Also if the files of
+            the view have different identity composites or definitions of ``unique``,
+            unless the data are such a table of another dataset.
         """
         import pyarrow as pa
+
+        from qpx.writers.base import MANTISSA_BITS_FOOTER_KEY
 
         self._require_local("save_structure")
         if structure not in self._WRITER_REGISTRY:
@@ -184,10 +194,25 @@ class _DatasetWriteMixin:
         path = Path(self.path)
         file_prefix = prefix or self._dataset_prefix(structure)
         output_path = path / f"{file_prefix}{suffix}"
+        files = self._structures[structure].file_paths if structure in self._structures else []
+        if len(files) > 1 and output_path.exists() and any(map(output_path.samefile, files)):
+            raise ValueError(
+                f"{output_path.name} is one of the {len(files)} files {structure} is read from, and replacing it would count "
+                "the rows of the others twice: open the dataset with the file_prefix of the file to replace"
+            )
+        footer = (table_footer(data, files) if isinstance(data, pa.Table) else None) or shared_footer(files)
 
-        with writer_cls(output_path, **self._source_writer_options(structure)) as writer:
-            if isinstance(data, list):
+        # The values may be other ones than those that were rounded, and some of all_spectra may be gone.
+        without = [MANTISSA_BITS_FOOTER_KEY]
+        if footer.get(b"spectrum_content") == b"all_spectra":
+            without.append(b"spectrum_content")
+        with writer_cls(output_path, **self._source_writer_options(writer_cls, data, footer)) as writer:
+            writer.keep_footer(footer, without)
+            if isinstance(data, list) and data:
                 writer.write_batch(data)
+            elif isinstance(data, list):
+                # The writer makes no file of an empty batch.
+                writer.write_table(writer.arrow_schema.empty_table())
             elif isinstance(data, pa.Table):
                 # Project onto the writer's schema (adds any absent columns such
                 # as a derived id or optional cross-refs, then casts to normalize

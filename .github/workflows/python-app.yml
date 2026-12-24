@@ -84,10 +84,11 @@ jobs:
         run: uv run --no-sync pytest -vv -n auto -m "not integration and not large_data"
 
   unit-tests-duckdb-floor:
-    # Exercise the declared DuckDB floor (pyproject: duckdb>=1.5.0) so the floor is
-    # a real, tested contract — not just the latest resolved DuckDB. (The floor is
-    # 1.5.0 because it is the first release with to_arrow_table()/to_arrow_reader()
-    # on both connections and relations; DuckDB 2.0 removed the fetch_* names.) The
+    # Exercise the declared DuckDB floor (pyproject: duckdb>=1.5.1) so the floor is
+    # a real, tested contract — not just the latest resolved DuckDB. (1.5.0 is the
+    # first release with to_arrow_table()/to_arrow_reader() on both connections and
+    # relations, DuckDB 2.0 having removed the fetch_* names, but a database opened on
+    # it may read S3 from the endpoint of the one closed before; 1.5.1 does not.) The
     # numbered_pg row-id join also uses AS MATERIALIZED so a plain CTE cannot inline.
     runs-on: ubuntu-latest
     needs: pre-commit
@@ -106,7 +107,7 @@ jobs:
       - name: Sync workspace
         run: uv sync --extra dev
       - name: Pin DuckDB to the declared floor
-        run: uv pip install "duckdb==1.5.0"
+        run: uv pip install "duckdb==1.5.1"
       - name: Show DuckDB version
         run: uv run --no-sync python -c "import duckdb; print('duckdb', duckdb.__version__)"
       - name: Run unit tests on the DuckDB floor

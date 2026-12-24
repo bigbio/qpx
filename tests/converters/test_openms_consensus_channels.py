@@ -241,3 +241,18 @@ def test_both_readers_report_the_same_scores(tmp_path):
     assert {row["feature_id"]: row["peptide_qvalue"] for row in stream} == {
         row["feature_id"]: row["peptide_qvalue"] for row in memory
     }
+
+
+def test_openms_abundance_of_a_protein_written_as_a_uniprot_id(tmp_path, streaming):
+    """OpenMS' abundances and ratios are found for a group whose protein the views write by its accession."""
+    source = (TOPP / "MS1LabeledWorkflow_6_ratios_out.consensusXML").read_text(encoding="iso-8859-1")
+    path = tmp_path / "uniprot.consensusXML"
+    path.write_text(source.replace('accession="PROT_A"', 'accession="sp|P02768|ALBU_HUMAN"'), encoding="iso-8859-1")
+    out = tmp_path / "out"
+    OpenMSConsensusConverter().convert(str(path), str(out), output_prefix="t", structures=("feature", "pg"), streaming=streaming)
+    pg = pq.read_table(out / "t.pg.parquet").to_pylist()
+    rows = {row["label"]: row for row in pg if row["anchor_protein"] == "P02768"}
+    assert rows["SILAC light"]["intensity"] == pytest.approx(1.4402612e07)
+    assert rows["SILAC heavy"]["intensity"] == pytest.approx(5.2800048e07)
+    assert {param["cv_value"] for param in rows["SILAC heavy"]["cv_params"]} == {"openms_protein_abundance"}
+    assert _extra(rows["SILAC heavy"])["ratio_h_l"] == pytest.approx(1.89337432)

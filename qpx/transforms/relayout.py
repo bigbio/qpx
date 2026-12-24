@@ -12,10 +12,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from qpx.core.engine import create_connection
-from qpx.core.sql import sql_build, validate_identifier
-from qpx.transforms.mantissa import MANTISSA_BITS, MANTISSA_BITS_FOOTER_KEY, mantissa_footer, round_table, rounding_plan
-from qpx.transforms.protein_properties import _stamped_schema
-from qpx.writers.base import _cast_column
+from qpx.core.sql import escape_path, sql_build, validate_identifier
+from qpx.transforms.mantissa import MANTISSA_BITS, mantissa_footer, round_table, rounding_plan
+from qpx.transforms.protein_properties import rewritten_schema
+from qpx.writers.base import MANTISSA_BITS_FOOTER_KEY, _cast_column
 from qpx.writers.encoding import ROW_GROUP_ROWS, SampledParquetWriter, row_group_rows
 from qpx.writers.run_batches import RUN_BATCH, RUN_BATCH_GROUPS, run_batches_sql
 
@@ -64,7 +64,7 @@ def _sortable(field: pa.Field) -> bool:
 
 
 def _quoted(path: Path) -> str:
-    return "'" + str(path).replace("'", "''") + "'"
+    return f"'{escape_path(path)}'"
 
 
 def _holds_values(con, source: Path, column: str, is_list: bool) -> bool:
@@ -152,16 +152,6 @@ def _select_sql(source: Path, schema: pa.Schema, remaps: dict[str, Path], order_
     )
 
 
-def _footer_schema(source: Path) -> tuple[pa.Schema, str]:
-    """The schema of *source* with every key of its footer, re-stamped, and its compression.
-
-    Keys a writer adds at close, such as ``identity_source``, are in the footer only.
-    """
-    schema, compression = _stamped_schema(pq.read_schema(source))
-    footer = {key: value for key, value in (pq.read_metadata(source).metadata or {}).items() if key != b"ARROW:schema"}
-    return schema.with_metadata({**footer, **schema.metadata}), compression
-
-
 @dataclass(frozen=True)
 class _Rewrite:
     """How a view is written again: its row order, footer keys, ids and rounding.
@@ -244,7 +234,7 @@ def _write_view(source: Path, destination: Path, rewrite: _Rewrite, *, row_group
     Rows stream from a DuckDB sort that spills to disk, so the view may be larger
     than memory. The source's physical column types and struct-list footer travel together.
     """
-    schema, compression = _footer_schema(source)
+    schema, compression = rewritten_schema(pq.ParquetFile(source))
     plan = rounding_plan(rewrite.mantissa_bits, schema)
     footer = {**schema.metadata, **rewrite.footer}
     if plan:

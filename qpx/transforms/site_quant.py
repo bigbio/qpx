@@ -20,7 +20,7 @@ from qpx.writers import SiteWriter
 _BATCH_ROWS = 100_000
 _SITE_SQL = """
     WITH occurrences AS (
-        SELECT sequence, run_file_name, modifications, entry.label AS label, entry.intensity AS intensity,
+        SELECT feature_id, sequence, run_file_name, modifications, entry.label AS label, entry.intensity AS intensity,
                anchor_protein, unnest(list_filter(pg_positions, lambda p: p.protein_accession = anchor_protein)) AS occurrence
         FROM (SELECT *, unnest(intensities) AS entry FROM read_parquet('$feature') WHERE NOT coalesce(is_decoy, false))
         WHERE entry.intensity > 0
@@ -29,31 +29,42 @@ _SITE_SQL = """
         SELECT o.*, unnest(modifications) AS modification FROM occurrences o WHERE modifications IS NOT NULL
     ),
     positioned AS (
-        SELECT anchor_protein, run_file_name, label, intensity, occurrence, modification, unnest(modification.positions) AS spot,
-               length(sequence) AS peptide_length
+        SELECT feature_id, anchor_protein, run_file_name, label, intensity, occurrence, modification,
+               unnest(modification.positions) AS spot, length(sequence) AS peptide_length
         FROM placed
         WHERE modification.accession IN ($accessions)
     ),
-    sites AS (
-        SELECT anchor_protein AS protein_accession,
+    -- A feature counts once at a site, however many of its occurrences place it there.
+    feature_sites AS (
+        SELECT feature_id, anchor_protein AS protein_accession,
                CASE WHEN spot.position = 0 THEN IF(occurrence.start <= 2, 0, occurrence.start)
                     WHEN spot.position > peptide_length THEN occurrence."end"
                     ELSE occurrence.start + spot.position - 1 END AS position,
                spot.amino_acid AS amino_acid, modification.accession AS modification_accession,
-               run_file_name, label, sum(intensity) AS intensity,
+               run_file_name, label, intensity,
                max(list_max(list_transform(
                    list_filter(spot.scores, lambda s: s.score_name LIKE '%probabilit%'), lambda s: s.score_value
                ))) AS modified_probability
         FROM positioned
         GROUP BY ALL
     ),
+    sites AS (
+        SELECT protein_accession, position, amino_acid, modification_accession, run_file_name, label,
+               sum(intensity) AS intensity, max(modified_probability) AS modified_probability
+        FROM feature_sites
+        GROUP BY ALL
+    ),
     covering AS (
-        SELECT s.protein_accession, s.position, s.modification_accession, s.run_file_name, s.label,
-               sum(o.intensity) AS total
-        FROM sites s
-        JOIN (SELECT DISTINCT sequence, run_file_name, label, intensity, anchor_protein, occurrence FROM occurrences) o
-          ON o.anchor_protein = s.protein_accession AND o.run_file_name = s.run_file_name AND o.label = s.label
-         AND o.occurrence.start <= GREATEST(s.position, 1) AND o.occurrence."end" >= GREATEST(s.position, 1)
+        SELECT protein_accession, position, modification_accession, run_file_name, label, sum(intensity) AS total
+        FROM (
+            SELECT DISTINCT s.protein_accession, s.position, s.modification_accession, s.run_file_name, s.label,
+                   o.feature_id, o.intensity
+            FROM sites s
+            JOIN occurrences o
+              ON o.anchor_protein = s.protein_accession AND o.run_file_name = s.run_file_name AND o.label = s.label
+             -- The protein N-terminus (position 0) is that of residue 2 too once methionine is removed.
+             AND o.occurrence.start <= IF(s.position = 0, 2, s.position) AND o.occurrence."end" >= GREATEST(s.position, 1)
+        )
         GROUP BY ALL
     )
     SELECT s.*, least(s.intensity / c.total, 1.0) AS stoichiometry
@@ -102,4 +113,6 @@ def derive_sites(feature_path: Path, modifications: list[str], output_path: Path
                 rows += len(records)
     finally:
         con.close()
+    if not rows:
+        raise ValueError(f"No feature places {', '.join(modifications)}: no site view is written")
     return rows

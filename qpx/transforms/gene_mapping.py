@@ -37,7 +37,9 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from qpx.converters.utils import accession_key
 from qpx.core.lazy_pandas import pd
+from qpx.core.parquet_io import shared_footer
 from qpx.core.protein_annotation import NO_GENE_NAME
 from qpx.core.struct_lists import file_layouts
 from qpx.writers.struct_lists import struct_schema
@@ -63,12 +65,9 @@ def _parse_fasta_header(header: str) -> tuple[str, str, Optional[str]]:
     identifier = header.split(None, 1)[0] if header else ""
     parts = identifier.split("|")
 
-    if len(parts) >= 3:
-        accession, name = parts[1], parts[2]
-    elif len(parts) == 2:
-        accession = name = parts[1]
-    else:
-        accession = name = identifier
+    # A marked entry is written with its marker (CONTAM_sp|P05787|.. -> CONTAM_P05787), not as its target
+    accession = accession_key(identifier)
+    name = parts[2] if len(parts) >= 3 else accession
 
     match = _GENE_NAME_RE.search(header)
     gene = match.group(1) if match else None
@@ -172,11 +171,9 @@ def _resolve_gene_names(
         accession = _extract_accession_from_raw(raw)
         if accession is None:
             continue
-        # Try full accession first, then extract short UniProt ID (sp|P12345|NAME → P12345)
+        # Try full accession first, then its short one (sp|P12345|NAME → P12345, CONTAM_sp|P12345|.. → CONTAM_P12345)
         if accession not in gene_map:
-            parts = accession.split("|")
-            if len(parts) >= 2:
-                accession = parts[1]
+            accession = accession_key(accession)
         if accession in gene_map:
             names = gene_map[accession]
             for name in names:
@@ -387,17 +384,22 @@ class GeneMappingTransform:
         in memory. As in :meth:`annotate_dataframe`, existing names stay where the
         FASTA resolves none.
         """
-        from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
-
         gene_map = self.gene_map
-        source_composite = structure.file_metadata.get("identity_composite")
-        identity_composite = tuple(source_composite.split(",")) if source_composite else None
         file_paths = structure.file_paths
+        footer = shared_footer(file_paths)
+        source_composite = footer.get(b"identity_composite")
+        identity_composite = tuple(source_composite.decode().split(",")) if source_composite else None
         struct_layouts = _shared_struct_layouts(file_paths)
+        columns = [name for path in file_paths for name in pq.read_schema(path).names]
         n_mapped = n_rows = 0
         with writer_class(
-            output_path, override_provided_ids=False, identity_composite=identity_composite, struct_layouts=struct_layouts
+            output_path,
+            override_provided_ids=False,
+            identity_composite=identity_composite,
+            struct_layouts=struct_layouts,
+            extra_columns=writer_class.view_schema().extension_columns(columns),
         ) as writer:
+            writer.keep_footer(footer)
             names_type = writer.arrow_schema.field("gg_names").type
             for table in _view_batches(file_paths):
                 table, mapped = _annotate_table(table, gene_map, names_type)
@@ -407,10 +409,6 @@ class GeneMappingTransform:
             if not n_rows:
                 # An empty view still gets its (empty) file.
                 writer.write_table(writer.align_table_to_schema(pq.read_schema(structure.file_paths[0]).empty_table()))
-            # The values stay rounded, so the footer keeps saying so.
-            rounded = structure.file_metadata.get(MANTISSA_BITS_FOOTER_KEY.decode())
-            if rounded:
-                writer.add_footer_metadata({MANTISSA_BITS_FOOTER_KEY: rounded.encode()})
         self._record_mapped_share(n_mapped, n_rows)
 
     def annotate_dataset_features(

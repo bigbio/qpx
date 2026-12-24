@@ -6,7 +6,8 @@ from typing import Optional
 
 import pyarrow as pa
 
-from qpx.converters.diann.base_adapter import decoy_protein_group_sql, run_name_sql
+from qpx.converters.diann.base_adapter import decoy_protein_group_sql
+from qpx.converters.diann.group_specificity import build_group_specificity_sql, group_join_sql, specificity_selects
 from qpx.core.sql import sql_build, validate_identifier
 
 # Score mappings: (DIA-NN column, output score name, higher_better)
@@ -41,6 +42,9 @@ _SCORE_MAPPINGS = [
     # --export-quant: quality scores of the MS1 isotopic peaks 0-3
     *((f"Ms1.{n}.Score", f"diann_ms1_isotope_{n}_score", True) for n in range(4)),
 ]
+
+# The report column of each score, the source column of its ontology row.
+SCORE_SOURCE_COLUMNS = {name: [column] for column, name, _ in _SCORE_MAPPINGS}
 
 # CV param mappings: (DIA-NN column, output cv_name)
 _CV_MAPPINGS = [
@@ -84,12 +88,11 @@ _BATCH_SQL = """
         ON r.$mod_col = lk.modified_sequence
         AND r.$seq_col = lk.sequence
         AND r.$chg_col = lk.charge
-    $channel_join
+    $joins
     WHERE r.$run_col IN ({run_placeholders})
       $qvalue_filter
       AND r.$pg_col IS NOT NULL
     """
-
 
 _CHANNEL_ROWS_SQL = """
         WITH channel_rows AS (
@@ -198,7 +201,7 @@ def _build_acquisition_select_parts(resolved: dict, report_cols: set[str]) -> li
     )
 
     run_col = "r." + validate_identifier(resolved["run_file_name"])
-    parts.append(f"{run_name_sql(run_col)} AS run_file_name")
+    parts.append(f"run_name({run_col}) AS run_file_name")
 
     # MS2.Scan (Ms2.Scan in 2.x --export-quant) is a 0-based position among the run's MS2 spectra,
     # not a native scan number: it becomes a scan only through the MS-info table.
@@ -285,6 +288,8 @@ def _qvalue_filter_sql(qvalue_threshold: Optional[float], qv_col: str | None) ->
     """Build the opt-in precursor q-value filter."""
     qvalue_filter = ""
     if qvalue_threshold is not None:
+        if qv_col is None:
+            raise ValueError("qvalue_threshold requires the DIA-NN report column Q.Value")
         qvalue_filter = sql_build(
             "AND r.$qv_col < $qv_threshold",
             qv_col=validate_identifier(qv_col),
@@ -292,6 +297,13 @@ def _qvalue_filter_sql(qvalue_threshold: Optional[float], qv_col: str | None) ->
         )
 
     return qvalue_filter
+
+
+def register_group_specificity(conn, resolved: dict, report_cols: set[str], qvalue_threshold: Optional[float]) -> None:
+    """Register ``group_specificity`` over the target rows the precursor q-value cutoff keeps, for the feature and pg views."""
+    qvalue_filter = _qvalue_filter_sql(qvalue_threshold, resolved.get("precursor_qvalue"))
+    decoy = decoy_flag_sql(resolved, "decoy" in resolved)
+    conn.execute(build_group_specificity_sql(resolved, report_cols, f"{qvalue_filter} AND NOT {decoy}"))
 
 
 def decoy_flag_sql(resolved: dict, has_decoy_col: bool) -> str:
@@ -369,16 +381,9 @@ def _build_metadata_select_parts(
     parts: list[str] = []
     pg_col = resolved["pg_accessions"]
 
-    # unique: a one-protein group of a peptide that maps to no other protein.
-    # Protein.Ids lists every protein the peptide maps to; DIA-NN's Proteotypic
-    # flag depends on the protein-grouping level (genes by default), so it stays
-    # a cv_param.
     members = f"list_filter(string_split(r.\"{pg_col}\", ';'), lambda x: trim(x) <> '')"
-    single = f"len({members}) = 1"
-    ids_col = resolved.get("mp_accessions")
-    if ids_col and has_column(ids_col):
-        single += f" AND len(list_filter(string_split(r.\"{ids_col}\", ';'), lambda x: trim(x) <> '')) = 1"
-    parts.append(f'CASE WHEN len({members}) > 0 THEN {single} END AS "unique"')
+    decoy = decoy_flag_sql(resolved, resolved.get("decoy") is not None)
+    parts += specificity_selects(resolved, report_cols, members, decoy)
 
     pg_qvalue_col = resolved.get("pg_global_qvalue")
     parts.append(
@@ -401,7 +406,7 @@ def _build_metadata_select_parts(
     parts.append(f"{genes_expr} AS gg_names")
 
     run_col = "r." + validate_identifier(resolved["run_file_name"])
-    parts.append(f"{run_name_sql(run_col)} AS id_run_file_name")
+    parts.append(f"run_name({run_col}) AS id_run_file_name")
 
     for field in ("rt_start", "rt_stop"):
         column = resolved.get(field)
@@ -430,8 +435,6 @@ def _build_batch_sql(
     r = resolved
     run_col = r["run_file_name"]
     qv_col = r.get("precursor_qvalue")
-    if qvalue_threshold is not None and qv_col is None:
-        raise ValueError("qvalue_threshold requires the DIA-NN report column Q.Value")
     pg_col = r["pg_accessions"]
     # Decoy rows get the DECOY_ accessions of their pg decoy group.
     pg_group = f'r."{pg_col}"'
@@ -478,7 +481,7 @@ def _build_batch_sql(
         mod_col=validate_identifier(mod_col),
         seq_col=validate_identifier(seq_col),
         chg_col=validate_identifier(chg_col),
-        channel_join=channel_join,
+        joins=channel_join + group_join_sql(r, report_cols),
         run_col=validate_identifier(run_col),
         qvalue_filter=qvalue_filter,
         pg_col=validate_identifier(pg_col),
@@ -511,11 +514,6 @@ def _build_channel_sql_parts(channel_col: str | None, qvalue_col: str | None, ha
     return "cl.canonical_label", helpers, channel_join
 
 
-# Fields describing the multiplet's peptidoform, which is the lightest partner's,
-# and so taken from the lightest channel's row.
-_LIGHTEST_CHANNEL_FIELDS = {"observed_mz", "mass_error_ppm"}
-
-
 _CHANNEL_AGGREGATES = {
     "channel_details": """LIST(STRUCT_PACK(
                 label := intensities[1].label,
@@ -527,6 +525,11 @@ _CHANNEL_AGGREGATES = {
     "representative_label": (
         "FIRST(intensities[1].label ORDER BY _qvalue NULLS LAST, intensities[1].label) AS representative_label"
     ),
+    # Of the lightest measured partner. The peptidoform and its calculated m/z are those of the lightest channel, whose
+    # mass offset is 0, so a multiplet that was not measured in that one has no mass error.
+    "observed_mz": "FIRST(observed_mz ORDER BY _channel_mass NULLS LAST, intensities[1].label) AS observed_mz",
+    "mass_error_ppm": """FIRST(mass_error_ppm ORDER BY intensities[1].label)
+            FILTER (WHERE COALESCE(_channel_mass, 0) = 0) AS mass_error_ppm""",
 }
 
 
@@ -586,8 +589,6 @@ def _aggregate_channel_rows_sql(row_sql: str, target_schema: pa.Schema) -> str:
                 "FILTER (WHERE additional_intensities IS NOT NULL) "
                 "AS additional_intensities"
             )
-        elif name in _LIGHTEST_CHANNEL_FIELDS:
-            select_parts.append(f"FIRST({quoted} ORDER BY _channel_mass NULLS LAST, intensities[1].label) AS {quoted}")
         else:
             select_parts.append(f"FIRST({quoted} ORDER BY _qvalue NULLS LAST, intensities[1].label) AS {quoted}")
 

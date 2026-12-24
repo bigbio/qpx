@@ -13,7 +13,16 @@ _log = logging.getLogger(__name__)
 
 # OpenMS producer identity (bigbio/qpx#229), also passed to FeatureWriter.
 FEATURE_IDENTITY_COMPOSITE = ("peptidoform", "charge", "run_file_name", "rt", "scan", "observed_mz", "consensus_rt")
-_PROTEIN_FIELDS = ("anchor_protein", "pg_accessions", "unique", "gg_accessions", "gg_names", "pg_global_qvalue")
+SPECIFICITY_FIELDS = ("unique", "is_group_unique")
+_PROTEIN_FIELDS = (
+    "anchor_protein",
+    "pg_accessions",
+    "unique",
+    "is_group_unique",
+    "gg_accessions",
+    "gg_names",
+    "pg_global_qvalue",
+)
 _EVIDENCE_FIELDS = (
     "scan",
     "id_run_file_name",
@@ -30,12 +39,20 @@ def feature_ids(records: list[dict]) -> list[int]:
     return derive_feature_ids(records, FEATURE_IDENTITY_COMPOSITE)
 
 
+def merge_specificity(target: dict, source: dict) -> None:
+    """Give *target* the conservative value of each specificity flag: false if either is, true if both are, else unknown."""
+    for name in SPECIFICITY_FIELDS:
+        values = (target.get(name), source.get(name))
+        target[name] = False if False in values else True if all(values) else None
+
+
 def _merge_evidence(target: dict, source: dict) -> None:
     """Recover compatible own-run evidence without changing the selected quantity.
 
     Confidence stays with the selected direct identification, as a PEP/q-value
     pair. A transferred row takes the donor's direct evidence instead. Distinct
-    inferred groups are not combined into a guessed protein assignment.
+    inferred groups are not combined into a guessed protein assignment; evidence
+    of one group whose proteins differ takes the conservative specificity.
     """
     run = target["run_file_name"]
     if source.get("id_run_file_name") != run:
@@ -43,8 +60,9 @@ def _merge_evidence(target: dict, source: dict) -> None:
     if target.get("id_run_file_name") != run:
         target.update({name: source.get(name) for name in _EVIDENCE_FIELDS})
         return
-    if any(target.get(name) != source.get(name) for name in _PROTEIN_FIELDS):
+    if any(target.get(name) != source.get(name) for name in _PROTEIN_FIELDS if name not in SPECIFICITY_FIELDS):
         return
+    merge_specificity(target, source)
     target["scan"] = sorted(set(target.get("scan") or ()) | set(source.get("scan") or ()))
     positions = {
         (pos["protein_accession"], pos["start"], pos["end"]) for rec in (target, source) for pos in rec.get("pg_positions") or ()

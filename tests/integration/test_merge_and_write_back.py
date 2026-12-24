@@ -193,6 +193,22 @@ class TestMergeCollisions:
         expected = f'{{"{column}":12}}'.encode() if other_bits == 12 else None
         assert footer.get(b"qpx.mantissa_bits") == expected
 
+    @pytest.mark.parametrize("shard_bits", [12, 16, None])
+    def test_merge_reads_the_rounding_of_every_shard(self, tmp_path, shard_bits):
+        """The second file of a dataset can be rounded otherwise than its first."""
+        for path, run, bits in (("one/a", "run_a", 12), ("one/b", "run_b", shard_bits), ("two/a", "run_c", 12)):
+            path = tmp_path / f"{path}.feature.parquet"
+            path.parent.mkdir(exist_ok=True)
+            with FeatureWriter(path) as writer:
+                writer.write_batch([make_feature_record(run_file_name=run)])
+                if bits is not None:
+                    writer.add_footer_metadata({b"qpx.mantissa_bits": f'{{"rt":{bits}}}'.encode()})
+        datasets = [qpx.open_dataset(str(tmp_path / name)) for name in ("one", "two")]
+        with qpx.DatasetCollection(datasets) as collection:
+            collection.merge(tmp_path / "merged")
+        footer = pq.read_metadata(tmp_path / "merged" / "merged.feature.parquet").metadata
+        assert footer.get(b"qpx.mantissa_bits") == (b'{"rt":12}' if shard_bits == 12 else None)
+
     def test_dedupe_identical_drops_copies(self, two_copies, tmp_path):
         first, _, collection = two_copies
         output = tmp_path / "merged"
@@ -291,6 +307,23 @@ class TestMergeCollisions:
         with qpx.DatasetCollection([first, second]) as collection:
             with pytest.raises(ValueError, match="not identical"):
                 collection.merge(tmp_path / "merged", on_collision="dedupe-identical")
+
+    @pytest.mark.parametrize("subset_first", [False, True])
+    def test_dedupe_identical_raises_on_a_shared_run_one_dataset_has_fewer_rows_of(self, dataset_dir, tmp_path, subset_first):
+        """A dataset with only some of another's rows of a run is not its copy, in either order."""
+        subset = _copy(dataset_dir, tmp_path, "subset", "PXD000002")
+        path = next(subset.glob("*.feature.parquet"))
+        table = pq.read_table(path)
+        runs = table.column("run_file_name").to_pylist()
+        shared = next(run for run in runs if runs.count(run) > 1)
+        pq.write_table(table.take([i for i, run in enumerate(runs) if i != runs.index(shared)]), path)
+        sources = [subset, dataset_dir] if subset_first else [dataset_dir, subset]
+        first, second = (qpx.open_dataset(str(source)) for source in sources)
+        with qpx.DatasetCollection([first, second]) as collection:
+            with pytest.raises(ValueError, match="not identical|lacks"):
+                collection.merge(tmp_path / "merged", structures=["feature"], on_collision="dedupe-identical")
+        first.close()
+        second.close()
 
     @pytest.mark.parametrize(
         "scores", [[{"score_name": "diann_cscore", "score_value": 0.5, "higher_better": True}], []], ids=["nonempty", "empty"]
@@ -549,6 +582,22 @@ class TestMergeOutput:
         assert protein.column("accession").to_pylist() == ["PAAAK", "PBBBK"]
         assert protein.column("description").null_count == 2
 
+    @pytest.mark.parametrize("view", ["pepmap", "protein"])
+    def test_a_view_without_rows_removes_the_file_of_an_earlier_merge(self, tmp_path, view):
+        """It has no file of its own, and the earlier one has rows that the sources do not."""
+        row = {
+            "pepmap": {"sequence": "AAAK", "peptidoform": "AAAK", "pg_accessions": [{"accession": "P1"}]},
+            "protein": {"accession": "P1", "entry_name": "X_HUMAN"},
+        }[view]
+        source = tmp_path / "source"
+        source.mkdir()
+        table = pa.Table.from_pylist([row])
+        for rows, files in ((table, [f"merged.{view}.parquet"]), (table.slice(1), [])):
+            pq.write_table(rows, source / f"exp.{view}.parquet")
+            with qpx.open_dataset(str(source)) as dataset, qpx.DatasetCollection([dataset]) as collection:
+                collection.merge(tmp_path / "merged")
+            assert [path.name for path in (tmp_path / "merged").iterdir()] == files
+
     @pytest.mark.parametrize("view", ["run", "feature"])
     def test_extension_columns_are_kept(self, dataset_dir, tmp_path, view):
         """An x_<namespace>_<name> column is part of the view it is in, whichever view that is."""
@@ -600,6 +649,30 @@ class TestMergeOutput:
         assert len(composites) == 2
         with qpx.open_dataset(str(tmp_path / "merged")) as merged:
             assert merged.feature.count() == 2
+            for prefix in (None, "merged-2", "../merged/merged-2"):
+                with pytest.raises(ValueError, match="one of the 2 files feature is read from"):
+                    merged.save_structure(merged.feature.to_arrow(), "feature", prefix=prefix)
+
+    def test_a_merge_of_a_merge_keeps_each_composite_with_its_rows(self, tmp_path):
+        """The footer of the first file of a merge does not speak for the second."""
+        composites = {
+            "run_a": ("peptidoform", "charge", "run_file_name", "rt"),
+            "run_b": ("peptidoform", "charge", "run_file_name"),
+        }
+        composites["run_c"] = composites["run_a"]
+        for run, composite in composites.items():
+            (tmp_path / run).mkdir()
+            with FeatureWriter(tmp_path / run / "x.feature.parquet", identity_composite=composite) as writer:
+                writer.write_batch([make_feature_record(run_file_name=run)])
+        for output, sources in (("merged", ("run_a", "run_b")), ("again", ("merged", "run_c"))):
+            with qpx.DatasetCollection([qpx.open_dataset(str(tmp_path / source)) for source in sources]) as collection:
+                collection.merge(tmp_path / output)
+        written = {
+            run: tuple(pq.read_schema(path).metadata[b"identity_composite"].decode().split(","))
+            for path in (tmp_path / "again").glob("*.feature.parquet")
+            for run in pq.read_table(path)["run_file_name"].to_pylist()
+        }
+        assert written == composites
 
 
 class TestOpening:
@@ -673,6 +746,17 @@ class TestSaveStructure:
             table = table.set_column(table.schema.get_field_index("feature_counts"), "feature_counts", counts)
             path = ds.save_structure(table, "pg")
         assert pq.read_table(path).num_rows == table.num_rows
+
+    @pytest.mark.parametrize("form", ["to_arrow", "to_df", "to_pylist"])
+    def test_the_columns_that_a_merge_or_a_tool_added_are_kept(self, tmp_path, form):
+        """In a table, a DataFrame and records."""
+        added = {"source_dataset": "a", "x_mytool_note": "b"}
+        with FeatureWriter(tmp_path / "study.feature.parquet", extra_columns=list(added)) as writer:
+            writer.write_batch([{**make_feature_record(), **added}])
+        with qpx.open_dataset(str(tmp_path)) as ds:
+            rows = ds.feature.to_df() if form == "to_df" else ds.feature.to_arrow()
+            path = ds.save_structure(rows.to_pylist() if form == "to_pylist" else rows, "feature")
+        assert pq.read_table(path, columns=list(added)).to_pylist() == [added]
 
     def test_a_typo_key_raises(self, tmp_path):
         with PgWriter(tmp_path / "x.pg.parquet") as writer:
@@ -794,6 +878,25 @@ class TestWritePartitioned:
         FeatureWriter.write_partitioned(table, root / "feature")
         with qpx.open_dataset(str(root)) as ds:
             assert set(ds.feature.to_df()["run_file_name"]) == {run}
+
+    @pytest.mark.parametrize("partitioned", [False, True])
+    def test_a_folder_name_with_glob_characters_is_read_as_it_is(self, tmp_path, partitioned):
+        """Opened and merged, "run [1]" gives its own rows and footer, not those of "run 1" beside it, which it matches as a glob."""
+        for folder, run in (("run [1]", "run_a"), ("run 1", "run_b")):
+            table = self._table(tmp_path, runs=(run,))
+            if run == "run_b":
+                table = table.replace_schema_metadata(None)
+            if partitioned:
+                FeatureWriter.write_partitioned(table, tmp_path / folder / "feature")
+            else:
+                (tmp_path / folder).mkdir()
+                pq.write_table(table, tmp_path / folder / "x.feature.parquet")
+        with qpx.open_dataset(str(tmp_path / "run [1]")) as dataset, qpx.DatasetCollection([dataset]) as collection:
+            assert set(dataset.feature.to_df()["run_file_name"]) == {"run_a"}
+            collection.merge(tmp_path / "merged", structures=["feature"])
+        merged = pq.read_table(tmp_path / "merged" / "merged.feature.parquet")
+        assert merged["run_file_name"].to_pylist() == ["run_a", "run_a"]
+        assert merged.schema.metadata[b"identity_composite"] == b"peptidoform,charge,run_file_name"
 
 
 def test_merge_warns_when_pg_quantities_differ(dataset_dir, tmp_path, caplog):

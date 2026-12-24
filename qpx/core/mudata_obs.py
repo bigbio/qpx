@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from qpx.core.files import run_file_stem
 from qpx.core.lazy_pandas import pd
-from qpx.core.sample_sql import UNIT_SEPARATOR
+from qpx.core.sample_sql import LABEL_FREE_SAMPLE_LABELS, UNIT_SEPARATOR
 from qpx.core.sql import sql_build, validate_identifier
 
 if TYPE_CHECKING:
@@ -65,7 +65,7 @@ def _run_sample_lookups(df: pd.DataFrame) -> tuple:
     for record in df.to_dict("records"):
         run_name = str(record["run_file_name"])
         stem = run_file_stem(run_name)
-        label = str(record["label"])
+        label = str(record["label"] or "")
         exact.setdefault((run_name, label), record)
         stem_exact.setdefault((stem, label), record)
         first_by_run.setdefault(run_name, record)
@@ -73,6 +73,11 @@ def _run_sample_lookups(df: pd.DataFrame) -> tuple:
         labels_by_run.setdefault(run_name, set()).add(label)
         labels_by_stem.setdefault(stem, set()).add(label)
     return exact, stem_exact, first_by_run, first_by_stem, labels_by_run, labels_by_stem
+
+
+def _label_free(labels) -> bool:
+    """Whether *labels*, the sample labels of a run, are at most one label-free label."""
+    return len(labels) <= 1 and all(label.lower() in LABEL_FREE_SAMPLE_LABELS for label in labels)
 
 
 class _RunSampleLookup:
@@ -94,13 +99,12 @@ class _RunSampleLookup:
         record = self._exact.get((run_name, label)) or self._stem_exact.get((stem, label))
         # Fall back to the run's sole sample when the intensity label does not
         # match any SDRF sample label. This is the label-free case (intensity
-        # label "LFQ" vs sample label "label free sample"), detected by the run
-        # carrying at most one distinct SDRF label. For multiplexed runs (more
-        # than one distinct label / channel) we never guess, so each channel
-        # keeps its own real sample_accession.
-        if record is None and len(self._labels_by_run.get(run_name, ())) <= 1:
+        # label "raw" vs sample label "label free sample"): the run carries one
+        # label-free sample label. A multiplexed run, also one listing a single
+        # channel, is never guessed, so each channel keeps its own sample.
+        if record is None and _label_free(self._labels_by_run.get(run_name, ())):
             record = self._first_by_run.get(run_name)
-        if record is None and len(self._labels_by_stem.get(stem, ())) <= 1:
+        if record is None and _label_free(self._labels_by_stem.get(stem, ())):
             record = self._first_by_stem.get(stem)
         return record
 

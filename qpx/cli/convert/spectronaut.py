@@ -8,6 +8,7 @@ from pathlib import Path
 import click
 
 from qpx.cli.resources import convert_resource_options
+from qpx.core.constants import FEATURE, FRAGMENT, PG, RUN, SAMPLE
 
 from .options import (
     _dataset_metadata_options,
@@ -18,6 +19,7 @@ from .options import (
     _project_accession_option,
     _verbose_option,
 )
+from .output import _conversion_folder
 from .postprocess import _finish_conversion
 
 
@@ -37,8 +39,8 @@ from .postprocess import _finish_conversion
     "--qvalue-threshold",
     help=(
         "Optional q-value threshold. Unset (the default) converts the report as "
-        "reported — no filtering. When given, the feature view filters on the "
-        "precursor q-value."
+        "reported — no filtering. When given, the feature and fragment views "
+        "filter on the precursor q-value."
     ),
     default=None,
     type=float,
@@ -90,7 +92,6 @@ def convert_spectronaut_cmd(**kwargs):
     prefix = output_prefix or "spectronaut"
 
     from qpx.converters.spectronaut import SpectronautConverter
-    from qpx.core.constants import FEATURE, PG
 
     converter = SpectronautConverter(
         report_path=report_path,
@@ -98,26 +99,29 @@ def convert_spectronaut_cmd(**kwargs):
         max_memory=max_memory,
         max_cpus=max_cpus,
     )
-    views = converter.available_views()
-    if FEATURE in views:
-        converter.convert_features(
-            qvalue_threshold=qvalue_threshold,
-            output_folder=output_folder,
-            output_prefix=prefix,
-            fragments=kwargs["fragments"],
-        )
-    if PG in views:
-        converter.convert_pg(
-            output_folder=output_folder,
-            output_prefix=prefix,
-        )
+    available = converter.available_views()
+    views = {
+        **dict.fromkeys(available, True),
+        FRAGMENT: kwargs["fragments"] and FEATURE in available,
+        SAMPLE: sdrf_file,
+        RUN: sdrf_file,
+    }
+    with _conversion_folder(output_folder, prefix, views, metadata) as folder:
+        if FEATURE in available:
+            converter.convert_features(
+                qvalue_threshold=qvalue_threshold,
+                output_folder=folder,
+                output_prefix=prefix,
+                fragments=kwargs["fragments"],
+            )
+        if PG in available:
+            converter.convert_pg(output_folder=folder, output_prefix=prefix)
 
-    if sdrf_file:
-        converter.convert_sdrf(output_folder=output_folder, prefix=prefix)
-    converter.write_ontology(output_folder, prefix=prefix)
-    converter.write_provenance(output_folder, prefix=prefix)
-    converter.write_dataset(output_folder, prefix=prefix, project_accession=project_accession)
-
-    _finish_conversion(output_folder, prefix, project_accession, metadata)
+        if sdrf_file:
+            converter.convert_sdrf(output_folder=folder, prefix=prefix)
+        converter.write_ontology(folder, prefix=prefix)
+        converter.write_provenance(folder, prefix=prefix)
+        converter.write_dataset(folder, prefix=prefix, project_accession=project_accession)
+        _finish_conversion(folder, prefix, project_accession, metadata)
 
     click.echo(f"Spectronaut conversion complete. Output: {output_folder}")

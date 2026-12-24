@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
+import json
 import logging
+import re
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pyarrow as pa
-import pyarrow.parquet as pq
 
 from qpx._version import __version__
 from qpx.core.data.schema import SOURCE_DATASET_COLUMN
-from qpx.core.parquet_io import local_parquet_files
-from qpx.core.sql import sql_build, validate_identifier
-from qpx.transforms.mantissa import MANTISSA_BITS_FOOTER_KEY
-from qpx.writers.xic import XIC_FOOTER_KEYS
+from qpx.core.parquet_io import common_footer, file_footers, footer_kind, partition_glob
+from qpx.core.sql import literal_path, sql_build, validate_identifier
+from qpx.version import QPX_SPEC_VERSION, unique_definition_footer
+from qpx.writers.mz import ACQUISITION_START_FOOTER_KEY
 
 if TYPE_CHECKING:
     from qpx.collection import DatasetCollection
@@ -90,6 +93,21 @@ def _literal(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
+def _starts_footer(starts: dict[str, str]) -> dict[bytes, bytes]:
+    return {ACQUISITION_START_FOOTER_KEY: json.dumps(starts, sort_keys=True).encode()}
+
+
+def _merged_footer(footers: list[dict[bytes, bytes]]) -> dict[bytes, bytes]:
+    """The keys that all the source *footers* state with one value, and the acquisition start of the runs of every source.
+
+    A run of several sources takes that of the first, whose rows ``dedupe-identical`` writes.
+    """
+    starts = {}
+    for footer in reversed(footers):
+        starts |= json.loads(footer.get(ACQUISITION_START_FOOTER_KEY, b"{}"))
+    return common_footer(footers) | (_starts_footer(starts) if starts else {})
+
+
 def _quoted(name: str) -> str:
     """A quoted SQL identifier."""
     return validate_identifier(name)
@@ -99,12 +117,17 @@ class _Merge:
     """One merge of a collection into *output_dir*."""
 
     def __init__(self, collection: "DatasetCollection", output_dir: Path, prefix: str, on_collision: str):
-        self._conn = collection._engine.connection
+        self._engine = collection._engine
         self._datasets = collection.datasets
         self._output_dir = output_dir
         self._prefix = prefix
         self._on_collision = on_collision
         self._labels = _source_labels(self._datasets)
+        self._types: dict[tuple[str, int], dict[str, str]] = {}
+
+    @property
+    def _conn(self):
+        return self._engine.connection
 
     # --- Selection ---
 
@@ -117,9 +140,11 @@ class _Merge:
         return list(self._column_types(name, index))
 
     def _column_types(self, name: str, index: int) -> dict[str, str]:
-        """The columns and DuckDB types of a source's view."""
-        rows = self._conn.execute(sql_build("DESCRIBE $view", view=_quoted(f"{name}_{index}"))).fetchall()
-        return {row[0]: row[1] for row in rows}
+        """The columns and DuckDB types of a source's view, described once: the views do not change in a merge."""
+        if (name, index) not in self._types:
+            rows = self._conn.execute(sql_build("DESCRIBE $view", view=_quoted(f"{name}_{index}"))).fetchall()
+            self._types[name, index] = {row[0]: row[1] for row in rows}
+        return self._types[name, index]
 
     def _writer_class(self, name: str):
         return self._datasets[0].writer_for(name)[0]
@@ -262,24 +287,31 @@ class _Merge:
             view=_quoted(f"{name}_{index}"),
         )
 
-    def _deduplicated_rows(self, name: str, index: int, first: bool) -> str:
-        """Rows of a source not already written; a key seen with different values raises."""
-        key = self._key_sql(name, index)
-        seen = _quoted(f"merge_seen_{name}")
-        source = _quoted(f"{name}_{index}")
-        values = self._comparison_values(name, index)
-        if first:
-            create_seen = "CREATE OR REPLACE TEMP TABLE $seen AS SELECT $key, hash($values) AS row_hash FROM $source"
-            self._conn.execute(sql_build(create_seen, seen=seen, key=key, values=values, source=source))
-            return self._rows_sql(name, index)
+    def _hashed_rows(self, name: str, index: int) -> str:
+        """SQL of the keys of a source's rows, each with the hash of the row's values."""
+        return sql_build(
+            "SELECT $key, hash($values) AS row_hash FROM $source",
+            key=self._key_sql(name, index),
+            values=self._comparison_values(name, index),
+            source=_quoted(f"{name}_{index}"),
+        )
+
+    def _unseen_rows_sql(self, name: str, index: int) -> str:
+        """SQL of the rows, as they are written, of a source or a part of one whose key no written source has."""
+        return sql_build(
+            "SELECT r.* FROM ($source) r ANTI JOIN $seen s ON $match",
+            source=self._rows_sql(name, index),
+            seen=_quoted(f"merge_seen_{name}"),
+            match=self._key_match(name, "r", "s", left_index=index),
+        )
+
+    def _check_copies(self, name: str, index: int, written: list[int]) -> None:
+        """Raise if a source has a key or a run of the sources *written* with other rows than theirs: then it is not a copy."""
         different = self._conn.execute(
             sql_build(
-                "SELECT COUNT(*) FROM (SELECT $key, hash($values) AS row_hash FROM $source) a "
-                "JOIN $seen b ON $match WHERE a.row_hash <> b.row_hash",
-                key=key,
-                values=values,
-                source=source,
-                seen=seen,
+                "SELECT COUNT(*) FROM ($rows) a JOIN $seen b ON $match WHERE a.row_hash <> b.row_hash",
+                rows=self._hashed_rows(name, index),
+                seen=_quoted(f"merge_seen_{name}"),
                 match=self._key_match(name, "a", "b"),
             )
         ).fetchall()[0][0]
@@ -288,12 +320,6 @@ class _Merge:
                 f"{different} {name} row(s) of {self._labels[index]} share a key with an earlier dataset but differ from it; "
                 "they are not identical, so on_collision='dedupe-identical' cannot merge them. Use on_collision='namespace'."
             )
-        rows = sql_build(
-            "SELECT r.* FROM ($source) r ANTI JOIN $seen s ON $match",
-            source=self._rows_sql(name, index),
-            seen=seen,
-            match=self._key_match(name, "r", "s", left_index=index),
-        )
         run = _RUN_VIEWS.get(name)
         if run:
             # A run shared without identical rows is two analyses of it: writing both double-counts it.
@@ -301,7 +327,7 @@ class _Merge:
                 sql_build(
                     "SELECT COUNT(*) FROM (SELECT $run AS v FROM ($rows)) WHERE v IN (SELECT run_name FROM $runs)",
                     run=run,
-                    rows=rows,
+                    rows=self._unseen_rows_sql(name, index),
                     runs=_quoted(f"merge_runs_{name}"),
                 )
             ).fetchall()[0][0]
@@ -310,7 +336,31 @@ class _Merge:
                     f"{shared} {name} row(s) or run(s) of {self._labels[index]} are in a run an earlier dataset also has, "
                     "and are not identical to its rows. Use on_collision='namespace'."
                 )
-        return rows
+            self._check_runs_held_whole(name, index, written)
+
+    def _check_runs_held_whole(self, name: str, index: int, written: list[int]) -> None:
+        """Raise if an earlier source has rows of a run this one has that this one lacks: then it is not a copy."""
+        source = _quoted(f"{name}_{index}")
+        for earlier in written:
+            missing = self._conn.execute(
+                sql_build(
+                    "SELECT COUNT(*) FROM (SELECT DISTINCT e.* EXCLUDE (run_value) FROM "
+                    "(SELECT $earlier_key, $run AS run_value FROM $earlier) e "
+                    "ANTI JOIN (SELECT $key FROM $source) s ON $match "
+                    "WHERE e.run_value IN (SELECT $run FROM $source))",
+                    earlier_key=self._key_sql(name, earlier),
+                    key=self._key_sql(name, index),
+                    run=_RUN_VIEWS[name],
+                    earlier=_quoted(f"{name}_{earlier}"),
+                    source=source,
+                    match=self._key_match(name, "e", "s"),
+                )
+            ).fetchall()[0][0]
+            if missing:
+                raise ValueError(
+                    f"{missing} {name} row(s) of {self._labels[earlier]} are in a run {self._labels[index]} also has, "
+                    f"and {self._labels[index]} lacks them: two analyses of the run. Use on_collision='namespace'."
+                )
 
     def _comparison_columns(self, name: str) -> dict[str, str]:
         """The columns of every source of view *name*, with their types, in one order; not those the writers rebuild.
@@ -341,65 +391,88 @@ class _Merge:
                 parts.append(f"{value} IS NULL")
         return ", ".join(parts)
 
-    def _record_seen(self, name: str, index: int) -> None:
-        """Remember the keys and row hashes of a written source."""
-        key = self._key_sql(name, index)
+    def _record_seen(self, name: str, index: int, *, first: bool) -> None:
+        """Remember the keys, row hashes and runs of a written source; the *first* one starts the tables of the view."""
+        start = "CREATE OR REPLACE TEMP TABLE $table AS $rows"
         self._conn.execute(
             sql_build(
-                "INSERT INTO $seen SELECT a.* FROM (SELECT $key, hash($values) AS row_hash FROM $source) a "
-                "ANTI JOIN $seen s ON $match",
-                seen=_quoted(f"merge_seen_{name}"),
-                key=key,
-                values=self._comparison_values(name, index),
-                source=_quoted(f"{name}_{index}"),
+                start if first else "INSERT INTO $table SELECT a.* FROM ($rows) a ANTI JOIN $table s ON $match",
+                table=_quoted(f"merge_seen_{name}"),
+                rows=self._hashed_rows(name, index),
                 match=self._key_match(name, "a", "s"),
             )
         )
+        if run := _RUN_VIEWS.get(name):
+            runs = sql_build("SELECT DISTINCT $run AS run_name FROM $source", run=run, source=_quoted(f"{name}_{index}"))
+            statement = start if first else "INSERT INTO $table $rows"
+            self._conn.execute(sql_build(statement, table=_quoted(f"merge_runs_{name}"), rows=runs))
 
     # --- Data views ---
 
-    def _footer(self, name: str, index: int) -> dict[bytes, bytes]:
-        """The footer of a source's view when it is local: of its file, or the first of a Hive-partitioned directory."""
-        files = local_parquet_files(getattr(self._datasets[index], name).file_paths[:1])
-        return (pq.read_metadata(files[0]).metadata or {}) if files else {}
-
-    def _composite_groups(self, name: str, sources: list[int]) -> dict[tuple[str, ...] | None, list[int]]:
-        """Sources by the identity composite their footers declare; only one composite fits one file's footer."""
-        groups: dict[tuple[str, ...] | None, list[int]] = {}
-        for index in sources:
-            declared = self._footer(name, index).get(b"identity_composite")
-            composite = tuple(declared.decode().split(",")) if declared else None
-            groups.setdefault(composite, []).append(index)
-        return groups
-
-    def _keep_shared_footer(self, writer, name: str, members: list[int]) -> None:
-        """Keep the rounding, scan format, spectrum content and xic trace-selection keys that every source of *members* states with one value."""
-        keys = (MANTISSA_BITS_FOOTER_KEY, b"scan_format", b"spectrum_content")
-        if name == "xic":
-            keys = (*keys, *XIC_FOOTER_KEYS)
-        footers = [self._footer(name, index) for index in members]
-        shared = {
-            key: footers[0][key]
-            for key in keys
-            if key in footers[0] and all(footer.get(key) == footers[0][key] for footer in footers)
+    def _footers(self, name: str, index: int) -> dict[str, dict[bytes, bytes]]:
+        """The footer of each file of a source's view, with the definition of ``unique`` its rows have."""
+        paths = getattr(self._datasets[index], name).file_paths
+        if not str(paths[0]).startswith("s3://"):  # Those are globs already.
+            paths = [partition_glob(path) if Path(path).is_dir() else literal_path(path) for path in paths]
+        files = ", ".join(map(_literal, paths))
+        columns = self._columns(name, index)
+        return {
+            file: footer | unique_definition_footer(columns, footer) | self._namespaced_starts(footer, index)
+            for file, footer in file_footers(self._conn, f"[{files}]").items()
         }
-        # The scan format is also in the Arrow schema, which only the writer's own setter keeps in step.
-        scan_format = shared.pop(b"scan_format", None)
-        if scan_format:
-            writer.set_scan_format(scan_format.decode())
-        if shared:
-            writer.add_footer_metadata(shared)
 
-    def _writer(self, name: str, path: Path, composite, extra: list[str]):
-        """The view's writer with the merge's columns, keeping every provided id."""
-        return self._writer_class(name)(path, identity_composite=composite, override_provided_ids=False, extra_columns=extra)
+    def _namespaced_starts(self, footer: dict[bytes, bytes], index: int) -> dict[bytes, bytes]:
+        """The acquisition start of each run of a source's mz *footer*, if :meth:`_namespaced_select` renames the runs."""
+        if self._on_collision != "namespace" or ACQUISITION_START_FOOTER_KEY not in footer:
+            return {}
+        starts = json.loads(footer[ACQUISITION_START_FOOTER_KEY])
+        return _starts_footer({f"{self._labels[index]}:{run}": start for run, start in starts.items()})
 
-    def _write_batches(self, writer, sql: str) -> None:
-        """Stream the rows of *sql* into *writer*."""
-        reader = self._conn.sql(sql).to_arrow_reader(_BATCH_ROWS)
-        for batch in reader:
+    def _output_kinds(self, name: str) -> dict[tuple, tuple[list[dict], dict[int, int]]]:
+        """What each output file takes, by its :func:`footer_kind`: the footers of its files, and each source's view of them.
+
+        That is the source's own view, or a part of it if its files are of several kinds, as those of an earlier merge
+        or of a partitioned directory with appended files can be.
+        """
+        outputs: dict[tuple, tuple[list[dict], dict[int, int]]] = {}
+        for index in self._sources(name):
+            kinds: dict[tuple, dict[str, dict]] = {}
+            for file, footer in self._footers(name, index).items():
+                kinds.setdefault(footer_kind(footer), {})[file] = footer
+            for kind, files in kinds.items():
+                footers, views = outputs.setdefault(kind, ([], {}))
+                footers.extend(files.values())
+                views[index] = index if len(kinds) == 1 else self._add_part(name, index, list(files))
+        return outputs
+
+    def _add_part(self, name: str, index: int, files: list[str]) -> int:
+        """Register some *files* of a source's view as a view of their own, whose rows keep the label of the source."""
+        self._labels.append(self._labels[index])
+        part = len(self._labels) - 1
+        folder = Path(getattr(self._datasets[index], name).file_paths[0])
+        if folder.is_dir():
+            self._engine.register_partitioned_parquet(f"{name}_{part}", folder, files)
+        else:
+            self._engine.register_parquet_files(f"{name}_{part}", files)
+        return part
+
+    def _writer(self, name: str, path: Path, composite: bytes | None, extra: list[str]):
+        """The view's writer with the merge's columns and a footer's identity *composite*, keeping every provided id."""
+        return self._writer_class(name)(
+            path,
+            identity_composite=tuple(composite.decode().split(",")) if composite else None,
+            override_provided_ids=False,
+            extra_columns=extra,
+        )
+
+    def _write_batches(self, writer, sql: str) -> bool:
+        """Stream the rows of *sql* into *writer*; returns whether there were any."""
+        written = False
+        for batch in self._conn.sql(sql).to_arrow_reader(_BATCH_ROWS):
             if batch.num_rows:
                 writer.write_table(writer.align_table_to_schema(pa.Table.from_batches([batch])))
+                written = True
+        return written
 
     def _warn_mixed_quantities(self, sources: list[int]) -> None:
         """Warn when the pg ``intensity`` of the sources comes from different quantification methods."""
@@ -418,8 +491,43 @@ class _Merge:
             named = "; ".join(f"{self._labels[index]}: {sorted(found) or 'unmarked'}" for index, found in methods.items())
             logger.warning("pg intensity comes from different quantification methods (%s), so values are not comparable", named)
 
-    def _write_data_view(self, name: str) -> None:
-        """Stream a view's rows from every source, one file per identity composite."""
+    @staticmethod
+    def _warn_unmigrated(outputs: dict[str, dict]) -> None:
+        """Warn of output files that lose the rules of a migration for one of their producers: they state ``qpx``."""
+        views = [
+            name
+            for name, kinds in outputs.items()
+            for footers, _ in kinds.values()
+            if len({(footer.get(b"creator"), footer.get(b"software_provider")) for footer in footers}) > 1
+            and any(footer.get(b"qpx_version") != QPX_SPEC_VERSION.encode() for footer in footers)
+        ]
+        if views:
+            logger.warning(
+                "The merged %s hold rows of several producers, some written for an older specification. qpxc migrate "
+                "can no longer correct those for their producer: migrate each dataset first, then merge",
+                ", ".join(dict.fromkeys(views)),
+            )
+
+    def _write_sources(self, name: str, sources: list[int], writers: dict[Path, tuple]) -> set[Path]:
+        """Write the rows of every source to the *writers*, each given with the view it takes of a source; returns the files with rows.
+
+        Copies are found source by source, whichever files its rows come from and go to.
+        """
+        dedupe = self._on_collision == "dedupe-identical"
+        written = set()
+        for position, index in enumerate(sources):
+            if dedupe and position:
+                self._check_copies(name, index, sources[:position])
+            rows_sql = self._unseen_rows_sql if dedupe and position else self._rows_sql
+            for path, (writer, views) in writers.items():
+                if index in views and self._write_batches(writer, rows_sql(name, views[index])):
+                    written.add(path)
+            if dedupe:
+                self._record_seen(name, index, first=not position)
+        return written
+
+    def _write_data_view(self, name: str, outputs: dict[tuple, tuple[list[dict], dict[int, int]]]) -> None:
+        """Stream a view's rows from every source, one file per identity composite and definition of ``unique``."""
         sources = self._sources(name)
         if name == "pg":
             self._warn_mixed_quantities(sources)
@@ -428,47 +536,31 @@ class _Merge:
                     "pg groups, q-values, coverage and across-run quantities are computed per analysis, so they "
                     "may differ between the merged sources (docs/spec/intensities.md#scope-of-a-value)"
                 )
-        # The columns beyond the schema that the view allows: x_<namespace>_<name> extensions, any column of sample.
-        schema = self._writer_class(name).view_schema()
-        beyond = {c for i in sources for c in self._columns(name, i)} - {*schema.get_arrow_schema().names, SOURCE_COLUMN}
-        extra = sorted(beyond - schema.undeclared_columns(beyond)) + [SOURCE_COLUMN]
-        dedupe = self._on_collision == "dedupe-identical"
-        run = _RUN_VIEWS.get(name)
-        if dedupe and run:
-            self._conn.execute(
-                sql_build("CREATE OR REPLACE TEMP TABLE $runs (run_name VARCHAR)", runs=_quoted(f"merge_runs_{name}"))
-            )
-        groups = self._composite_groups(name, sources)
-        suffix = self._suffix(name)
-        first_source = True
-        for number, (composite, members) in enumerate(groups.items()):
-            file_prefix = self._prefix if len(groups) == 1 else f"{self._prefix}-{number + 1}"
-            with self._writer(name, self._output_dir / f"{file_prefix}{suffix}", composite, extra) as writer:
-                self._keep_shared_footer(writer, name, members)
-                for index in members:
-                    sql = self._deduplicated_rows(name, index, first_source) if dedupe else self._rows_sql(name, index)
-                    self._write_batches(writer, sql)
-                    if dedupe:
-                        if not first_source:
-                            self._record_seen(name, index)
-                        if run:
-                            self._conn.execute(
-                                sql_build(
-                                    "INSERT INTO $runs SELECT DISTINCT $run FROM $source",
-                                    runs=_quoted(f"merge_runs_{name}"),
-                                    run=run,
-                                    source=_quoted(f"{name}_{index}"),
-                                )
-                            )
-                    first_source = False
+        columns = {column for index in sources for column in self._columns(name, index)} - {SOURCE_COLUMN}
+        extra = sorted(self._writer_class(name).view_schema().extension_columns(columns)) + [SOURCE_COLUMN]
+        with contextlib.ExitStack() as opened:
+            writers = {}
+            for path, ((composite, _), (footers, views)) in zip(self._paths(name, len(outputs)), outputs.items()):
+                writer = opened.enter_context(self._writer(name, path, composite, extra))
+                writer.keep_footer(_merged_footer(footers))
+                writers[path] = (writer, views)
+            written = self._write_sources(name, sources, writers)
+        # Without rows there is no new file, and one that an earlier merge wrote there would stand in for it.
+        for path in writers.keys() - written:
+            path.unlink(missing_ok=True)
 
     # --- Metadata views ---
 
-    def _write_records(self, name: str, table: pa.Table) -> None:
-        """Write a metadata view's table."""
-        writer_class = self._writer_class(name)
-        with writer_class(self._output_dir / f"{self._prefix}{self._suffix(name)}") as writer:
-            writer.write_table(writer.align_table_to_schema(table))
+    def _write_records(self, name: str, tables: Iterable[pa.Table]) -> None:
+        """Write a metadata view's tables; without any, remove the file of an earlier merge as :meth:`_write_data_view` does."""
+        path = self._paths(name, 1)[0]
+        written = False
+        with self._writer_class(name)(path) as writer:
+            for table in tables:
+                writer.write_table(writer.align_table_to_schema(table))
+                written = True
+        if not written:
+            path.unlink(missing_ok=True)
 
     def _write_dataset_view(self) -> None:
         """One row: the view describes the merged dataset, and each source stays in provenance and ``source_dataset``."""
@@ -482,7 +574,7 @@ class _Merge:
             "analysis_id": str(uuid.uuid4()),
             "creation_date": datetime.date.today().isoformat(),
         }
-        self._write_records("dataset", pa.Table.from_pylist([record]))
+        self._write_records("dataset", [pa.Table.from_pylist([record])])
 
     def _write_ontology_view(self) -> None:
         """One row per field and view; the tools and columns that report it are joined."""
@@ -506,7 +598,7 @@ class _Merge:
             "string_agg(DISTINCT source_tool, ';' ORDER BY source_tool) AS source_tool "
             f'FROM ({union}) GROUP BY field_name, "view" ORDER BY "view", field_name'
         ).to_arrow_table()
-        self._write_records("ontology", table)
+        self._write_records("ontology", [table])
 
     def _write_provenance_view(self, views: list[str]) -> None:
         """Each source's steps in order, numbered through, then the merge itself."""
@@ -544,32 +636,46 @@ class _Merge:
             + (", list_distinct(flatten(list(sequence_edits))) AS sequence_edits" if edits else "")
             + f" FROM ({union}) GROUP BY peptidoform ORDER BY peptidoform"
         )
-        reader = table.to_arrow_reader(_BATCH_ROWS)
-        with self._writer_class("pepmap")(self._output_dir / f"{self._prefix}{self._suffix('pepmap')}") as writer:
-            for batch in reader:
-                self._write_pepmap_batch(writer, batch)
+        self._write_records("pepmap", map(self._with_is_unique, table.to_arrow_reader(_BATCH_ROWS)))
 
     def _write_protein_view(self) -> None:
         """One row per accession; a source's value fills what the others lack."""
         sources = self._sources("protein")
         union = " UNION ALL BY NAME ".join(f'SELECT * FROM "protein_{i}"' for i in sources)
         present = {column for i in sources for column in self._columns("protein", i)}
-        with self._writer_class("protein")(self._output_dir / f"{self._prefix}{self._suffix('protein')}") as writer:
-            # An optional column no source has is left to the writer to fill.
-            columns = [name for name in writer.arrow_schema.names if name != "accession" and name in present]
-            values = ", ".join(f"any_value({validate_identifier(name)}) AS {validate_identifier(name)}" for name in columns)
-            reader = self._conn.sql(f"SELECT accession, {values} FROM ({union}) GROUP BY accession ORDER BY accession")
-            for batch in reader.to_arrow_reader(_BATCH_ROWS):
-                writer.write_table(writer.align_table_to_schema(pa.Table.from_batches([batch])))
+        # An optional column no source has is left to the writer to fill.
+        names = self._writer_class("protein").view_schema().get_arrow_schema().names
+        columns = [validate_identifier(name) for name in names if name != "accession" and name in present]
+        values = ", ".join(f"any_value({name}) AS {name}" for name in columns)
+        reader = self._conn.sql(f"SELECT accession, {values} FROM ({union}) GROUP BY accession ORDER BY accession")
+        self._write_records("protein", (pa.Table.from_batches([batch]) for batch in reader.to_arrow_reader(_BATCH_ROWS)))
 
     @staticmethod
-    def _write_pepmap_batch(writer, batch: pa.RecordBatch) -> None:
+    def _with_is_unique(batch: pa.RecordBatch) -> pa.Table:
+        """The pepmap rows of *batch* with ``is_unique``."""
         accessions = batch.column("pg_accessions").to_pylist()
         unique = pa.array([len({p["accession"] for p in row or []}) == 1 for row in accessions], type=pa.bool_())
-        table = pa.Table.from_batches([batch]).append_column("is_unique", unique)
-        writer.write_table(writer.align_table_to_schema(table))
+        return pa.Table.from_batches([batch]).append_column("is_unique", unique)
 
     # --- Entry point ---
+
+    def _paths(self, name: str, count: int) -> list[Path]:
+        """The output files of a view: one, or *count* numbered ones."""
+        prefixes = [self._prefix] if count == 1 else [f"{self._prefix}-{number}" for number in range(1, count + 1)]
+        return [self._output_dir / f"{prefix}{self._suffix(name)}" for prefix in prefixes]
+
+    def _check_earlier_merge(self, views: list[str], outputs: dict[str, dict]) -> None:
+        """Refuse an output directory with a file of an earlier merge that this one of *views*, with the *outputs* of the
+        data views, does not replace: it would be read with the new ones."""
+        replaced = {path for name in views for path in self._paths(name, len(outputs[name]) if name in outputs else 1)}
+        suffixes = "|".join(re.escape(self._suffix(name)) for name in self._datasets[0].structure_names())
+        file_name = re.compile(rf"{re.escape(self._prefix)}(?:-[0-9]+)?(?:{suffixes})")
+        left = sorted({path for path in self._output_dir.glob("*.parquet") if file_name.fullmatch(path.name)} - replaced)
+        if left:
+            raise FileExistsError(
+                f"{', '.join(map(str, left))} of an earlier merge would be read together with the files of this one: "
+                "remove what it does not replace, or merge into another directory"
+            )
 
     def run(self, views: list[str]) -> None:
         """Check for collisions, then write every view."""
@@ -583,6 +689,9 @@ class _Merge:
                     "by relayout start at 1 in every dataset. Pass on_collision='namespace' to keep both, each under "
                     "its source's name, or on_collision='dedupe-identical' if they are copies of the same data."
                 )
+        outputs = {name: self._output_kinds(name) for name in views if name not in _METADATA_VIEWS}
+        self._check_earlier_merge(views, outputs)
+        self._warn_unmigrated(outputs)
         self._output_dir.mkdir(parents=True, exist_ok=True)
         for name in views:
             if name == "dataset":
@@ -596,7 +705,7 @@ class _Merge:
             elif name == "protein":
                 self._write_protein_view()
             else:
-                self._write_data_view(name)
+                self._write_data_view(name, outputs[name])
 
 
 def merge_views(collection: "DatasetCollection", requested: list[str] | None) -> list[str]:

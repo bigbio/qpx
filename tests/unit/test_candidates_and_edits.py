@@ -324,6 +324,22 @@ def test_site_probabilities_keep_every_candidate_residue():
     assert localize_modifications(modifications, "PEPSTYK", {}) == (modifications, None)
 
 
+def test_a_placed_site_without_a_probability_is_an_assigned_candidate():
+    """andes does not move a phosphate on the first residue under a fixed N-terminal TMT: the site
+    has no probability, and the assigned candidates still count the three phosphates."""
+    from qpx.converters.localization import localize_modifications
+    from qpx.converters.ptm import from_proforma
+
+    _, modifications = from_proforma("[UNIMOD:2016]-S[UNIMOD:21]IS[UNIMOD:21]ESS[UNIMOD:21]R", "SISESSR")
+    _, candidates = localize_modifications(modifications, "SISESSR", {"UNIMOD:21": {3: 0.995, 5: 0.081, 6: 0.924}})
+    assert [(c["position"], c["probability"], c["assigned"], c["alternative_group"]) for c in candidates] == [
+        (1, None, True, None),
+        (3, 0.995, True, None),
+        (5, 0.081, False, None),
+        (6, 0.924, True, None),
+    ]
+
+
 def test_site_probabilities_of_several_placements_stay_ungrouped():
     """Two phosphates over three sites sum to 2; each modification has its own group otherwise."""
     from qpx.converters.localization import localize_modifications

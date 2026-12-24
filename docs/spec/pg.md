@@ -30,7 +30,7 @@ retained even when its intensity is null. Fields marked with
 
 | Field | Description | Type | Required |
 |-------|-------------|------|----------|
-| `pg_accessions` | Protein accessions of all proteins within this group, as bare accessions (`P04217`, isoform `P04217-2`, contaminant `CONTAM_P05787`), never the UniProt FASTA header form `sp\|P04217\|A1BG_HUMAN`; identifiers from other databases are kept as written | `array[string]` | Yes |
+| `pg_accessions` | Protein accessions of all proteins within this group, as bare accessions (`P04217`, isoform `P04217-2`, contaminant `CONTAM_P05787`), never the UniProt FASTA header form <code>sp&#124;P04217&#124;A1BG_HUMAN</code>; identifiers from other databases are kept as written | `array[string]` | Yes |
 | `pg_group_id` | Hash of the sorted `pg_accessions`; the same for all rows of a group and on `feature` (specification 1.3) | `int64`, null | Optional |
 | `pg_names` | UniProt entry names of the proteins in the group, aligned with `pg_accessions` (`A1BG_HUMAN`) | `array[string]` | No |
 | `gg_accessions` | Gene group accessions as a string array | `array[string]` | No |
@@ -80,11 +80,11 @@ A `pg` row is an **analyte**: the quantified unit is the protein group *as a who
 
 | Field | Description | Type | Required |
 |-------|-------------|------|----------|
-| `peptide_counts` | Peptide sequence counts for this protein group in this file | `struct` | No |
-| `peptide_counts.unique_sequences` | Number of peptide sequences unique to this protein group within this file | `int` | -- |
+| `peptide_counts` | Peptide sequence counts for this protein group in this file; null when the producer's evidence does not tell how many of its peptides are specific to the group | `struct` | No |
+| `peptide_counts.unique_sequences` | Number of peptide sequences specific to this protein group: none of the proteins a sequence maps to is in another protein group of the dataset, as for `feature.is_group_unique`. Spectronaut counts the peptides its report calls proteotypic, and MaxQuant, FragPipe and CDAP give another count; see [converter coverage](converter-coverage.md) | `int` | -- |
 | `peptide_counts.total_sequences` | Total number of peptide sequences identified for this protein group in this file | `int` | -- |
-| `feature_counts` | Peptide feature counts (peptide-charge combinations) for this protein group | `struct` | No |
-| `feature_counts.unique_features` | Number of unique peptide features specific to this protein group within this file | `int` | -- |
+| `feature_counts` | Peptide feature counts (peptidoform-charge combinations) for this protein group; null, on its own, when the producer's evidence does not tell how many of its features are specific to the group | `struct` | No |
+| `feature_counts.unique_features` | Number of peptide features specific to this protein group, as `unique_sequences` | `int` | -- |
 | `feature_counts.total_features` | Total number of peptide features identified for this protein group in this file | `int` | -- |
 
 ### Quality
@@ -244,7 +244,7 @@ The following names are commonly used in `additional_intensities` for the PG vie
 | `genes_normalize_intensity` | DIA-NN 1.8 | Normalised gene-group quantity |
 | `ratio_h_l` | MaxQuant, OpenMS (SILAC) | Heavy-to-light protein ratio, on the `SILAC heavy` row |
 | `ratio_h_l_normalized` | MaxQuant, OpenMS (SILAC) | Normalised heavy-to-light ratio, on the `SILAC heavy` row |
-| `unnormalized_unique_peptide_sum` | OpenMS consensusXML | Sum of the group's unique peptides, beside OpenMS' own protein abundance |
+| `unnormalized_unique_peptide_sum` | OpenMS consensusXML | Sum of the group's peptides that map only to its proteins (quantms' `unique_peptides`), beside OpenMS' own protein abundance; unlike `peptide_counts.unique_sequences`, a peptide whose proteins two groups both hold is summed in both groups |
 | `reporter_intensity` | MaxQuant (TMT/iTRAQ) | Raw reporter-ion intensity |
 | `reporter_intensity_corrected` | MaxQuant (TMT/iTRAQ) | Isotope-purity-corrected reporter intensity |
 | `normalized_abundance`, `scaled_abundance` | Proteome Discoverer | `Abundances (Normalized)` and `Abundances (Scaled)` of the file group and channel |
@@ -291,12 +291,12 @@ This section shows how output columns from common search engines and pipelines m
 
     | MaxQuant column | QPX field | Notes |
     |---|---|---|
-    | `Protein IDs` | `pg_accessions` | Semicolon-separated → array |
-    | `Majority protein IDs` | `anchor_protein` | First accession of majority IDs |
+    | `Protein IDs` | `pg_accessions` | Semicolon-separated → array; a target group's `REV__` decoys are left out |
+    | `Majority protein IDs` | `anchor_protein` | First accession of majority IDs that is a member of the group |
     | `Protein names` | `pg_names` | Semicolon-separated → array |
     | `Gene names` | `gg_names` | Semicolon-separated → array |
-    | `Sequence coverage [exp] [%]` | `sequence_coverage` | Coverage in the experiment |
-    | `Mol. weight [kDa]` | `molecular_weight` | |
+    | `Sequence coverage [exp] [%]` | `sequence_coverage` | Coverage in the experiment, of MaxQuant's leader; null when a target group leaves that leader out as a `REV__` decoy |
+    | `Mol. weight [kDa]` | `molecular_weight` | Of MaxQuant's leader; null when a target group leaves it out as a `REV__` decoy |
     | `Reverse` | `is_decoy` | `"+"` → `true`, else `false` |
     | `Potential contaminant` | `contaminant` | `"+"` → `true`, else `false` |
     | `Only identified by site` | `cv_params` | `{cv_name: "only_identified_by_site", cv_value: "true"}` |
@@ -352,7 +352,7 @@ DIA-NN's main report is precursor-level. PG-level columns (`PG.*`, `Genes.*`) ar
     | DIA-NN column | QPX field | Notes |
     |---|---|---|
     | `PG.Quantity` | `intensity` | Non-normalised protein group quantity (scalar; `label` = `LFQ`, or the plexDIA channel's label). Without a positive value, `PG.MaxLFQ` (then the PG matrix value) is the intensity. A 0 is DIA-NN's value for a quantity it did not compute: an identified group without a positive quantity keeps its `label` with `intensity` = null |
-    | `PG.MaxLFQ` | `additional_intensities` → `maxlfq` | QuantUMS/MaxLFQ normalised; the `intensity` itself when the report has no `PG.Quantity` (DIA-NN 2.x). QuantUMS writes 0 for a group it did not quantify (and leaves its `pg_matrix` cell empty); a 0 is left out |
+    | `PG.MaxLFQ` | `additional_intensities` → `maxlfq` | QuantUMS/MaxLFQ normalised; the `intensity` itself when the report has no `PG.Quantity` (DIA-NN 2.x). QuantUMS writes 0 for a group it did not quantify (and leaves its `pg_matrix` cell empty); a 0 is left out. For label-free data, the PG matrix can supply the value when the report has no positive `PG.MaxLFQ`. If any matrix value is written as an additional `maxlfq`, its ontology entry has a null `source_column_name`. Matrix values used only for the primary `intensity` leave the source column of report-derived additional `maxlfq` intact. |
     | `PG.Normalised` | `additional_intensities` → `normalize_intensity` | Normalised PG quantity |
     | `PG.TopN` | `additional_intensities` → `topn` | Top-N normalised quantity |
     | `Genes.MaxLFQ` | `additional_intensities` → `genes_maxlfq` | Gene-group MaxLFQ |

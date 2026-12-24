@@ -158,7 +158,7 @@ class _RecordContext:
     ms1: object = None
 
     @classmethod
-    def from_map(cls, cm, structures, seen, dedup, sdrf_path):
+    def from_map(cls, cm, config, seen, dedup):
         """Resolve one input's map columns, groups, runs and search enzyme."""
         from qpx.converters.openms_consensus.channels import Ms1Channels
         from qpx.converters.openms_consensus.feature_adapter import feature_map_info, resolve_enzyme
@@ -166,9 +166,10 @@ class _RecordContext:
         from qpx.converters.openms_consensus.runs import _run_resolver, column_runs
 
         map_info = feature_map_info(cm)
-        protein_groups = protein_group_maps(cm) if "feature" in structures or "pg" in structures else (None, None)
+        wanted = "feature" in config.structures or "pg" in config.structures
+        protein_groups = protein_group_maps(cm, config.dataset_proteins) if wanted else (None, None)
         ms1 = Ms1Channels(cm, column_runs(cm))
-        return cls(map_info, protein_groups, _run_resolver(cm), seen, resolve_enzyme(cm, sdrf_path), dedup, ms1)
+        return cls(map_info, protein_groups, _run_resolver(cm), seen, resolve_enzyme(cm, config.sdrf_path), dedup, ms1)
 
 
 def _cf_psm_records(cf, context, removed, include_unassigned_psms, duplicates, confidence):

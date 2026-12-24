@@ -16,6 +16,7 @@ Convert various mass spectrometry data formats to the QPX standard format:
 - **FragPipe Conversion**: Convert FragPipe PSM data to QPX format
 - **Proteome Discoverer Conversion**: Convert PD PSM and protein exports to QPX format
 - **mzIdentML Conversion**: Convert peptide-spectrum matches or use `--top-down` for proteoform-spectrum matches
+- **andes Conversion**: Convert the andes search engine's PSM, feature and protein group files
 - **TopPIC Conversion**: Convert PrSM and proteoform XML to the top-down views
 - **SDRF Conversion**: Convert SDRF metadata to QPX sample/run format
 

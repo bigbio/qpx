@@ -274,9 +274,27 @@ Each view has its own merge rule:
 | `ontology` | One row per field and view, joining the source tools and columns. A field with different terms keeps the first, with a warning. |
 | `pepmap` | One row per peptidoform, with the proteins of every dataset. |
 
-Footers keep the identity composite of the sources. Datasets with different
-composites give one file per composite (`merged-1.feature.parquet`, ...), which
-are read as one view, because a footer declares one composite.
+Footers keep the identity composite of the sources and, on feature, the
+[definition of `unique`](versioning.md#unique-in-rewritten-files). Rows whose files
+differ in either go to one file for each (`merged-1.feature.parquet`, ...), which
+are read as one view, because a footer declares one of each. Merged again, such
+files stay apart. The other keys that describe the rows, such as `creator`,
+`scan_format` and `spectrum_content`, stay where all of the files state one value,
+and `acquisition_start` of mz joins the starts that the sources state. For a run in
+several sources it is that of the first.
+
+A file that joins rows of several producers no longer states one, so `qpxc migrate`
+cannot apply the rules for a producer to it: migrate the datasets first. `merge()` warns if
+one of the sources states an older specification. A file that another command rewrote
+states the current one, so nothing tells whether it was migrated. A view that
+the merge wrote as several files can be migrated, but the `transform` commands stop with
+`Multiple QPX file prefixes found`.
+
+A merge stops when the output directory has a file of an earlier
+merge with the same `prefix` that it would not replace, as the two would be read
+together: `merged.feature.parquet` beside a new `merged-1.feature.parquet`, or the
+`merged.pg.parquet` of a merge of more views. A file of an earlier merge that it would
+replace but has no rows for, as when they are all copies, is removed.
 
 !!! note "Common structures only"
     When no `structures` argument is passed to `merge()`, only structures present in **all** datasets are merged, and a warning names the others.

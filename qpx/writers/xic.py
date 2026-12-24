@@ -29,14 +29,13 @@ _FOOTER_KEYS = {
     "smoothed": b"xic_smoothed",
     "zero_points": b"xic_zero_points",
 }
-# They describe the traces, so a copy of the view keeps them.
-XIC_FOOTER_KEYS = tuple(_FOOTER_KEYS.values())
 
 
 class XicWriter(BaseWriter):
     """Write validated xic.parquet files and declare their trace selection."""
 
     _schema_class = XicSchema
+    _row_footer_keys = (*BaseWriter._row_footer_keys, *_FOOTER_KEYS.values())
 
     def __init__(self, path, *, extraction: XicExtraction | None = None, **kwargs):
         super().__init__(path, **kwargs)

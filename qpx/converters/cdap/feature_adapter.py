@@ -20,7 +20,7 @@ from typing import Optional
 
 from qpx.converters.base import resolve_columns
 from qpx.converters.cdap.base_adapter import CdapBaseAdapter
-from qpx.converters.cdap.constants import CANONICAL_LABELS
+from qpx.converters.cdap.constants import CANONICAL_LABELS, DECOY_PREFIX
 from qpx.converters.mappings import get_field_mappings
 from qpx.core.lazy_pandas import pd
 from qpx.writers.feature import FeatureWriter
@@ -257,6 +257,9 @@ class CdapFeatureAdapter(CdapBaseAdapter):
                         seen_accessions.add(rec["accession"])
                         protein_records.append(rec)
         is_decoy = bool(decoy_flags) and all(decoy_flags)
+        if not is_decoy:
+            # A decoy protein that holds the sequence of a target peptide is not a protein it comes from.
+            protein_records = [rec for rec in protein_records if not rec["accession"].startswith(DECOY_PREFIX)]
 
         pg_accessions = [
             {

@@ -530,8 +530,11 @@ class TestMzIdentMLPgAdapter:
             ("P12345", ' isDecoy="true"', "DECOY_P12345"),
             ("DECOY1_P12345", "", "DECOY1_P12345"),
             ("P12345", ' isDecoy="1"', "DECOY_P12345"),
+            ("XXX_sp|P12345|AATM_RABIT", ' isDecoy="true"', "XXX_P12345"),
+            ("REV_P12345", ' isDecoy="true"', "REV_P12345"),
+            ("P12345-DECOY", ' isDecoy="true"', "P12345-DECOY"),
         ],
-        ids=["xifdr_shared_accession", "kojak_prefix_only", "xsd_boolean_one"],
+        ids=["xifdr_shared_accession", "kojak_prefix_only", "xsd_boolean_one", "msgf_prefix", "mascot_prefix", "suffix"],
     )
     def test_a_decoy_never_shares_its_target_accession(self, decoy_accession, decoy_flag, written):
         """xiFDR flags only the decoy PeptideEvidence and reuses the accession; Kojak flags nothing (PXD056910)."""

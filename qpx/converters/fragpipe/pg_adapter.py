@@ -253,6 +253,9 @@ class FragPipePgAdapter(BaseConverter):
                 "SELECT column_name FROM information_schema.columns WHERE table_name='fragpipe_proteins'"
             ).fetchall()
         }
+        if "Indistinguishable Proteins" not in actual_cols:
+            # Each lead would pass for a group of its own.
+            raise ValueError(f"{protein_path} has no 'Indistinguishable Proteins' column, the other members of each group")
         self._resolved = resolve_columns(_PG_MAP, actual_cols)
 
         # Step 3: Detect per-experiment intensity columns and resolve each one to

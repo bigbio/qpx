@@ -7,8 +7,6 @@ import json
 import numpy as np
 import pyarrow as pa
 
-MANTISSA_BITS_FOOTER_KEY = b"qpx.mantissa_bits"
-
 # Measured values keep 12 (intensities, mass errors) or 16 (retention times, ion
 # mobility) mantissa bits: a relative error of at most 2^-13 or 2^-17, without bias.
 # On MSV000085836 the log2 ratio between repeated PSMs of one precursor varies by

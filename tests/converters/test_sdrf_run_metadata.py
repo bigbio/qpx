@@ -250,3 +250,16 @@ def test_ontology_rows_describe_run_fields_not_their_values(local_ms, tmp_path):
     assert [(entry["field_name"], entry["view"], entry["source_column_name"]) for entry in entries] == [
         ("dissociation_method", "run", "comment[dissociation method]")
     ]
+
+
+def test_a_row_without_a_source_name_is_refused_with_its_line(tmp_path):
+    columns = ["source name", "comment[data file]", "comment[label]"]
+    with pytest.raises(ValueError, match="'source name'.*row\\(s\\): 3"):
+        _convert_sdrf(tmp_path, columns, [["S1", "run_01.raw", "label free sample"], ["", "run_02.raw", "label free sample"]])
+
+
+def test_the_old_datafile_column_is_read_as_the_data_file(tmp_path):
+    runs, _ = _convert_sdrf(
+        tmp_path, ["source name", "comment[datafile]", "comment[label]"], [["S1", "run_01.raw", "label free sample"]]
+    )
+    assert runs[0]["run_file_name"] == "run_01"

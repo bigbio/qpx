@@ -1,9 +1,16 @@
 """CLI command tests — convert, transform, query, info, validate, ontology."""
 
+import csv
+import io
 import json
 import re
+from datetime import timedelta
+from decimal import Decimal
 
+import duckdb
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
@@ -254,7 +261,6 @@ class TestTransformQuantifyCLI:
 
     def test_quantify_maps_tmt_channels_to_sdrf_samples(self, tmp_path):
         """SDRF run/channel pairs restore biological samples and conditions."""
-        import pandas as pd
 
         from qpx.cli.transform.quantify import _qpx_feature_to_peptide_df
 
@@ -295,7 +301,6 @@ class TestTransformQuantifyCLI:
 
     def test_quantify_marks_condition_unavailable_without_sdrf(self, tmp_path):
         """Standalone Feature input supplies an explicit missing condition."""
-        import pandas as pd
 
         from qpx.cli.transform.quantify import _qpx_feature_to_peptide_df
 
@@ -316,7 +321,6 @@ class TestTransformQuantifyCLI:
 
     def test_quantify_flattens_quantified_target_entries(self, tmp_path):
         """Every positive target intensity becomes one row keyed by run and label."""
-        import pandas as pd
 
         from qpx.cli.transform.quantify import _qpx_feature_to_peptide_df
 
@@ -751,14 +755,8 @@ def test_query_json_writes_ids_as_decimal_strings():
     """A JavaScript number rounds a 64-bit id, so JSON carries it as a string."""
     from qpx.cli.query import _json_records
 
-    frame = pd.DataFrame(
-        {
-            "feature_id": pd.array([9007199254740993, None], dtype="Int64"),
-            "psm_ids": pd.Series([[9007199254740995], pd.NA], dtype=object),
-            "charge": [2, 3],
-        }
-    )
-    records = json.loads(_json_records(frame))
+    rows = [(9007199254740993, [9007199254740995], 2), (None, None, 3)]
+    records = json.loads(_json_records(["feature_id", "psm_ids", "charge"], rows))
     assert records[0] == {"feature_id": "9007199254740993", "psm_ids": ["9007199254740995"], "charge": 2}
     assert records[1]["feature_id"] is None
     assert records[1]["psm_ids"] is None
@@ -768,7 +766,428 @@ def test_query_json_keeps_a_count_named_like_an_id_list():
     """Only a list column is an id list: a count aliased n_psm_ids stays a number."""
     from qpx.cli.query import _json_records
 
-    assert json.loads(_json_records(pd.DataFrame({"n_psm_ids": [3]}))) == [{"n_psm_ids": 3}]
+    assert json.loads(_json_records(["n_psm_ids"], [(3,)])) == [{"n_psm_ids": 3}]
+
+
+def test_query_json_keeps_every_digit_of_a_float_and_writes_nan_as_null():
+    """A PEP of 1e-15 is not 0, and a JSON reader cannot read NaN."""
+    from qpx.cli.query import _json_records
+
+    rows = [(value,) for value in (1.0148e-15, 4.9432e-11, 0.123456789012345678, float("nan"), None)]
+    assert [row["posterior_error_probability"] for row in json.loads(_json_records(["posterior_error_probability"], rows))] == [
+        1.0148e-15,
+        4.9432e-11,
+        0.123456789012345678,
+        None,
+        None,
+    ]
+
+
+def test_query_parquet_keeps_the_arrow_types_of_the_result(tmp_path):
+    """Written without pandas, an empty list column stays a typed list and an integer list stays int64."""
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    pq.write_table(
+        pa.table({"psm_id": pa.array([1, 2], pa.int64()), "scan": pa.array([[7], None], pa.list_(pa.int64()))}),
+        dataset / "x.psm.parquet",
+    )
+    out = tmp_path / "out.parquet"
+    sql = "SELECT psm_id, scan, CAST(NULL AS INTEGER[]) AS empty FROM psm ORDER BY psm_id"
+    result = CliRunner().invoke(
+        qpx_main, ["query", "sql", "--dataset", str(dataset), "--sql", sql, "--output-format", "parquet", "--output", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    schema = pq.read_schema(out)
+    assert schema.field("scan").type == pa.list_(pa.int64())
+    assert schema.field("empty").type == pa.list_(pa.int32())
+
+
+def _query_json(tmp_path, sql):
+    """The JSON that qpxc query sql writes for *sql* on a one-PSM dataset."""
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    pq.write_table(pa.table({"psm_id": pa.array([1], pa.int64())}), dataset / "x.psm.parquet")
+    out = tmp_path / "out.json"
+    result = CliRunner().invoke(
+        qpx_main, ["query", "sql", "--dataset", str(dataset), "--sql", sql, "--output-format", "json", "--output", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    return json.loads(out.read_text())
+
+
+def test_query_json_writes_a_map_as_an_object_and_its_nan_as_null(tmp_path):
+    """dataset.file_row_counts is a map; a NaN nested in it is not JSON either, and a decimal is a number."""
+    sql = "SELECT map(['x.psm.parquet'], [10]) AS counts, map(['m'], ['NaN'::DOUBLE]) AS m, 0.01 AS t"
+    assert _query_json(tmp_path, sql) == [{"counts": {"x.psm.parquet": 10}, "m": {"m": None}, "t": 0.01}]
+
+
+def test_query_json_writes_maps_unions_and_id_arrays_as_a_dataframe_did(tmp_path):
+    """Map keys become text as in a DataFrame, a TIMETZ key with its offset; list keys, or keys that repeat as text,
+    keep keys and values.
+
+    A union is its member, so a NaN in a map in it is null too; ids in an array or a HUGEINT are strings, and
+    integers keep every digit, as a HUGEINT sum above 2**53 or the extremes of HUGEINT and UHUGEINT, and a BLOB
+    is its UTF-8 text.
+    """
+    sql = (
+        "SELECT map([0.01], [1]) AS d, map(['NaN'::DOUBLE], ['x']) AS n, map([TIMESTAMP '2026-12-20 13:00:56'], [2]) AS t, "
+        "map([TIMETZ '10:00:00+03', TIMETZ '10:00:00+04'], [1, 2]) AS tz, "
+        "map([[1, 2]], [5]) AS l, union_value(m := map(['x'], ['NaN'::DOUBLE])) AS u, [2::BIGINT ** 60]::BIGINT[1] AS psm_ids, "
+        "map([union_value(k := 1)::UNION(k INTEGER, s VARCHAR), union_value(s := '1'), union_value(s := 'feature_id')], "
+        "[10, 20, 9007199254740993]) AS k, "
+        "(2::BIGINT ** 60)::HUGEINT AS feature_id, [(2::BIGINT ** 60)::HUGEINT] AS pg_ids, sum(x) AS total, "
+        "'-170141183460469231731687303715884105728'::HUGEINT AS low, "
+        "340282366920938463463374607431768211455::UHUGEINT AS high, map(['a'::BLOB], ['\\xFF'::BLOB]) AS b "
+        "FROM (VALUES (9007199254740992::BIGINT), (1)) t(x)"
+    )
+    assert _query_json(tmp_path, sql) == [
+        {
+            "d": {"0.01": 1},
+            "n": {"nan": "x"},
+            "t": {"2026-12-20 13:00:56": 2},
+            "tz": {"10:00:00+03:00": 1, "10:00:00+04:00": 2},
+            "l": {"key": [[1, 2]], "value": [5]},
+            "u": {"x": None},
+            "psm_ids": [str(2**60)],
+            "k": {"key": [1, "1", "feature_id"], "value": [10, 20, "9007199254740993"]},
+            "feature_id": str(2**60),
+            "pg_ids": [str(2**60)],
+            "total": 2**53 + 1,
+            "low": -(2**127),
+            "high": 2**128 - 1,
+            "b": {"a": "\\xff"},
+        }
+    ]
+
+
+def test_query_json_writes_repeated_and_nested_ids_as_strings(tmp_path):
+    """A repeated id column numbered psm_id_1 and the feature_id of an XIC feature score are ids too."""
+    sql = "SELECT psm_id, psm_id, [{'feature_id': 9007199254740993::BIGINT, 'score': 0.5}] AS feature_scores FROM psm"
+    assert _query_json(tmp_path, sql) == [
+        {"psm_id": "1", "psm_id_1": "1", "feature_scores": [{"feature_id": "9007199254740993", "score": 0.5}]}
+    ]
+
+
+def test_query_json_runs_the_statements_once(tmp_path):
+    """The statements before the query run once: the INSERT adds one row, not two, also when a TIME_NS column is cast."""
+    sql = "CREATE TABLE t (i INTEGER); INSERT INTO t VALUES (42); SELECT count(*) AS n, TIME_NS '01:02:03.123456789' AS t FROM t"
+    assert _query_json(tmp_path, sql) == [{"n": 1, "t": "01:02:03.123456789"}]
+
+
+def _query(tmp_path, sql, fmt):
+    """What qpxc query sql writes as *fmt* for *sql* on a one-PSM dataset: text, Parquet rows, or the failed run."""
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    pq.write_table(pa.table({"psm_id": pa.array([1], pa.int64())}), dataset / "x.psm.parquet")
+    out = tmp_path / f"out.{fmt}"
+    result = CliRunner().invoke(
+        qpx_main, ["query", "sql", "--dataset", str(dataset), "--sql", sql, "--output-format", fmt, "--output", str(out)]
+    )
+    if result.exit_code != 0:
+        return result
+    return pq.read_table(out) if fmt == "parquet" else out.read_text()
+
+
+@pytest.mark.parametrize(
+    ("columns", "limit", "rows"),
+    [
+        ("psm_id,psm_id", 1, [{"psm_id": "9007199254740993", "psm_id_1": "9007199254740993"}]),
+        ("unnest(mz_array) AS mz", 1, [{"mz": 100.5}]),
+        ("count(*) AS n", 1, [{"n": 2}]),
+        ("count(*) AS n", 0, []),
+    ],
+    ids=["repeated-id", "unnest", "aggregate", "aggregate-limit-0"],
+)
+def test_query_filter_limits_the_rows_it_writes(tmp_path, columns, limit, rows):
+    """The limit ends the outer SELECT: a repeated column keeps its id name, and an unnest or aggregate in --columns
+    is limited as written, not computed over the limited rows."""
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    pq.write_table(
+        pa.table(
+            {
+                "psm_id": pa.array([9007199254740993, 9007199254740995], pa.int64()),
+                "mz_array": pa.array([[100.5, 200.5], [300.5]], pa.list_(pa.float64())),
+            }
+        ),
+        dataset / "x.psm.parquet",
+    )
+    out = tmp_path / "out.json"
+    result = CliRunner().invoke(
+        qpx_main,
+        ["query", "filter", "--dataset", str(dataset), "--view", "psm", "--condition", "psm_id > 0", "--columns", columns]
+        + ["--limit", str(limit), "--output-format", "json", "--output", str(out)],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(out.read_text()) == rows
+
+
+@pytest.mark.parametrize("fmt", ["csv", "tsv"])
+def test_query_csv_writes_every_element_and_digit_of_an_array(tmp_path, fmt):
+    """numpy shortens an array past 1,000 elements to its ends and its floats to 8 digits; a spectrum has more peaks."""
+    text = _query(tmp_path, "SELECT range(1001) AS l, {'ids': range(1001)} AS s, [0.123456789012345678]::DOUBLE[] AS d", fmt)
+    assert "..." not in text
+    assert text.count(" 999 ") == 1 and text.count(" 999,") == 1
+    assert "[0.12345678901234568]" in text
+
+
+@pytest.mark.parametrize("fmt", ["csv", "tsv"])
+@pytest.mark.parametrize("to_file", [True, False], ids=["file", "stdout"])
+def test_query_csv_keeps_every_digit_of_a_bigint_sum(tmp_path, fmt, to_file):
+    """A sum of BIGINT is a HUGEINT, which a DataFrame holds as a float: 2**53 + 1 was written as 9007199254740992.0."""
+    sql = "SELECT sum(x) AS total FROM (VALUES (9007199254740992::BIGINT), (1::BIGINT)) t(x)"
+    if to_file:
+        text = _query(tmp_path, sql, fmt)
+    else:
+        pq.write_table(pa.table({"psm_id": pa.array([1], pa.int64())}), tmp_path / "x.psm.parquet")
+        result = CliRunner().invoke(qpx_main, ["query", "sql", "--dataset", str(tmp_path), "--sql", sql, "--output-format", fmt])
+        assert result.exit_code == 0, result.output
+        text = result.stdout
+    assert "total\n9007199254740993\n" in text
+
+
+def test_query_head_csv_keeps_every_digit_of_a_hugeint(tmp_path):
+    """query head writes CSV as query sql does."""
+    pq.write_table(pa.table({"psm_id": pa.array([9007199254740993], pa.int64())}), tmp_path / "x.psm.parquet")
+    result = CliRunner().invoke(
+        qpx_main,
+        ["query", "head", "--dataset", str(tmp_path), "--view", "psm", "--columns", "psm_id::HUGEINT AS h"]
+        + ["--output-format", "csv"],
+    )
+    assert result.exit_code == 0, result.output
+    assert "h\n9007199254740993\n" in result.stdout
+
+
+@pytest.mark.parametrize("fmt", ["csv", "tsv"])
+def test_query_csv_writes_wide_numbers_as_duckdb_text(tmp_path, fmt):
+    """A HUGEINT, UHUGEINT or DECIMAL, and a list of them, is DuckDB's text of it, where a DataFrame rounded it to a
+    float or refused a UHUGEINT."""
+    sql = (
+        "SELECT 9007199254740993::HUGEINT AS feature_id, 340282366920938463463374607431768211455::UHUGEINT AS u, "
+        "12345678901234567890.12::DECIMAL(38, 2) AS d, [9007199254740993::HUGEINT, NULL] AS l, NULL::HUGEINT AS n, 3 AS i"
+    )
+    rows = list(csv.reader(io.StringIO(_query(tmp_path, sql, fmt)), delimiter="\t" if fmt == "tsv" else ","))
+    assert rows == [
+        ["feature_id", "u", "d", "l", "n", "i"],
+        ["9007199254740993", "340282366920938463463374607431768211455", "12345678901234567890.12"]
+        + ["[9007199254740993, NULL]", "", "3"],
+    ]
+
+
+def test_query_csv_writes_nanoseconds_bits_and_bignums_as_duckdb_text(tmp_path):
+    """A BIGNUM, TIME_NS, BIT or TIMETZ, and a list of them, a TIME_NS or TIMESTAMP_NS in a struct, map or union, and a
+    BIGNUM map key, is DuckDB's text of it, where a DataFrame refused a BIGNUM or TIMETZ, kept microseconds and wrote a
+    BIT's bytes."""
+    sql = (
+        "SELECT 123456789012345678901234567890123456789::BIGNUM AS big, [TIME_NS '03:04:05.123456789'] AS t, "
+        "'101'::BIT AS b, TIMETZ '03:04:05+04' AS tz, {'s': TIMESTAMP_NS '2026-01-01 01:01:01.123456789', 'd': 1.5} AS st, "
+        "map(['k'], [TIME_NS '03:04:05.000000001']) AS m, union_value(u := TIME_NS '03:04:05.123456789') AS un, "
+        "map([5::BIGNUM], [1]) AS bk"
+    )
+    rows = list(csv.reader(io.StringIO(_query(tmp_path, sql, "csv"))))
+    assert rows[1] == [
+        "123456789012345678901234567890123456789",
+        "['03:04:05.123456789']",
+        "101",
+        "03:04:05+04",
+        "{'s': '2026-01-01 01:01:01.123456789', 'd': Decimal('1.5')}",
+        "{'k': '03:04:05.000000001'}",
+        "03:04:05.123456789",
+        "{'5': 1}",
+    ]
+
+
+def test_query_json_writes_decimals_in_their_own_digits_and_nanoseconds_as_text(tmp_path):
+    """A decimal is a number of its digits, where a float rounded it past 15 to 17, and whole when its value is, an id
+    too; a TIME_NS or TIMESTAMP_NS is DuckDB's text of it, where Python kept microseconds, and keys that differed in
+    their nanoseconds only stay apart. A TIME_NS or BIGNUM map key, which stopped it, is text too, as is a union key of
+    one member; a union of several members in a map key, also in a list or in the values of a map in it, stays as it
+    was, as text it would equal the other key, and is text in a map value."""
+    sql = (
+        "SELECT 12345678901234567890.12::DECIMAL(38, 2) AS d, 9007199254740993.00::DECIMAL(38, 2) AS w, 0.10 AS t, "
+        "0.00000001::DECIMAL(18, 8) AS e, 5.00::DECIMAL(10, 2) AS feature_id, TIME_NS '03:04:05.123456789' AS tn, "
+        "[TIMESTAMP_NS '2026-01-01 01:01:01.123456789'] AS ts, "
+        "map([TIMESTAMP_NS '2026-01-01 01:01:01.000000001', TIMESTAMP_NS '2026-01-01 01:01:01.000000002'], [1, 2]) AS k, "
+        "map([union_value(t := TIMESTAMP_NS '2026-01-01 01:01:01.123456789')::UNION(t TIMESTAMP_NS, s VARCHAR), "
+        "union_value(s := '2026-01-01 01:01:01.123456789')], [1, 2]) AS uk, "
+        "map([TIME_NS '03:04:05'], [1]) AS tk, map([5::BIGNUM], [2]) AS bk, "
+        "map([union_value(t := TIMESTAMP_NS '2026-01-01 00:00:00.000000001'), "
+        "union_value(t := TIMESTAMP_NS '2026-01-01 00:00:00.000000002')], [1, 2]) AS ok, "
+        "map([[union_value(t := TIME_NS '01:02:03.123456789')::UNION(t TIME_NS, s VARCHAR)], "
+        "[union_value(s := '01:02:03.123456789')]], [1, 2]) AS lk, map([[map(['k'], [u])]], [u]) AS mk "
+        "FROM (SELECT union_value(t := TIME_NS '01:02:03.123456789')::UNION(t TIME_NS, s VARCHAR) AS u)"
+    )
+    text = _query(tmp_path, sql, "json")
+    assert '"d": 12345678901234567890.12,' in text and '"w": 9007199254740993,' in text
+    assert '"t": 0.10,' in text and '"e": 1E-8,' in text
+    assert json.loads(text, parse_float=Decimal) == [
+        {
+            "d": Decimal("12345678901234567890.12"),
+            "w": 9007199254740993,
+            "t": Decimal("0.10"),
+            "e": Decimal("1E-8"),
+            "feature_id": "5",
+            "tn": "03:04:05.123456789",
+            "ts": ["2026-01-01 01:01:01.123456789"],
+            "k": {"2026-01-01 01:01:01.000000001": 1, "2026-01-01 01:01:01.000000002": 2},
+            "uk": {"2026-01-01 01:01:01.123456": 1, "2026-01-01 01:01:01.123456789": 2},
+            "tk": {"03:04:05": 1},
+            "bk": {"5": 2},
+            "ok": {"2026-01-01 00:00:00.000000001": 1, "2026-01-01 00:00:00.000000002": 2},
+            "lk": {"key": [["01:02:03.123456"], ["01:02:03.123456789"]], "value": [1, 2]},
+            "mk": {"key": [[{"k": "01:02:03.123456"}]], "value": ["01:02:03.123456789"]},
+        }
+    ]
+
+
+def test_query_filter_limits_the_rows_of_a_condition_ending_in_a_comment(tmp_path):
+    """A -- comment at the end of the condition does not comment out the limit."""
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    pq.write_table(pa.table({"psm_id": pa.array([1, 2], pa.int64())}), dataset / "x.psm.parquet")
+    out = tmp_path / "out.json"
+    result = CliRunner().invoke(
+        qpx_main,
+        ["query", "filter", "--dataset", str(dataset), "--view", "psm", "--condition", "psm_id > 0 -- every psm"]
+        + ["--limit", "1", "--output-format", "json", "--output", str(out)],
+    )
+    assert result.exit_code == 0, result.output
+    assert len(json.loads(out.read_text())) == 1
+
+
+def test_query_parquet_writes_the_types_parquet_lacks_as_pandas_did(tmp_path):
+    """A fixed-size array with a null is a list, a UHUGEINT and a HUGEINT sum keep their digits, an INTERVAL column is a
+    duration of 30-day months, past the 292 years of Arrow's nanoseconds too, and a UNION of one member is that member,
+    a map as well."""
+    sql = (
+        "SELECT *, (SELECT sum(x) FROM (VALUES (9007199254740992::BIGINT), (1)) t(x)) AS total, "
+        "union_value(m := map(['one'], [1])) AS um, to_seconds(10000000000) AS long, "
+        "INTERVAL '3000000 hours' - INTERVAL '125000 days' AS zero FROM (VALUES "
+        "([1, 2]::BIGINT[2], 5::UHUGEINT, INTERVAL '1 month 2 days', union_value(i := 7::BIGINT)), (NULL, NULL, NULL, NULL)) "
+        "t(ids, u, span, un)"
+    )
+    table = _query(tmp_path, sql, "parquet")
+    assert table.schema.field("ids").type == pa.list_(pa.int64())
+    assert table.schema.field("span").type == pa.duration("us")
+    assert table.schema.field("um").type == pa.map_(pa.string(), pa.int32())
+    assert table.column("long").cast(pa.int64()).to_pylist() == [10**16, 10**16]
+    constant = {"total": 2**53 + 1, "um": [("one", 1)], "long": timedelta(seconds=10**10), "zero": timedelta(0)}
+    assert table.to_pylist() == [
+        {"ids": [1, 2], "u": 5, "span": timedelta(days=32), "un": 7, **constant},
+        {"ids": None, "u": None, "span": None, "un": None, **constant},
+    ]
+
+
+def test_query_parquet_writes_bignums_as_decimals_and_bits_as_text(tmp_path):
+    """A BIGNUM of up to 38 digits is a DECIMAL(38, 0), in a list, struct or union too, and a BIT its 0s and 1s, where
+    Arrow took either as bytes."""
+    sql = (
+        "SELECT repeat('9', 38)::BIGNUM AS b, [('-' || repeat('9', 38))::BIGNUM, NULL] AS l, {'f': 5::BIGNUM} AS s, "
+        "union_value(u := 7::BIGNUM) AS u, '00101'::BIT AS bit"
+    )
+    table = _query(tmp_path, sql, "parquet")
+    assert table.schema.field("b").type == pa.decimal128(38, 0)
+    assert table.schema.field("bit").type == pa.string()
+    nines = "9" * 38
+    assert table.to_pylist() == [
+        {"b": Decimal(nines), "l": [Decimal(f"-{nines}"), None], "s": {"f": Decimal(5)}, "u": Decimal(7), "bit": "00101"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["repeat('9', 39)::BIGNUM", "ROW(340282366920938463463374607431768211455::UHUGEINT)"],
+    ids=["bignum", "uhugeint-in-a-row"],
+)
+def test_query_parquet_stops_on_a_number_of_more_than_38_digits(tmp_path, value):
+    """A BIGNUM or UHUGEINT of 39 digits, in a ROW() too, does not fit DECIMAL(38, 0), where Arrow wrote the UHUGEINT
+    of a ROW() back as -1; on DuckDB 1.5, where a ROW() has unnamed fields, it is not cast."""
+    result = _query(tmp_path, f"SELECT {value} AS v", "parquet")
+    if value.startswith("ROW") and duckdb.sql("SELECT ROW(1) AS r").types[0].id != "tuple":
+        assert "of column v; cast it" in result.output
+    else:
+        assert "to DECIMAL(38,0)" in str(result.exception)
+
+
+def test_query_writes_a_row_of_unnamed_fields(tmp_path):
+    """A ROW() keeps the nanoseconds of its fields and writes a BIT and BIGNUM in it to Parquet where SQL names its
+    type, a TUPLE on DuckDB 2.0; a struct of unnamed fields, which it is on DuckDB 1.5, stays as it was in JSON, beside
+    a named field too, and stops Parquet output."""
+    named = duckdb.sql("SELECT ROW(1) AS r").types[0].id == "tuple"
+    seconds = "01:02:03.123456789" if named else "01:02:03.123456"
+    for folder in ("json", "parquet"):
+        (tmp_path / folder).mkdir()
+    sql = "SELECT ROW(TIME_NS '01:02:03.123456789', 2) AS r, {'t': TIME_NS '01:02:03.123456789', 'r': ROW(1, 2)} AS s"
+    assert _query_json(tmp_path / "json", sql) == [{"r": [seconds, 2], "s": {"t": seconds, "r": [1, 2]}}]
+    written = _query(tmp_path / "parquet", "SELECT ROW('101'::BIT, 5::BIGNUM) AS r", "parquet")
+    if named:
+        assert written.to_pylist() == [{"r": {"element1": "101", "element2": Decimal(5)}}]
+    else:
+        assert "of column r; cast it" in written.output
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "{'t': TIMETZ '10:00:00+03'}",
+        "[INTERVAL 1 DAY]",
+        "{'u': union_value(i := 1)}",
+        "union_value(x := 1)::UNION(x INTEGER, s VARCHAR)",
+    ],
+    ids=["timetz", "nested-interval", "nested-union", "union-of-two-members"],
+)
+def test_query_parquet_stops_on_a_type_it_cannot_write(tmp_path, value):
+    """Arrow drops the offset of a TIME WITH TIME ZONE; an INTERVAL or UNION inside another type, or a UNION of
+    several members, has no Parquet type."""
+    result = _query(tmp_path, f"SELECT {value} AS v", "parquet")
+    assert result.exit_code != 0
+    assert "of column v; cast it" in result.output
+
+
+def test_query_parquet_stops_on_an_integer_of_more_than_38_digits_in_a_union(tmp_path):
+    """Through Arrow the largest UHUGEINT comes back as -1; cast to DECIMAL(38, 0) it fails instead."""
+    result = _query(tmp_path, "SELECT union_value(x := 340282366920938463463374607431768211455::UHUGEINT) AS v", "parquet")
+    assert result.exit_code != 0
+    assert "DECIMAL(38,0)" in str(result.exception)
+
+
+@pytest.mark.parametrize("fmt", ["csv", "parquet"])
+def test_query_csv_and_parquet_run_the_statements_once(tmp_path, fmt):
+    """The statements before the query run once: the INSERT adds one row, not two, also when the sum, a HUGEINT,
+    has the result projected, its repeated name numbered."""
+    sql = "CREATE TABLE t (i INTEGER); INSERT INTO t VALUES (42); SELECT count(*) AS n, sum(i) AS N FROM t"
+    output = _query(tmp_path, sql, fmt)
+    assert (output.to_pylist() if fmt == "parquet" else output) == (
+        [{"n": 1, "N_1": 42}] if fmt == "parquet" else "n,N_1\n1,42\n"
+    )
+
+
+def test_query_numbers_repeated_names_in_any_ascii_case_as_duckdb_does():
+    from qpx.core.convert import unique_names
+
+    assert unique_names(["a", "A", "a_1"]) == ["a", "A_1", "a_1_1"]
+
+
+@pytest.mark.parametrize("fmt", ["json", "parquet", "csv"])
+def test_query_numbers_the_repeated_column_names_of_a_join(tmp_path, fmt):
+    """Two views' run_file_name in one result keep both values, under run_file_name and run_file_name_1."""
+    dataset = tmp_path / "ds"
+    dataset.mkdir()
+    pq.write_table(
+        pa.table({"psm_id": [1], "run_file_name": ["run_a"], "feature_id": pa.array([None], pa.int64())}),
+        dataset / "x.psm.parquet",
+    )
+    out = tmp_path / f"out.{fmt}"
+    sql = "SELECT p.run_file_name, f.run_file_name FROM psm p LEFT JOIN (SELECT NULL::BIGINT AS feature_id, NULL AS run_file_name) f USING (feature_id)"
+    result = CliRunner().invoke(
+        qpx_main, ["query", "sql", "--dataset", str(dataset), "--sql", sql, "--output-format", fmt, "--output", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    if fmt == "csv":
+        assert out.read_text().splitlines() == ["run_file_name,run_file_name_1", "run_a,"]
+    else:
+        rows = json.loads(out.read_text()) if fmt == "json" else pq.read_table(out).to_pylist()
+        assert rows == [{"run_file_name": "run_a", "run_file_name_1": None}]
 
 
 @pytest.mark.parametrize(

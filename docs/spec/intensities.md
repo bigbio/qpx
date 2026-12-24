@@ -88,8 +88,10 @@ labels, quantified side by side in one run. QPX encodes them as follows:
   `run.samples`.
 - **The feature peptidoform is the lightest partner's**: no SILAC label, the
   lightest dimethyl or mTRAQ label inline. The identity composite is unchanged
-  and one multiplet has one `feature_id`. `calculated_mz`, `observed_mz` and
-  `mass_error_ppm` describe that partner, as MaxQuant reports them.
+  and one multiplet has one `feature_id`. `calculated_mz` is that partner's, and so
+  are `observed_mz` and `mass_error_ppm`, as MaxQuant reports them. If DIA-NN or
+  OpenMS did not measure it, `observed_mz` is that of the lightest partner measured
+  and `mass_error_ppm` is null.
 - **`feature.identified_labels`** lists the labels whose partner was identified
   by MS/MS (MaxQuant `Labeling state`); the others were quantified by their
   isotope pattern only.
@@ -202,6 +204,8 @@ Some values depend on the whole analysis they were computed in, not only on the 
 | `pg.intensity` and `maxlfq`, `lfq`, `ibaq` where the tool normalizes across runs | The runs quantified together |
 | `pg.sequence_coverage`, and `pg.peptide_counts` where the tool reports one experiment-wide count | The dataset, and the unit where the tool reports per experiment (MaxQuant) |
 | `pg.pg_accessions`, the group itself | The dataset: protein inference depends on the peptides seen |
+| `feature.is_group_unique` other than Spectronaut's, and the peptides the DIA-NN and OpenMS `pg.peptide_counts` and `pg.feature_counts` count as specific to the group | The dataset: a peptide is specific when no other group of the runs converted together holds one of its proteins |
+| The Spectronaut `feature.is_group_unique`, and the peptides its `pg.peptide_counts` count as specific to the group | The peptide, by the report's `PEP.IsProteotypic`, without comparing the groups; the counts are of the group in the run, and null when one of its peptides is not proteotypic |
 
 So a dataset converted in batches and merged is not the dataset converted once: the same group can have other coverage, other members and a MaxLFQ value more than 7 % away. `merge()` warns when it merges pg views, and each source keeps its `source_dataset`; its origin is the `analysis_id` of its `dataset` view.
 

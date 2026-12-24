@@ -8,8 +8,10 @@ from pathlib import Path
 import click
 
 from qpx.cli.resources import convert_resource_options
+from qpx.core.constants import PEPMAP, PG, PROTEOFORM_COMPOSITION, PRSM, PSM, RUN
 
 from .options import _dataset_metadata_options, _max_cpus_option, _max_memory_option, _output_folder_option, _verbose_option
+from .output import _conversion_folder
 from .postprocess import _finish_conversion
 
 
@@ -124,32 +126,34 @@ def convert_mzidentml_cmd(**kwargs):
         # No estimate of a top-down peak to check the limit against: keep to two arenas, as the commands without one do.
         if active_limit() is not None:
             hold_less_freed_memory()
-        MzIdentMLTopDownConverter().convert(
-            mzid_path=mzid_path,
-            output_folder=output_folder,
-            output_prefix=output_prefix,
-            rank1_only=kwargs["rank1_only"],
-            include_spectra=include_spectra,
-            mzml_dir=kwargs["mzml_dir"],
-            project_accession=project_accession,
-        )
-        _finish_conversion(output_folder, output_prefix, project_accession, metadata)
+        views = dict.fromkeys((PRSM, PROTEOFORM_COMPOSITION, RUN), True)
+        with _conversion_folder(output_folder, output_prefix, views, metadata) as folder:
+            MzIdentMLTopDownConverter().convert(
+                mzid_path=mzid_path,
+                output_folder=folder,
+                output_prefix=output_prefix,
+                rank1_only=kwargs["rank1_only"],
+                include_spectra=include_spectra,
+                mzml_dir=kwargs["mzml_dir"],
+                project_accession=project_accession,
+            )
+            _finish_conversion(folder, output_prefix, project_accession, metadata)
         click.echo(f"Top-down mzIdentML conversion complete. Output: {output_folder}")
         return
 
     from qpx.converters.mzidentml.converter import MzIdentMLConverter
 
-    converter = MzIdentMLConverter()
-    converter.convert(
-        mzid_path=mzid_path,
-        output_folder=output_folder,
-        output_prefix=output_prefix,
-        mgf_path=mgf_path,
-        include_spectra=include_spectra,
-        project_accession=project_accession,
-        rank1_only=kwargs["rank1_only"],
-    )
-
-    _finish_conversion(output_folder, output_prefix, project_accession, metadata)
+    views = dict.fromkeys((PSM, PG, PEPMAP), True)
+    with _conversion_folder(output_folder, output_prefix, views, metadata) as folder:
+        MzIdentMLConverter().convert(
+            mzid_path=mzid_path,
+            output_folder=folder,
+            output_prefix=output_prefix,
+            mgf_path=mgf_path,
+            include_spectra=include_spectra,
+            project_accession=project_accession,
+            rank1_only=kwargs["rank1_only"],
+        )
+        _finish_conversion(folder, output_prefix, project_accession, metadata)
 
     click.echo(f"mzIdentML conversion complete. Output: {output_folder}")

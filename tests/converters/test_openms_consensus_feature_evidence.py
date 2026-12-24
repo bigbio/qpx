@@ -1,6 +1,7 @@
 """Preserve peptide evidence and direct identification origins in Feature rows."""
 
 from copy import deepcopy
+from pathlib import Path
 
 import pyarrow.parquet as pq
 import pytest
@@ -226,3 +227,43 @@ def test_shared_peptide_across_groups_keeps_positions_on_each_protein(tmp_path, 
         {"protein_accession": "P12345", "start": 1, "end": 8},
         {"protein_accession": "P67890", "start": 11, "end": 18},
     ]
+
+
+@pytest.mark.parametrize("protein", ["tr|A9EY18|A9EY18_SORC5", b"tr|A9EY18|A9EY18_SORC5"])
+def test_a_legacy_group_map_written_as_the_consensusxml_spells_its_proteins_resolves_groups(protein):
+    """The public entry point takes an accession -> membership dict and group metadata keyed by the
+    ``db|ACC|NAME`` accessions of the consensusXML, as the views write its proteins by ``ACC``, and as the
+    bytes pyOpenMS gives for the members of its groups."""
+    source = Path(__file__).parents[1] / "examples" / "openms_topp" / "ProteomicsLFQ_1_out.consensusXML"
+    rows = consensus_features_to_records(str(source), group_map={protein: (protein,)}, group_meta={(protein,): (0.01, ["GENEA"])})
+    fields = ["anchor_protein", "pg_accessions", "unique", "is_group_unique", "pg_global_qvalue", "gg_names"]
+    row = next(row for row in rows if row["sequence"] == "DGDIEAEISR")
+    assert {name: row[name] for name in fields} == {
+        "anchor_protein": "A9EY18",
+        "pg_accessions": [{"accession": "A9EY18", "start": None, "end": None, "pre": None, "post": None}],
+        "unique": True,
+        "is_group_unique": True,
+        "pg_global_qvalue": 0.01,
+        "gg_names": ["GENEA"],
+    }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ((("P02768",), (0.034, ["ALB"])), (("sp|P02768|ALBU_HUMAN",), (0.001, None)), (0.001, ["ALB"])),
+        ((("P02768",), (float("nan"), ["ALB"])), (("sp|P02768|ALBU_HUMAN",), (0.001, None)), (0.001, ["ALB"])),
+        ((("P02768",), (float("nan"), None)), (("sp|P02768|ALBU_HUMAN",), (float("nan"), None)), (None, None)),
+        ((("sp|P02768|ALBU_HUMAN", "sp|Q12345|ABC_YEAST"), (0.034, None)), (("Q12345", "P02768"), (0.001, None)), (0.001, None)),
+    ],
+    ids=["two-spellings", "nan-and-qvalue", "all-nan", "member-order"],
+)
+def test_legacy_metadata_of_one_group_merges_as_pg(first, second, expected, reverse):
+    """Legacy groups that are one group by their proteins keep, under the group the index resolves, the best q-value
+    (NaN being none) and the genes one of them names, in either order, as the pg view merges the hits of one protein."""
+    from qpx.converters.openms_consensus.protein_groups import ProteinGroupIndex, canonical_members
+
+    items = [second, first] if reverse else [first, second]
+    index, meta = ProteinGroupIndex.from_legacy({group[0]: group for group, _ in items}, dict(items))
+    assert meta[index.resolve(set(canonical_members(first[0])))] == expected

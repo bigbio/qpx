@@ -14,7 +14,7 @@ A standardized format and toolkit for mass spectrometry proteomics data
 QPX is a comprehensive ecosystem for proteomics data that provides:
 
 - **Standardized Data Format**: Parquet-based format for efficient storage and processing of proteomics data
-- **Universal Converter**: Convert data from OpenMS, MaxQuant, DIA-NN, Spectronaut, FragPipe, Proteome Discoverer, CPTAC CDAP, mzIdentML and TopPIC
+- **Universal Converter**: Convert data from OpenMS, MaxQuant, DIA-NN, Spectronaut, FragPipe, Proteome Discoverer, CPTAC CDAP, mzIdentML, andes and TopPIC
 - **Complete Toolkit**: Process, analyze, visualize, and share your proteomics results
 - **Python API & CLI**: Flexible tools for both programmatic and command-line usage
 

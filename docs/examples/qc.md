@@ -37,10 +37,11 @@ if ds.feature is not None and ds.feature.count() > 0:
     report_lines.append(f"  Total features: {ds.feature.count():,}")
     report_lines.append("")
 
-# Protein group statistics
+# Protein group statistics: a group has one pg row per label and quantification unit
 if ds.pg is not None and ds.pg.count() > 0:
+    n_groups = ds.sql("SELECT count(DISTINCT list_sort(pg_accessions)) FROM pg").fetchone()[0]
     report_lines.append("Protein Group Statistics:")
-    report_lines.append(f"  Total protein groups: {ds.pg.count():,}")
+    report_lines.append(f"  Protein groups: {n_groups:,} ({ds.pg.count():,} pg rows)")
     report_lines.append("")
 
 report_text = "\n".join(report_lines)
@@ -52,21 +53,14 @@ print(report_text)
 #   https://bigbio.github.io/qpx/guide/visualize/
 
 if ds.feature is not None and ds.feature.count() > 0:
-    feature_df = ds.feature.to_df()
-
     # Explode nested intensities (list<struct{label, intensity}>)
     # into a long-form DataFrame suitable for plotting.
     import numpy as np
 
-    rows = []
-    for _, row in feature_df.iterrows():
-        for entry in row.get("intensities") or []:
-            if entry["intensity"] and entry["intensity"] > 0:
-                rows.append({"label": entry["label"], "intensity": entry["intensity"]})
-    if rows:
-        import pandas as pd
-
-        int_df = pd.DataFrame(rows)
+    int_df = ds.sql(
+        "SELECT i.label, i.intensity FROM feature, UNNEST(intensities) AS t(i) WHERE i.intensity > 0"
+    ).to_df()
+    if len(int_df):
         int_df["log10_intensity"] = np.log10(int_df["intensity"])
 
         fig, ax = plt.subplots(figsize=(12, 6))

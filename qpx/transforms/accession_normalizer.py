@@ -13,6 +13,7 @@ import contextlib
 import logging
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +32,14 @@ logger = logging.getLogger(__name__)
 _SCALAR_ACCESSION_COLUMNS = ("anchor_protein", "protein_accession", "accession", "family")
 # List column -> the struct field holding the protein (a list<string> column uses its values).
 # sequence_edits[].accession is a variant id, not a protein, so it is left alone.
-_LIST_ACCESSION_COLUMNS = {"pg_accessions": "accession", "protein_accessions": "accession", "sequence_edits": "protein_accession"}
+_LIST_ACCESSION_COLUMNS = {
+    "pg_accessions": "accession",
+    "protein_accessions": "accession",
+    "partner_protein_accessions": "accession",
+    "sequence_edits": "protein_accession",
+    "pg_positions": "protein_accession",
+    "peptides": "protein_name",
+}
 # The top-down views are left out: `proteoform_composition.protein_accession` is part of its
 # identity, so rewriting it would invalidate `proteoform_id` and the prsm links; the
 # top-down converters already write bare accessions.
@@ -57,6 +65,24 @@ def to_bare(accession: str) -> str:
     P04114                         → P04114  (no-op)
     """
     return canonical_accession(accession)
+
+
+def with_accessions(row: dict, change: Callable[[str], str]) -> dict:
+    """The *row* of a view with *change* made to each accession in it."""
+
+    def changed(member, field: str):
+        if isinstance(member, str):
+            return change(member)
+        return {**member, field: change(member[field])} if member and member.get(field) else member
+
+    row = dict(row)
+    for column in _SCALAR_ACCESSION_COLUMNS:
+        if row.get(column):
+            row[column] = change(row[column])
+    for column, field in _LIST_ACCESSION_COLUMNS.items():
+        if row.get(column):
+            row[column] = [changed(member, field) for member in row[column]]
+    return row
 
 
 def normalize_parquet(parquet_path: Path, output_path: Path) -> dict:
@@ -124,14 +150,13 @@ def accession_view_files(dataset_dir: Path, prefix: str) -> list[Path]:
 
 
 def normalize_dataset_accessions(dataset_dir: Path, prefix: str) -> int:
-    """Strip every view of a dataset to bare accessions in place; returns the files rewritten or written bare.
+    """Strip the views a conversion wrote under *prefix* to bare accessions in place; returns the files rewritten or written bare.
 
     A file whose writer stored bare accessions (see :func:`written_bare`) has none left to change, so is not read.
+    A partitioned view in the folder is not the conversion's, and stays as it is.
     """
-    return sum(
-        f.resolve() in _wrote_bare or bool(normalize_parquet(f, f)["distinct_changed"])
-        for f in accession_view_files(dataset_dir, prefix)
-    )
+    views = (Path(dataset_dir) / f"{prefix}.{view}.parquet" for view in ACCESSION_VIEWS)
+    return sum(f.resolve() in _wrote_bare or bool(normalize_parquet(f, f)["distinct_changed"]) for f in views if f.is_file())
 
 
 @contextlib.contextmanager

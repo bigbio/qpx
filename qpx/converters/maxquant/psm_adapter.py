@@ -23,7 +23,7 @@ from qpx.converters.base import resolve_columns
 from qpx.converters.columnar import BatchColumns, by_distinct, entry_lists, floats, matrix, optional_int, scan_lists, taken
 from qpx.converters.localization import localize_modifications
 from qpx.converters.mappings import get_field_mappings
-from qpx.converters.maxquant.base_adapter import MaxQuantBaseAdapter
+from qpx.converters.maxquant.base_adapter import READ_RUN_TABLE, MaxQuantBaseAdapter
 from qpx.converters.maxquant.constants import (
     MQ_LABEL_LETTERS,
     LabelMods,
@@ -37,7 +37,7 @@ from qpx.converters.maxquant.silac import multiplet_labels
 from qpx.converters.ptm import from_proforma
 from qpx.converters.utils import mq_flag_to_bool
 from qpx.core.lazy_pandas import pd
-from qpx.core.sql import sql_build, validate_identifier
+from qpx.core.sql import literal_path, sql_build, validate_identifier
 from qpx.writers.psm import PsmWriter
 
 logger = logging.getLogger(__name__)
@@ -142,6 +142,7 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
             for c in self._conn.execute("SELECT column_name FROM information_schema.columns WHERE table_name='msms'").fetchall()
         }
         self._resolved = resolve_columns(_PSM_MAP, actual_cols)
+        self._require_identity_columns(msms_path, self._resolved)
         self._states = self._labeling_states(msms_path, actual_cols, sdrf_path)
         self._drop_duplicate_psms()
 
@@ -167,7 +168,7 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
         SILAC ``msms.txt`` has a ``Labeling state`` column; the labels of each
         state are in the ``summary.txt`` MaxQuant writes beside it.
         """
-        run_labels, experiment_type, _ = self._load_sdrf(sdrf_path)
+        run_labels, experiment_type, _ = self.load_sdrf(sdrf_path)
         if "Labeling state" not in columns:
             if experiment_type == "SILAC":
                 raise ValueError("The SDRF declares SILAC labels, but msms.txt has no Labeling state column")
@@ -201,12 +202,8 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
         self._spectral_data = spectral_data
         kept = f"lower(c) NOT IN ({unread})" + ("" if spectral_data else f" AND c NOT IN ({peaks})")
         self._conn.execute(
-            sql_build(
-                "CREATE TABLE msms AS SELECT COLUMNS(lambda c: $kept) "
-                "FROM read_csv_auto($1, header=true, auto_detect=true, delim='\t', null_padding=true)",
-                kept=kept,
-            ),
-            [path],
+            sql_build("CREATE TABLE msms AS SELECT COLUMNS(lambda c: $kept) FROM $table", kept=kept, table=READ_RUN_TABLE),
+            [literal_path(path)],
         )
         count = self._conn.execute("SELECT COUNT(*) FROM msms").fetchall()[0][0]
         self.logger.info(f"Loaded {count:,} MaxQuant PSM rows from msms.txt")
@@ -335,17 +332,8 @@ class MaxQuantPsmAdapter(MaxQuantBaseAdapter):
     def _psm_numbers(self, batch: pa.RecordBatch, calculated_mz: np.ndarray) -> dict[str, np.ndarray]:
         """The float fields of a batch's PSMs, NaN for a missing value."""
         r = self._resolved
-        mz = floats(batch, r.get("observed_mz", "m/z"))
-        error_ppm = floats(batch, r.get("mass_error_ppm", "Mass error [ppm]"))
-        # The mass error leaves the labels out, so it shifts the m/z of the peptidoform that carries them.
-        observed_mz = np.where(np.isnan(calculated_mz), mz, calculated_mz) + mz * error_ppm * 1e-6
-        with np.errstate(divide="ignore", invalid="ignore"):
-            # Both m/z values must be positive for the error to be measurable.
-            error = (observed_mz - calculated_mz) / calculated_mz * 1e6
         return {
-            "calculated_mz": calculated_mz,
-            "observed_mz": observed_mz,
-            "mass_error_ppm": np.where((calculated_mz > 0) & (observed_mz > 0), error, np.nan),
+            **self._mz_fields(batch, r, calculated_mz),
             "rt": floats(batch, r.get("rt", "Retention time")) * _SECONDS_PER_MINUTE,
             "posterior_error_probability": floats(batch, r.get("posterior_error_probability", "PEP")),
             "ion_mobility": floats(batch, "1/K0"),

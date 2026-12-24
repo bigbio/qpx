@@ -23,6 +23,11 @@ logger = logging.getLogger(__name__)
 _FETCH_ROWS = 500
 
 
+def ms2_info_files(folder: str | Path) -> list[Path]:
+    """The ``*_ms2_info.parquet`` files of *folder*, which the mz view is written from."""
+    return sorted(Path(folder).glob("*_ms2_info.parquet"))
+
+
 def _scan_numbers(con: duckdb.DuckDBPyConnection, path: Path) -> pd.DataFrame:
     """Distinct ``scan`` values of a stats table (``raw``) with their scan numbers (``scan``).
 
@@ -146,7 +151,7 @@ class DiannMzAdapter:
         Returns the number of unique feature-matched spectra written.
         """
         stats = Path(mzml_statistics_folder)
-        ms2_files = sorted(stats.glob("*_ms2_info.parquet"))
+        ms2_files = ms2_info_files(stats)
         if not ms2_files:
             raise FileNotFoundError(f"no *_ms2_info.parquet files in {mzml_statistics_folder}")
 

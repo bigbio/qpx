@@ -193,3 +193,64 @@ def test_the_site_view_gets_its_ontology_rows(tmp_path, in_place):
     assert {view for view, _ in terms} == {"psm", "site"}
     if not in_place:
         assert (dataset / "x.ontology.parquet").read_bytes() == source_ontology
+
+
+def test_features_of_equal_intensity_each_count_in_the_stoichiometry(tmp_path):
+    _feature_dataset(
+        tmp_path,
+        [
+            _feature("ASK", _PHOSPHO, 30.0, 10, 12, charge=2),
+            _feature("ASK", _PHOSPHO, 30.0, 10, 12, charge=3),
+            _feature("ASK", None, 40.0, 10, 12, charge=2),
+        ],
+    )
+
+    assert _derive(tmp_path, "Phospho").exit_code == 0
+    [row] = pq.read_table(tmp_path / "x.site.parquet").to_pylist()
+    assert row["intensity"] == 60.0
+    assert row["stoichiometry"] == pytest.approx(0.6)
+
+
+def test_a_protein_n_term_after_methionine_removal_is_covered_by_the_peptides_from_residue_two(tmp_path):
+    acetyl = [{"name": "Acetyl", "accession": "UNIMOD:1", "positions": [{"position": 0, "amino_acid": "N-term", "scores": None}]}]
+    _feature_dataset(tmp_path, [_feature("ASK", acetyl, 20.0, 2, 4), _feature("ASK", None, 80.0, 2, 4)])
+
+    assert _derive(tmp_path, "Acetyl").exit_code == 0
+    [row] = pq.read_table(tmp_path / "x.site.parquet").to_pylist()
+    assert (row["position"], row["intensity"]) == (0, 20.0)
+    assert row["stoichiometry"] == pytest.approx(0.2)
+
+
+def test_a_feature_matching_the_protein_twice_counts_once_at_a_site(tmp_path):
+    """SSSSSSS matches ASSSSSSSS at 2-8 and 3-9, both covering S3, where it counts once: (20 + 5) / (20 + 80 + 5).
+
+    Phosphorylated at its residues 2 and 3, it places S4 from both matches, also once.
+    """
+    twice = [{"protein_accession": "P1", "start": 2, "end": 8}, {"protein_accession": "P1", "start": 3, "end": 9}]
+
+    def phospho(*positions):
+        return [{**_PHOSPHO[0], "positions": [{**_PHOSPHO[0]["positions"][0], "position": p} for p in positions]}]
+
+    _feature_dataset(
+        tmp_path,
+        [
+            _feature("ASSSSSSS", phospho(3), 20.0, 1, 8),
+            {**_feature("SSSSSSS", None, 80.0, 2, 8), "pg_positions": twice},
+            {**_feature("SSSSSSS", phospho(2, 3), 5.0, 2, 8, charge=3), "pg_positions": twice},
+        ],
+    )
+
+    assert _derive(tmp_path, "Phospho").exit_code == 0
+    rows = {row["position"]: row for row in pq.read_table(tmp_path / "x.site.parquet").to_pylist()}
+    assert rows[3]["stoichiometry"] == pytest.approx(25 / 105)
+    assert rows[4]["intensity"] == 5.0
+
+
+def test_no_feature_placing_the_modification_is_said(tmp_path):
+    _feature_dataset(tmp_path, [_feature("ASK", None, 40.0, 10, 12)])
+
+    result = _derive(tmp_path, "Phospho")
+
+    assert result.exit_code != 0
+    assert "No feature places" in result.output
+    assert not (tmp_path / "x.site.parquet").exists()

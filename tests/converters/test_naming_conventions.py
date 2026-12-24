@@ -7,8 +7,8 @@ import pytest
 
 from qpx.converters.cdap.base_adapter import CdapBaseAdapter
 from qpx.converters.channel_labels import normalize_label, plex_for_columns
-from qpx.converters.diann.base_adapter import decoy_protein_group_sql, run_name_sql
-from qpx.converters.diann.pg_adapter import _EXT_RE
+from qpx.converters.diann.base_adapter import decoy_protein_group_sql
+from qpx.converters.diann.pg_adapter import DiannPgAdapter
 from qpx.converters.ptm import from_proforma
 from qpx.core.files import run_file_stem
 from qpx.pdc.metadata import _strip_raw_extension
@@ -20,12 +20,37 @@ from qpx.transforms.accession_normalizer import normalize_parquet, to_bare
     ["run.raw", "run.RAW", "run.mzML", "run.mzml.gz", "run.d", "run.d.zip", "run.wiff", "run.wiff2", "run.htrms", "run.mgf"],
 )
 def test_every_converter_stems_a_run_file_alike(name):
-    con = duckdb.connect()
     assert run_file_stem(name) == "run"
     assert CdapBaseAdapter.strip_run_extension(name) == "run"
     assert _strip_raw_extension(name) == "run"
-    assert _EXT_RE.sub("", name) == "run"
-    assert con.execute(f"SELECT {run_name_sql(repr(name))}").fetchone()[0] == "run"
+    with DiannPgAdapter() as adapter:
+        adapter._define_run_name([name], None)
+        assert adapter._conn.execute("SELECT run_name(?)", [name]).fetchone() == ("run",)
+
+
+@pytest.mark.parametrize(
+    ("reported", "names"),
+    [
+        (["X", "X.raw"], ["X", "X.raw"]),
+        (["X.raw", "Y.raw"], ["X.raw", "Y"]),
+        (["X", "X.raw", "Y.raw"], ["X", "X.raw", "Y"]),
+        (["O'Brien.DIA", "Y.raw"], ["O'Brien.DIA", "Y"]),
+        (["O'Brien.DIA.raw", "Y"], ["O'Brien.DIA", "Y"]),
+    ],
+)
+def test_a_run_that_the_sdrf_has_keeps_its_name(tmp_path, reported, names):
+    """X.raw is the run of X.raw.raw, whatever other runs the SDRF lacks; Y.raw, of DIA-NN's copy Y.raw.dia, is the run Y."""
+    sdrf = tmp_path / "x.sdrf.tsv"
+    files = ("X.raw", "X.raw.raw", "Y.raw", "O'Brien.DIA.raw")
+    sdrf.write_text("source name\tcomment[data file]\n" + "".join(f"S\t{file}\n" for file in files))
+    with DiannPgAdapter() as adapter:
+        assert adapter._define_run_name(reported, str(sdrf)) == dict(zip(reported, names))
+
+
+def test_two_runs_of_a_report_are_not_given_one_name():
+    """Without an SDRF that has both, X.raw may be the run of X.raw.raw."""
+    with DiannPgAdapter() as adapter, pytest.raises(ValueError, match="no data file .* apart: X$"):
+        adapter._define_run_name(["X", "X.raw", "Y.raw"], None)
 
 
 def test_diann_decoy_group_carries_bare_accessions():

@@ -57,7 +57,8 @@ class FragPipeConverter(BaseOrchestrator):
         if self._channels:
             if not psm_file:
                 raise ValueError("The annotation of a plex needs psm.tsv, whose spectrum ids name the plex's raw runs")
-            experiment_to_runs = {prefix: plex_runs(str(psm_file))}
+            # As files, whose extension is taken off: the spectrum ids name the run of X.raw.raw X.raw.
+            experiment_to_runs = {prefix: [f"{run}.raw" for run in plex_runs(str(psm_file))]}
 
         ontology_entries: list[dict] = []
 

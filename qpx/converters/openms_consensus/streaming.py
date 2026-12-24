@@ -459,6 +459,8 @@ _PROTEIN_HEADER_EVENTS = {
     ("end", "ProteinHit"),
     ("end", "ProteinIdentification"),
 }
+# The protein identifications precede the unassigned PSMs, the map list and the consensus elements.
+PROTEIN_HEADER_END = ("UnassignedPeptideIdentification", "mapList", "consensusElementList")
 
 
 class StreamingConsensusMap:
@@ -469,17 +471,18 @@ class StreamingConsensusMap:
     ``__iter__`` and ``getUnassignedPeptideIdentifications`` re-stream the file.
     """
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, proteins_only: bool = False):
+        """*proteins_only* reads the protein identifications alone, without the map columns that follow them."""
         self._path = str(path)
         self._headers: dict[int, _ColHeader] = {}
         self._prots: list[_ProteinIdentification] = []
         self._enzyme: str = ""
         self._ph_to_acc: dict[str, str] = {}
-        self._parse_header()
+        self._parse_header(PROTEIN_HEADER_END if proteins_only else ("consensusElementList",))
 
     # -- header (proteins + maps), parsed once --------------------------------
 
-    def _parse_header(self) -> None:
+    def _parse_header(self, stop: tuple[str, ...]) -> None:
         header = _IdentificationHeader()
         for event, el in iterparse_xml(self._path, events=("start", "end")):
             tag = _localname(el.tag)
@@ -500,7 +503,7 @@ class StreamingConsensusMap:
                 self._parse_protein_header(event, el, header)
             elif (event, tag) == ("end", "dataProcessing"):
                 el.clear()
-            elif (event, tag) == ("start", "consensusElementList"):
+            elif event == "start" and tag in stop:
                 break  # header done; the bulk element list follows
             if event == "end" and tag in ("consensusElement", "UnassignedPeptideIdentification"):
                 el.clear()  # never accumulate the bulk while scanning the header

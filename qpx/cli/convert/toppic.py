@@ -8,8 +8,10 @@ from pathlib import Path
 import click
 
 from qpx.cli.resources import convert_resource_options
+from qpx.core.constants import PROTEOFORM_COMPOSITION, PRSM, RUN
 
 from .options import _dataset_metadata_options, _max_cpus_option, _max_memory_option, _output_folder_option, _verbose_option
+from .output import _conversion_folder
 from .postprocess import _finish_conversion
 
 
@@ -94,18 +96,18 @@ def convert_toppic_cmd(**kwargs):
 
     from qpx.converters.toppic.converter import ToppicConverter
 
-    converter = ToppicConverter()
-    converter.convert(
-        prsm_path=prsm_path,
-        output_folder=output_folder,
-        output_prefix=output_prefix,
-        proteoform_path=proteoform_path,
-        run_file_name=run_file_name,
-        max_qvalue=max_qvalue,
-        mzml_dir=mzml_dir,
-        project_accession=project_accession,
-    )
-
-    _finish_conversion(output_folder, output_prefix, project_accession, metadata)
+    views = dict.fromkeys((PRSM, PROTEOFORM_COMPOSITION, RUN), True)
+    with _conversion_folder(output_folder, output_prefix, views, metadata) as folder:
+        ToppicConverter().convert(
+            prsm_path=prsm_path,
+            output_folder=folder,
+            output_prefix=output_prefix,
+            proteoform_path=proteoform_path,
+            run_file_name=run_file_name,
+            max_qvalue=max_qvalue,
+            mzml_dir=mzml_dir,
+            project_accession=project_accession,
+        )
+        _finish_conversion(folder, output_prefix, project_accession, metadata)
 
     click.echo(f"TopPIC conversion complete. Output: {output_folder}")

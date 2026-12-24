@@ -1158,6 +1158,27 @@ def test_diann_hybrid_prm_run_without_ms_info_is_dropped_but_still_named_for_the
     assert missing.endswith(": run_A-PRM")
 
 
+@pytest.mark.parametrize("own", [{"13": 1300, "3": 300}, {"a": 1, "a_ms_info": 2}])
+def test_diann_run_takes_its_own_ms_info(tmp_path, own):
+    """Run 3 takes no scan of run 13, whose MS-info file name ends with the name of its own, nor run a of a_ms_info."""
+    from qpx.converters.diann.feature_adapter import DiannFeatureAdapter
+
+    quantified, _ = _two_precursor_report_rows()
+    report_path = tmp_path / "report.tsv"
+    pd.DataFrame([{**quantified, "Run": run, "RT": 10.0} for run in own]).to_csv(report_path, sep="\t", index=False)
+    ms_info_dir = tmp_path / "ms_info"
+    ms_info_dir.mkdir()
+    for run, scan in own.items():
+        pd.DataFrame({"rt": [600.0], "scan": [str(scan)], "precursor_mz": [500.0]}).to_parquet(
+            ms_info_dir / f"{run}_ms_info.parquet", index=False
+        )
+    output_path = tmp_path / "out.feature.parquet"
+    with DiannFeatureAdapter() as adapter:
+        adapter.convert(diann_report=str(report_path), output_path=str(output_path), mzml_info_folder=str(ms_info_dir))
+    scans = {row["run_file_name"]: row["scan"] for row in pq.read_table(output_path).to_pylist()}
+    assert scans == {run: [scan] for run, scan in own.items()}
+
+
 def test_diann_feature_warns_on_runs_missing_ms_info(tmp_path, caplog):
     """A report Run without a matching *_ms_info.parquet must be warned about.
 
@@ -1247,6 +1268,95 @@ class TestDiaNNOntologyConversion:
         assert entries[0]["ontology_accession"] is None
         assert entries[0]["source_column_name"] == "Q.Value"
         assert entries[0]["source_tool"] == "DIA-NN"
+
+    def test_copied_scores_and_intensities_name_their_report_column(self, converted_output):
+        """A score or additional intensity copied from a report column names it; a field QPX derives names none."""
+        table = pq.read_table(str(converted_output / "diann_test.ontology.parquet"))
+        rows = {(row["view"], row["field_name"]): row for row in table.to_pylist()}
+        expected = {
+            ("feature", "diann_cscore"): "CScore",
+            ("feature", "diann_lib_pg_qvalue"): "Lib.PG.Q.Value",
+            ("feature", "pg_maxlfq"): "PG.MaxLFQ",
+            ("pg", "maxlfq"): "PG.MaxLFQ",
+            ("pg", "normalize_intensity"): "PG.Normalised",
+            ("pg", "genes_maxlfq"): "Genes.MaxLFQ",
+            ("pg", "genes_quantity"): "Genes.Quantity",
+            ("pg", "protein_qvalue"): "Protein.Q.Value",
+        }
+        assert {key: (rows[key]["source_column_name"], rows[key]["source_tool"]) for key in expected} == {
+            key: (column, "DIA-NN") for key, column in expected.items()
+        }
+        assert rows[("feature", "anchor_protein")]["source_column_name"] is None
+
+    @pytest.mark.parametrize(
+        ("report_run", "fallback_quantity", "expected_source"),
+        [
+            pytest.param(None, 10.0, (None, None), id="matrix-only-maxlfq"),
+            pytest.param("run_C", 10.0, (None, None), id="mixed-sources"),
+            pytest.param("run_A", 10.0, (None, None), id="matrix-in-second-batch"),
+            pytest.param("run_A", None, ("PG.MaxLFQ", "DIA-NN"), id="matrix-only-for-primary"),
+        ],
+    )
+    def test_maxlfq_source_column_with_pg_matrix(self, tmp_path, monkeypatch, report_run, fallback_quantity, expected_source):
+        """Only matrix values emitted as additional MaxLFQ clear the ontology source column."""
+        from click.testing import CliRunner
+
+        from qpx.cli.convert import convert
+
+        monkeypatch.setattr("qpx.converters.diann.converter.report_batch_rows", lambda _: 1)
+        report = tmp_path / "report.tsv"
+        rows = [
+            _diann_row(**{"Run": "run_B", "Modified.Sequence": "PEPTIDEK", "PG.Quantity": fallback_quantity, "PG.MaxLFQ": 0.0})
+        ]
+        if report_run is not None:
+            rows.append(
+                _diann_row(
+                    **{
+                        "Run": report_run,
+                        "Protein.Group": "P2",
+                        "Stripped.Sequence": "PEPTIDER",
+                        "Modified.Sequence": "PEPTIDER",
+                        "Precursor.Id": "PEPTIDER2",
+                        "PG.Quantity": 15.0,
+                        "PG.MaxLFQ": 35.0,
+                    }
+                )
+            )
+        pd.DataFrame(rows).to_csv(report, sep="\t", index=False)
+        matrix = tmp_path / "pg_matrix.tsv"
+        pd.DataFrame([{"Protein.Group": "P1", "Protein.Names": "N1", "Genes": "G1", "run_B": 20.0}]).to_csv(
+            matrix, sep="\t", index=False
+        )
+        out = tmp_path / "out"
+        result = CliRunner().invoke(
+            convert,
+            ["diann", "--report-path", str(report), "--pg-matrix-path", str(matrix), "--output-folder", str(out), "--no-mudata"],
+        )
+        assert result.exit_code == 0, result.output
+
+        pg = {row["anchor_protein"]: row for row in read_view_table(out / "diann.pg.parquet").to_pylist()}
+        assert pg["P1"]["intensity"] == (20.0 if fallback_quantity is None else fallback_quantity)
+        maxlfq = {
+            group: entry["intensity_value"]
+            for group, row in pg.items()
+            for channel in row["additional_intensities"] or []
+            for entry in channel["intensities"]
+            if entry["intensity_name"] == "maxlfq"
+        }
+        expected_maxlfq = {"P1": 20.0} if fallback_quantity is not None else {}
+        if report_run is not None:
+            expected_maxlfq["P2"] = 35.0
+        assert maxlfq == expected_maxlfq
+
+        features = {row["sequence"]: row for row in read_view_table(out / "diann.feature.parquet").to_pylist()}
+        assert features["PEPTIDEK"]["additional_intensities"] is None
+        ontology = {
+            (row["view"], row["field_name"]): (row["source_column_name"], row["source_tool"])
+            for row in pq.read_table(out / "diann.ontology.parquet").to_pylist()
+        }
+        if report_run is not None:
+            assert ontology["feature", "pg_maxlfq"] == ("PG.MaxLFQ", "DIA-NN")
+        assert ontology["pg", "maxlfq"] == expected_source
 
     def test_pg_qvalue_column_keeps_its_cv_term(self, converted_output):
         """PG.Q.Value is only the pg_qvalue column, and its row still names the PSI-MS term (#377)."""
@@ -1606,6 +1716,165 @@ def _diann_row(**overrides) -> dict:
     }
     row.update(overrides)
     return row
+
+
+def _group_unique_rows(q_c: float = 0.002) -> list[dict]:
+    """Four precursors: A;B maps to its group, A;B also to C's group, C alone, D also to E (in no group)."""
+    precursors = [
+        ("AAAK", "A;B", "A;B", 0.002),
+        ("BBBK", "A;B", "A;B;C", 0.002),
+        ("CCCK", "C", "C", q_c),
+        ("DDDK", "D", "D;E", 0.002),
+    ]
+    return [
+        _diann_row(
+            **{
+                "Stripped.Sequence": sequence,
+                "Modified.Sequence": sequence,
+                "Precursor.Id": f"{sequence}2",
+                "Protein.Group": group,
+                "Protein.Ids": ids,
+                "Q.Value": qvalue,
+            }
+        )
+        for sequence, group, ids, qvalue in precursors
+    ]
+
+
+def test_diann_pg_counts_modifications_declared_in_the_log(tmp_path):
+    """PG feature counts use the same modification masses as the feature view."""
+    from qpx.converters.diann.converter import DiaNNConverter
+
+    report = tmp_path / "report.tsv"
+    log = tmp_path / "report.log.txt"
+    log.write_text("--var-mod CustomPhos,79.966331,S\n", encoding="utf-8")
+    rows = [
+        _diann_row(
+            **{
+                "Modified.Sequence": f"PEPS({mod})TK",
+                "Stripped.Sequence": "PEPSTK",
+                "Precursor.Id": f"PEPS({mod})TK2",
+                "Protein.Ids": "P1",
+            }
+        )
+        for mod in ("UniMod:21", "CustomPhos")
+    ]
+    pd.DataFrame(rows).to_csv(report, sep="\t", index=False)
+
+    DiaNNConverter(report, diann_log=str(log)).convert_pg(output_folder=tmp_path, output_prefix="d")
+
+    [pg] = read_view_table(tmp_path / "d.pg.parquet").to_pylist()
+    assert pg["feature_counts"] == {"total_features": 1, "unique_features": 1}
+
+
+@pytest.mark.parametrize(
+    ("qvalue_threshold", "expected"),
+    [
+        (None, {"AAAK": True, "BBBK": False, "CCCK": True, "DDDK": True}),
+        # C's only precursor is filtered out, so C is no group of the converted rows.
+        (0.01, {"AAAK": True, "BBBK": True, "DDDK": True}),
+    ],
+)
+def test_diann_group_unique_against_the_groups_of_the_converted_rows(tmp_path, qvalue_threshold, expected):
+    """A precursor is specific to its group unless a protein of Protein.Ids is in another converted group."""
+    rows = _feature_rows_single_run(tmp_path, _group_unique_rows(q_c=0.5), qvalue_threshold=qvalue_threshold)
+    assert {row["sequence"]: row["is_group_unique"] for row in rows} == expected
+
+
+def test_diann_group_unique_counts_target_groups_and_is_null_for_decoys(tmp_path):
+    """Groups only decoys carry are DECOY_ groups, not targets' groups; a decoy itself has no flag."""
+
+    def row(sequence, group, ids, decoy):
+        return _diann_row(
+            **{
+                "Stripped.Sequence": sequence,
+                "Modified.Sequence": sequence,
+                "Precursor.Id": f"{sequence}2",
+                "Protein.Group": group,
+                "Protein.Ids": ids,
+                "Decoy": decoy,
+            }
+        )
+
+    rows = [row("YYYK", "Y", "Y;X", 0), row("XXXK", "X", "X", 1), row("BLANKK", " ", "Z", 0)]
+    flags = {r["sequence"]: (r["is_decoy"], r["is_group_unique"]) for r in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"YYYK": (False, True), "XXXK": (True, None), "BLANKK": (False, None)}
+
+
+def test_diann_groups_sharing_a_protein_are_not_group_unique(tmp_path):
+    """A;B and A;C share A, and the one-protein group D shares D with D;E: no precursor is specific to its group."""
+    precursors = [("AAAK", "A;B", "A;B"), ("CCCK", "A;C", "A;C"), ("DDDK", "D", "D"), ("EEEK", "D;E", "D;E")]
+    rows = [
+        _diann_row(
+            **{
+                "Stripped.Sequence": sequence,
+                "Modified.Sequence": sequence,
+                "Precursor.Id": f"{sequence}2",
+                "Protein.Group": group,
+                "Protein.Ids": ids,
+            }
+        )
+        for sequence, group, ids in precursors
+    ]
+    flags = {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"AAAK": (False, False), "CCCK": (False, False), "DDDK": (False, False), "EEEK": (False, False)}
+
+
+def _precursor_rows(precursors) -> list[dict]:
+    """A report row per (sequence, Protein.Group, Protein.Ids, Decoy)."""
+    return [
+        _diann_row(
+            **{
+                "Stripped.Sequence": sequence,
+                "Modified.Sequence": sequence,
+                "Precursor.Id": f"{sequence}2",
+                "Protein.Group": group,
+                "Protein.Ids": ids,
+                "Decoy": decoy,
+            }
+        )
+        for sequence, group, ids, decoy in precursors
+    ]
+
+
+def test_diann_spellings_of_one_group_are_one_group(tmp_path):
+    """A;C and C;A are the one group the pg view writes as [A, C], which shares no protein with D."""
+    rows = _precursor_rows([("AAAK", "A;C", "A;C", 0), ("CCCK", "C;A", "A;C", 0), ("DDDK", "D", "D", 0)])
+    flags = {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"AAAK": (False, True), "CCCK": (False, True), "DDDK": (True, True)}
+
+
+def test_diann_a_protein_protein_ids_lists_twice_counts_once(tmp_path):
+    """PXD041421 lists a keratin twice in Protein.Ids of 198 rows; it is one protein the peptide maps to."""
+    rows = _precursor_rows([("AAAK", "A", "A;A", 0)])
+    flags = {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"AAAK": (True, True)}
+
+
+def test_diann_target_groups_do_not_decide_a_decoys_unique(tmp_path):
+    """Target A is shared with A;C; a decoy of group A maps to its parent's proteins, so its unique is its own."""
+    rows = _precursor_rows([("AAAK", "A", "A", 0), ("CCCK", "A;C", "A;C", 0), ("XXXK", "A", "A", 1)])
+    flags = {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"AAAK": (False, False), "CCCK": (False, False), "XXXK": (True, None)}
+
+
+def test_diann_one_protein_group_another_group_shares_is_not_unique_without_protein_ids(tmp_path):
+    """Without Protein.Ids a peptide still maps to its group's protein, which A;C also holds.
+
+    D's group does not show what else DDDK maps to.
+    """
+    rows = [
+        {k: v for k, v in row.items() if k != "Protein.Ids"}
+        for row in _precursor_rows([("AAAK", "A", "A", 0), ("CCCK", "A;C", "A;C", 0), ("DDDK", "D", "D", 0)])
+    ]
+    flags = {row["sequence"]: (row["unique"], row["is_group_unique"]) for row in _feature_rows_single_run(tmp_path, rows)}
+    assert flags == {"AAAK": (False, False), "CCCK": (False, False), "DDDK": (None, None)}
+
+
+def test_diann_group_unique_is_null_for_disjoint_groups_without_protein_ids(tmp_path):
+    """Without Protein.Ids, disjoint protein groups leave group specificity unknown."""
+    rows = [{k: v for k, v in row.items() if k != "Protein.Ids"} for row in _group_unique_rows()]
+    assert {row["is_group_unique"] for row in _feature_rows_single_run(tmp_path, rows)} == {None}
 
 
 def test_diann_pg_flags_contaminants_like_the_openms_path(tmp_path):

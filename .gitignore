@@ -35,6 +35,7 @@ results*/
 !examples/psm/*.parquet
 !qpx/core/ontology/data/*.parquet
 !data/ontology/*.parquet
+!tests/examples/andes/*.parquet
 .hypothesis/
 
 # Log files

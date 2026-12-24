@@ -4,6 +4,7 @@ import logging
 
 from qpx.core.convert import QueryResult
 from qpx.core.data.base import BaseStructure
+from qpx.core.data.feature import pg_softlink
 from qpx.core.data.loader import load_schema
 from qpx.core.data.run import Run
 from qpx.core.query import _escape_sql_string
@@ -41,13 +42,15 @@ class PG(BaseStructure):
         return self.filter(f"list_contains(grouped_runs, '{_escape_sql_string(run_file_name)}')")
 
     def join(self, other: BaseStructure, on: str | None = None) -> "PG":
-        """Join PG rows to Run by expanding grouped_runs membership."""
+        """Join; without *on*, a run joins on grouped_runs membership and a feature on the feature->pg softlink."""
         if on is None and isinstance(other, Run):
             return self._join_list_membership(
                 other,
                 list_column="grouped_runs",
                 value_column="run_file_name",
             )
+        if on is None and other.view_name() == "feature":
+            return self._join_where(other, pg_softlink("b", "a"))
         return super().join(other, on=on)
 
     def targets_only(self) -> "PG":

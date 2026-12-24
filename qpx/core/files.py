@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import os
 import re
 from contextlib import closing
 from functools import partial
@@ -11,6 +12,8 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 from defusedxml.ElementTree import iterparse
+
+from qpx.core.lazy_pandas import pd
 
 try:
     # libyaml's parser, which PyYAML is usually built with, reads QPX's schemas ten times faster.
@@ -21,7 +24,8 @@ except ImportError:
 # Bruker ``.d`` directories are usually shipped archived (``run.d.zip``,
 # ``run.d.tar``, ``run.d.tar.gz``); DIA-NN reports the bare stem, so the archive
 # suffix must be stripped together with ``.d``.
-RUN_FILE_SUFFIX_PATTERN = r"(?i)\.(?:mzml(?:\.gz)?|mzxml|raw|d(?:\.(?:zip|tar(?:\.gz)?|tgz))?|wiff2?|htrms|mgf|dia)$"
+RUN_FILE_EXTENSION = r"\.(?:mzml(?:\.gz)?|mzxml|raw|d(?:\.(?:zip|tar(?:\.gz)?|tgz))?|wiff2?|htrms|mgf(?:\.gz)?|dia)"
+RUN_FILE_SUFFIX_PATTERN = rf"(?i){RUN_FILE_EXTENSION}$"
 _RUN_FILE_SUFFIX = re.compile(RUN_FILE_SUFFIX_PATTERN)
 
 # Common mzML file extensions to try
@@ -106,10 +110,24 @@ def mzml_acquisition_start(path: str | Path) -> str | None:
     return None
 
 
+def file_basename(value: str) -> str:
+    """The last part of a path, of Windows too."""
+    return PurePosixPath(str(value).strip().replace("\\", "/")).name
+
+
 def run_file_stem(value: str) -> str:
     """Return a run basename without its acquisition-file suffix."""
-    name = PurePosixPath(str(value).strip().replace("\\", "/")).name
-    return _RUN_FILE_SUFFIX.sub("", name)
+    return _RUN_FILE_SUFFIX.sub("", file_basename(value))
+
+
+def data_files(folder: str | Path, suffix: str) -> list[Path]:
+    """The files of a dataset that end in *suffix*, in order: those of its partitioned views too, but none in a hidden
+    folder, which holds what a command has not finished writing."""
+    found = []
+    for directory, folders, names in os.walk(folder):
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        found += [Path(directory, name) for name in names if name.endswith(suffix)]
+    return sorted(found)
 
 
 def sha256_file(path: str | Path) -> str:
@@ -124,3 +142,13 @@ def sha256_file(path: str | Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def read_sdrf(sdrf_file) -> pd.DataFrame:
+    """An SDRF as strings, with lower-case column names and the old ``comment[datafile]`` read as ``comment[data file]``."""
+    sdrf_table = pd.read_csv(sdrf_file, sep="\t", header=0, dtype=str, keep_default_na=False, na_values=[""])
+    sdrf_table.columns = sdrf_table.columns.str.strip().str.lower()
+    # An SDRF may keep the old column beside the current one.
+    if "comment[data file]" in sdrf_table.columns:
+        return sdrf_table
+    return sdrf_table.rename(columns={"comment[datafile]": "comment[data file]"})

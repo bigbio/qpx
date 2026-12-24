@@ -24,8 +24,9 @@ from pathlib import Path
 from qpx._version import __version__
 from qpx.converters.base import BaseConverter
 from qpx.converters.mzml_spectra import MzmlPeaks
-from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step
+from qpx.converters.orchestrator import BaseOrchestrator, build_provenance_step, newly_written_views, view_inodes
 from qpx.converters.toppic.reader import ProteoformAnnotation, ToppicPrsm, iter_prsms, parse_prsm
+from qpx.core.constants import PROTEOFORM_COMPOSITION, PRSM
 from qpx.core.data import ProteoformCompositionSchema
 from qpx.core.data.identity import derive_composite_id
 from qpx.core.engine import set_command_resources
@@ -296,22 +297,20 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
         _fit_to_limit(prsm_path, proteoform_path)
         output_folder = Path(output_folder)
         output_folder.mkdir(parents=True, exist_ok=True)
+        earlier = view_inodes(output_folder, output_prefix)
         peaks = MzmlPeaks(mzml_dir) if mzml_dir is not None else None
 
         from_reference = proteoform_path is not None
         clusters = _read_clusters(proteoform_path or prsm_path, run_file_name, max_qvalue, from_reference)
-        tool_version = (
-            self._write_prsms(
-                prsm_path, output_folder / f"{output_prefix}.prsm.parquet", clusters, run_file_name, max_qvalue, peaks
-            )
-            or __version__
-        )
+        prsm_view = output_folder / f"{output_prefix}.prsm.parquet"
+        tool_version = self._write_prsms(prsm_path, prsm_view, clusters, run_file_name, max_qvalue, peaks) or __version__
         if peaks is not None:
             peaks.clear()
         summaries = _summarize(clusters, from_reference)
         del clusters
         self._write_proteoforms(output_folder / f"{output_prefix}.proteoform_composition.parquet", summaries)
         self._write_runs(output_folder, output_prefix, summaries)
+        written = newly_written_views(output_folder, output_prefix, earlier)
 
         provenance = [
             build_provenance_step(
@@ -323,19 +322,12 @@ class ToppicConverter(BaseConverter, BaseOrchestrator):
                     {"key": "prsm_file", "value": str(prsm_path)},
                     *([{"key": "proteoform_file", "value": str(proteoform_path)}] if proteoform_path is not None else []),
                 ],
-                output_views=["prsm", "proteoform_composition"],
+                output_views=[view for view in (PRSM, PROTEOFORM_COMPOSITION) if view in written],
                 step_order=1,
             )
         ]
         self._write_provenance(output_folder, output_prefix, provenance)
-        self._write_dataset(
-            output_folder,
-            output_prefix,
-            project_accession,
-            software_name="toppic",
-            software_version=tool_version,
-            provenance_records=provenance,
-        )
+        self._write_dataset(output_folder, output_prefix, project_accession, provenance_records=provenance)
         return output_folder
 
     @staticmethod

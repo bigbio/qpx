@@ -24,8 +24,9 @@ from qpx.converters.openms_consensus.conversion import (
     _convert_streaming,
     _OutputConfig,
 )
+from qpx.converters.openms_consensus.pg_adapter import dataset_proteins
 from qpx.converters.openms_consensus.provenance import _build_provenance
-from qpx.converters.orchestrator import BaseOrchestrator
+from qpx.converters.orchestrator import BaseOrchestrator, newly_written_views, view_inodes
 from qpx.core.constants import DATASET, FEATURE, ONTOLOGY, PG, PROVENANCE, PSM, RUN, SAMPLE
 from qpx.core.engine import set_command_resources
 from qpx.core.files import decompressed_sizes
@@ -112,6 +113,11 @@ def _choose_reader(paths: list[str], streaming: Optional[bool]) -> bool:
     return use_stream
 
 
+def default_structures(sdrf_path) -> tuple[str, ...]:
+    """The views a conversion writes unless told which: those of the sample metadata need the SDRF."""
+    return _STRUCTURE_ALL if sdrf_path else (FEATURE, PSM, PG)
+
+
 def _validate_structures(structures: tuple[str, ...], sdrf_path: Optional[str]) -> None:
     """Reject unknown structure names and run/sample requested without an SDRF."""
     unknown = [s for s in structures if s not in _STRUCTURE_ALL]
@@ -142,9 +148,10 @@ def _write_sdrf_metadata(
 ) -> tuple[dict[str, Path], list[dict]]:
     """Write the requested SDRF-backed run/sample structures.
 
-    Returns ``(paths, run_ontology_entries)`` — the latter collected from the
-    same ``SdrfConverter`` instance (its parse state populates the run ontology),
-    so callers need not re-parse the SDRF.
+    Returns ``(paths, run_ontology_entries)`` — the paths of those written, none for an
+    SDRF without a row, and the entries collected from the same ``SdrfConverter``
+    instance (its parse state populates the run ontology), so callers need not
+    re-parse the SDRF.
     """
     metadata = requested.intersection({"run", "sample"})
     if not metadata:
@@ -156,6 +163,7 @@ def _write_sdrf_metadata(
         "sample": output_folder / f"{output_prefix}.sample.parquet",
         "run": output_folder / f"{output_prefix}.run.parquet",
     }
+    earlier = view_inodes(output_folder, output_prefix)
     with SdrfConverter() as sdrf_converter:
         sdrf_converter.convert(
             sdrf_path=sdrf_path,
@@ -163,7 +171,7 @@ def _write_sdrf_metadata(
             run_output=str(paths["run"]) if "run" in metadata else None,
         )
         run_ontology = list(sdrf_converter.run_ontology_entries())
-    return {name: paths[name] for name in metadata}, run_ontology
+    return {name: paths[name] for name in newly_written_views(output_folder, output_prefix, earlier)}, run_ontology
 
 
 def _remove_orphaned_metadata(output_folder: Path, output_prefix: str) -> None:
@@ -238,7 +246,7 @@ class OpenMSConsensusConverter(BaseOrchestrator):  # pylint: disable=too-few-pub
         ``project_accession`` (e.g. ``PXD001819``) is stamped into dataset.parquet.
         """
         if structures is None:
-            structures = _STRUCTURE_ALL if sdrf_path else ("feature", "psm", "pg")
+            structures = default_structures(sdrf_path)
         _validate_structures(structures, sdrf_path)
         consensusxml_paths = _as_paths(consensusxml_path)
         requested = set(structures)
@@ -247,7 +255,10 @@ class OpenMSConsensusConverter(BaseOrchestrator):  # pylint: disable=too-few-pub
         out.mkdir(parents=True, exist_ok=True)
         written: dict[str, Path] = {}
 
-        config = _ConversionConfig(_OutputConfig(out, output_prefix, creator), structures, sdrf_path, include_unassigned_psms)
+        dataset = dataset_proteins(consensusxml_paths) if "feature" in requested else None
+        config = _ConversionConfig(
+            _OutputConfig(out, output_prefix, creator), structures, sdrf_path, include_unassigned_psms, dataset
+        )
 
         if {"feature", "psm", "pg"}.intersection(structures):
             use_stream = _choose_reader(consensusxml_paths, streaming)
@@ -307,9 +318,11 @@ class OpenMSConsensusConverter(BaseOrchestrator):  # pylint: disable=too-few-pub
                 continue
             if names:
                 ontology_entries.extend(score_ontology_entries(names, view=view))  # noqa: PERF401
-        self._write_ontology(out, output_prefix, ontology_entries)
+        ontology = self._write_ontology(out, output_prefix, ontology_entries)
 
         structures = sorted(requested.intersection(written, {PSM, FEATURE, PG, RUN, SAMPLE}))
+        if ontology is not None:
+            structures.append(ONTOLOGY)
         provenance_records, software_name, software_version = _build_provenance(structures, consensusxml_paths)
         self._write_provenance(out, output_prefix, provenance_records)
         # No provenance_records here: a None version would take the first step's version (the search engine).

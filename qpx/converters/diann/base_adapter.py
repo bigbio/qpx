@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import tempfile
+from abc import ABC
 from functools import cache
 from typing import Iterator
 
@@ -21,9 +22,9 @@ import pyarrow.parquet as pq
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import normalize_label, read_sdrf_labels
 from qpx.core.engine import TempFile, memory_limit_bytes, set_command_resources
-from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
 from qpx.core.lazy_pandas import pd
 from qpx.core.memory import DUCKDB_FLOOR, MemoryLimit, active_limit, megabytes
+from qpx.core.query import _escape_sql_string
 from qpx.core.sql import escape_path, sql_build, validate_identifier
 from qpx.writers.parallel_parquet import parquet_writer
 
@@ -99,7 +100,8 @@ _GROUP_COPY_BYTES_PER_BYTE = 2
 # 1.2 GiB on four threads, 2.4 s and 2.8 GiB on 24).
 _GZIP_COPY_THREADS = 4
 
-# Raw-file extensions stripped from a report ``Run`` to give ``run_file_name``.
+# Names, text even when every value of a column is digits (runs 13 and 3, a custom FASTA's numeric ids).
+_TEXT_COLUMNS = ("Run", "Protein.Group", "Protein.Ids", "Protein.Names", "Genes")
 
 
 def copy_report(conn: duckdb.DuckDBPyConnection, path: str, by_column: bool = False) -> TempFile | None:
@@ -139,12 +141,18 @@ def _copy_tsv(conn: duckdb.DuckDBPyConnection, path: str, copy: str) -> None:
     if capped:
         conn.execute(sql_build("SET threads=$val", val=str(_GZIP_COPY_THREADS)))
     try:
+        source = sql_build(
+            "read_csv_auto('$path', delim='\t', header=true, auto_detect=true, null_padding=true", path=escape_path(path)
+        )
+        columns = {row[0] for row in conn.execute(sql_build("DESCRIBE SELECT * FROM $source)", source=source)).fetchall()}
+        text = [f"'{column}': 'VARCHAR'" for column in _TEXT_COLUMNS if column in columns]
+        if text:
+            source += f", types={{{', '.join(text)}}}"
         conn.execute(
             sql_build(
-                "COPY (SELECT * FROM read_csv_auto('$path', delim='\t', header=true, auto_detect=true, "
-                "null_padding=true)) TO '$copy' (FORMAT parquet, PRESERVE_ORDER true)",
-                path=escape_path(path),
-                copy=escape_path(copy),
+                "COPY (SELECT * FROM $source)) TO '$copy' (FORMAT parquet, PRESERVE_ORDER true)",
+                source=source,
+                copy=_escape_sql_string(copy),
             )
         )
     finally:
@@ -323,11 +331,6 @@ def fit_to_limit(report: str, limit: MemoryLimit, matrix_bytes: int = 0) -> tupl
     return f"{low}B", threads, by_column
 
 
-def run_name_sql(run_expr: str) -> str:
-    """SQL for a report ``Run`` value without its raw-file extension."""
-    return f"regexp_replace(CAST({run_expr} AS VARCHAR), '{RUN_FILE_SUFFIX_PATTERN}', '')"
-
-
 def decoy_protein_group_sql(pg_expr: str, decoy_expr: str) -> str:
     """SQL for a report row's ``;``-separated protein group, ``DECOY_``-prefixed on decoy rows.
 
@@ -398,7 +401,7 @@ def _channel_label_rows(raw_channels: list[object], declared_labels: set[str] | 
     return rows
 
 
-class DiaNNBaseAdapter(BaseConverter):
+class DiaNNBaseAdapter(BaseConverter, ABC):
     """Base adapter with DIA-NN-specific loading utilities.
 
     Subclasses inherit ``_load_diann_report()`` so the logic is defined
@@ -408,8 +411,8 @@ class DiaNNBaseAdapter(BaseConverter):
     # Temporary copy of the report (see copy_report), removed on close.
     _report_copy: TempFile | None = None
 
-    def _load_diann_report(self, path: str) -> None:
-        """Expose a DIA-NN report to DuckDB as the ``report`` view.
+    def _load_diann_report(self, path: str, sdrf_path: str | None) -> dict[str, str]:
+        """Expose a DIA-NN report to DuckDB as the ``report`` view, and return the run name of each of its ``Run`` values.
 
         The view reads the report, or the copy that :func:`copy_report` makes of a
         report DuckDB would scan slowly, removed when the adapter closes. It numbers
@@ -419,15 +422,17 @@ class DiaNNBaseAdapter(BaseConverter):
         """
         if self._table_exists("report"):
             self.logger.debug("report already loaded -- skipping reload")
-            return
-        self._report_copy = copy_report(self._conn, path, by_column=active_limit() is not None)
-        self._conn.execute(
-            sql_build(
-                "CREATE VIEW report AS SELECT * FROM read_parquet('$path', file_row_number=true)",
-                path=escape_path(self._report_copy.path if self._report_copy else path),
+        else:
+            self._report_copy = copy_report(self._conn, path, by_column=active_limit() is not None)
+            self._conn.execute(
+                sql_build(
+                    "CREATE VIEW report AS SELECT * FROM read_parquet('$path', file_row_number=true)",
+                    path=escape_path(self._report_copy.path if self._report_copy else path),
+                )
             )
-        )
-        self.logger.info("DIA-NN report view created")
+            self.logger.info("DIA-NN report view created")
+        runs = [run for (run,) in self._conn.execute("SELECT DISTINCT Run FROM report ORDER BY Run").fetchall()]
+        return self._define_run_name(runs, sdrf_path)
 
     def close(self):
         """Close the connection and remove the temporary copy of the report."""

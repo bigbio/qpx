@@ -152,7 +152,7 @@ mzIdentML 1.3 is the reference for what a crosslinking result contains; QPX keep
 | `psm.qvalue` of a CSM | `MS:1003337` (an FDR, see below) |
 | `peptide_pair_qvalue` | `MS:1003338` (an FDR, see below); passes threshold `MS:1003339` |
 | `psm.residue_pair_ids` | `MS:1003344` (residue-pair ref) |
-| `residue_pair_qvalue` | `MS:1002677` (an FDR, see below), passes threshold `MS:1003340`: encoded strings (`ID.a\|b:position:score:pass`) on ordinary protein groups |
+| `residue_pair_qvalue` | `MS:1002677` (an FDR, see below), passes threshold `MS:1003340`: encoded strings (<code>ID.a&#124;b:position:score:pass</code>) on ordinary protein groups |
 | `protein_pair_qvalue` | `MS:1002676` (an FDR, see below), passes threshold `MS:1003341`, encoded the same way; self pairs included |
 | `crosslink_protein_class` | `MS:1003343`: self and heteromeric estimated apart |
 | `run.modification_parameters` | `SearchModification` with donor/acceptor terms, XLMOD accession, `MS:1003390` |

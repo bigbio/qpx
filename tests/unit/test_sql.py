@@ -78,7 +78,7 @@ class TestValidateTable:
 
 
 class TestEscapePath:
-    """escape_path: single-quote escaping for SQL string literals."""
+    """escape_path: the path of one file, as a SQL string literal."""
 
     def test_no_quotes(self):
         assert escape_path("/data/file.parquet") == "/data/file.parquet"
@@ -91,6 +91,10 @@ class TestEscapePath:
 
     def test_backslash_path(self):
         assert escape_path("D:\\data\\file.parquet") == "D:\\data\\file.parquet"
+
+    def test_glob_characters_stand_for_themselves(self):
+        """DuckDB takes a path with them for a glob: "run [1]" would read "run 1"."""
+        assert escape_path("run [1]/what?*.parquet") == "run [[]1]/what[?][*].parquet"
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Callable, Optional, Union
 
-from qpx.core.files import run_file_stem
+from qpx.core.files import read_sdrf, run_file_stem
 from qpx.core.lazy_pandas import pd
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,11 @@ _UNIMOD_ACCESSION = re.compile(r"(?i)UNIMOD:(\d+)")
 
 def validate_sdrf_data_files(sdrf_table: pd.DataFrame) -> None:
     """Require a non-empty ``comment[data file]`` value in every SDRF row."""
-    column = "comment[data file]"
+    require_sdrf_values(sdrf_table, "comment[data file]")
+
+
+def require_sdrf_values(sdrf_table: pd.DataFrame, column: str) -> None:
+    """Require *column* with a non-empty value in every SDRF row."""
     if column not in sdrf_table.columns:
         raise ValueError(f"SDRF is missing required column '{column}'")
 
@@ -147,16 +151,7 @@ class SDRFHandler:
         :param sdrf_file: SDRF file
         """
         try:
-            sdrf_table = pd.read_csv(sdrf_file, sep="\t", header=0, dtype=str, keep_default_na=False, na_values=[""])
-            sdrf_table.columns = sdrf_table.columns.str.lower()
-            # Normalize common SDRF column name variants
-            col_renames = {}
-            for col in sdrf_table.columns:
-                if col == "comment[datafile]":
-                    col_renames[col] = "comment[data file]"
-            if col_renames:
-                sdrf_table = sdrf_table.rename(columns=col_renames)
-            self.sdrf_table = sdrf_table
+            self.sdrf_table = read_sdrf(sdrf_file)
         except FileNotFoundError:
             raise FileNotFoundError("The SDRF file provided not found: " + str(sdrf_file))
 

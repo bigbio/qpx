@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -15,6 +16,7 @@ from qpx.core.scores import (
     score_ontology_entries,
     unresolved_field_entry,
 )
+from qpx.dataset import Dataset
 
 _NON_DATA_VIEWS = frozenset({"ontology", "provenance", "dataset"})
 
@@ -78,7 +80,8 @@ def _current_entry(entry: dict, columns: set[str]) -> dict | None:
     """The row a new conversion writes for the name and source of *entry*, None for no row.
 
     *entry* itself when QPX defines no term for the name: a score or CV parameter
-    whose term came from the source file or the PSI-MS OBO.
+    whose term came from the source file or the PSI-MS OBO. Without a term it has no
+    version, which QPX before 1.1.5 gave such a row too.
     """
     name, view, source = entry["field_name"], entry["view"], entry["source_column_name"]
     if name in columns:
@@ -86,23 +89,33 @@ def _current_entry(entry: dict, columns: set[str]) -> dict | None:
             return _entry_for_emitted_name(name, view, columns)
         return field_ontology_entries(view, {name: source}, entry["source_tool"])[0]
     if name not in BUILTIN_SCORES:
-        return entry
+        return entry if entry["ontology_accession"] else {**entry, "ontology_version": None}
     return {**score_ontology_entries({name}, view)[0], "source_column_name": source, "source_tool": entry["source_tool"]}
 
 
-def refresh_ontology_entries(entries: list[dict], output_folder: Path, prefix: str) -> list[dict]:
-    """Give the rows of an older file the terms QPX defines now, keeping their source column and tool."""
-    columns: dict[str, set[str]] = {}
-    refreshed = []
-    for entry in entries:
-        view = entry["view"]
-        if view not in columns:
-            path = Path(output_folder) / f"{prefix}.{view}.parquet"
-            columns[view] = set(pq.read_schema(path).names) if path.is_file() else set()
-        current = _current_entry(entry, columns[view])
-        if current is not None:
-            refreshed.append(current)
-    return refreshed
+def _columns(paths: list[Path]) -> set[str]:
+    """The columns of the Parquet files of a view."""
+    return {name for path in paths for name in pq.read_schema(path).names}
+
+
+def refresh_ontology_entries(entries: list[dict], views: dict[str, list[Path]]) -> list[dict]:
+    """Give the rows of an older file the terms QPX defines now, keeping their source column and tool.
+
+    ``views`` maps each view name to its Parquet files.
+    """
+    columns = {view: _columns(paths) for view, paths in views.items()}
+    current = (_current_entry(entry, columns.get(entry["view"], set())) for entry in entries)
+    return [entry for entry in current if entry is not None]
+
+
+def described_views(folder: Path, prefix: str) -> dict[str, list[Path]]:
+    """The files in *folder* of each data view that the ontology file of *prefix* describes: one, or those a merge numbered."""
+    views = {}
+    for view in Dataset.structure_names():
+        suffix = Dataset.writer_for(view)[1]
+        whole, numbered = folder / f"{prefix}{suffix}", re.compile(rf"{re.escape(prefix)}-[0-9]+{re.escape(suffix)}")
+        views[view] = [whole] if whole.is_file() else sorted(path for path in folder.iterdir() if numbered.fullmatch(path.name))
+    return {view: files for view, files in views.items() if files and view not in _NON_DATA_VIEWS}
 
 
 def write_view_ontology(dataset: Path, prefix: str, views: dict[str, Path], target: Path) -> None:
@@ -113,13 +126,14 @@ def write_view_ontology(dataset: Path, prefix: str, views: dict[str, Path], targ
     """
     from qpx.writers.ontology import OntologyWriter
 
-    entries = describe_views(pq.read_table(Path(dataset) / f"{prefix}.ontology.parquet").to_pylist(), views)
+    entries = pq.read_table(Path(dataset) / f"{prefix}.ontology.parquet").to_pylist()
+    entries = describe_views(entries, {view: [path] for view, path in views.items()})
     with OntologyWriter(target, creator="qpx") as writer:
         writer.write_batch(entries)
 
 
-def describe_views(entries: list[dict], views: dict[str, Path]) -> list[dict]:
-    """Make the rows of ``views`` (view name to Parquet file) describe the names those files emit.
+def describe_views(entries: list[dict], views: dict[str, list[Path]]) -> list[dict]:
+    """Make the rows of ``views`` (view name to Parquet files) describe the names those files emit.
 
     A row of one of these views whose name its file does not emit is dropped, and an
     emitted score, CV parameter, intensity name or CV-mapped column without a row gets
@@ -127,14 +141,14 @@ def describe_views(entries: list[dict], views: dict[str, Path]) -> list[dict]:
     """
     emitted: dict[str, set[str]] = {}
     with DuckDBEngine() as engine:
-        for view, path in views.items():
-            engine.register_parquet(view, path)
+        for view, paths in views.items():
+            engine.register_parquet_files(view, paths)
             emitted[view] = emitted_field_names(engine, view)
 
     kept = [entry for entry in entries if entry["view"] not in emitted or entry["field_name"] in emitted[entry["view"]]]
     described = {(entry["field_name"], entry["view"]) for entry in kept}
     for view, names in sorted(emitted.items()):
-        columns = set(pq.read_schema(views[view]).names)
+        columns = _columns(views[view])
         for name in sorted(names):
             if (name, view) not in described and (entry := _entry_for_emitted_name(name, view, columns)):
                 kept.append(entry)
@@ -148,9 +162,7 @@ def reconcile_ontology_entries(entries: list[dict], output_folder: Path, prefix:
     CV parameter, intensity name or CV-mapped column without a row gets one, so
     the view stays true however the converter assembled its mappings.
     """
-    views = {}
-    for path in sorted(Path(output_folder).glob(f"{prefix}.*.parquet")):
-        view = path.name[len(prefix) + 1 : -len(".parquet")]
-        if view not in _NON_DATA_VIEWS:
-            views[view] = path
+    # By the names of the views: x.a.psm.parquet is one of the dataset x.a, and none of the dataset x.
+    files = {view: Path(output_folder) / f"{prefix}.{view}.parquet" for view in Dataset.structure_names()}
+    views = {view: [path] for view, path in files.items() if view not in _NON_DATA_VIEWS and path.is_file()}
     return describe_views([entry for entry in entries if entry["view"] in views], views)
