@@ -22,9 +22,9 @@ import numpy as np
 import pyarrow as pa
 
 from qpx.converters.base import resolve_columns
-from qpx.converters.cdap.base_adapter import PEPTIDE_FIELDS, CdapBaseAdapter, int_or_zero, scan_lists
+from qpx.converters.cdap.base_adapter import CdapBaseAdapter, int_or_zero, scan_lists
 from qpx.converters.cdap.constants import CANONICAL_LABELS, DECOY_PREFIX
-from qpx.converters.columnar import BatchColumns, entry_lists, floats, matrix, taken, value_codes
+from qpx.converters.columnar import entry_lists, floats, matrix, taken, value_codes
 from qpx.converters.mappings import get_field_mappings
 from qpx.writers.feature import FeatureWriter
 
@@ -167,15 +167,10 @@ class CdapFeatureAdapter(CdapBaseAdapter):
         Numeric fields pre-cast to DOUBLE in SQL may be NaN for unparseable
         values, which counts as missing, as for a null.
         """
-        found = self._kept_rows(batch, [(["peptide_raw", "charge"], self._peptide)], "CDAP feature")
-        if found is None:
+        columns = self._peptide_columns(batch, schema, "CDAP feature")
+        if columns is None:
             return None
-        batch, [(peptides, peptide_values)] = found
-        columns = BatchColumns(batch, schema)
-        for position, field in enumerate(PEPTIDE_FIELDS):
-            values = [value[position] for value in peptide_values]
-            columns[field] = taken(values, peptides, columns.types[field])
-        self._track_scores([{"modifications": value[2]} for value in peptide_values])
+        batch = columns.batch
         columns.distinct(
             ("run_file_name", "id_run_file_name"),
             ["file_name"],

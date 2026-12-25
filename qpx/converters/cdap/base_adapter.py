@@ -27,7 +27,7 @@ from qpx.converters.cdap.constants import (
     DECOY_PREFIX,
 )
 from qpx.converters.cdap.peptidoform import cdap_to_proforma, strip_label_tags
-from qpx.converters.columnar import by_distinct
+from qpx.converters.columnar import BatchColumns, by_distinct, taken
 from qpx.converters.ptm import compute_precursor_mz, from_proforma
 from qpx.core.files import run_file_stem
 from qpx.core.sql import literal_path, sql_build, validate_table
@@ -207,6 +207,21 @@ class CdapBaseAdapter(BaseConverter):
         # silently corrupt the theoretical-mass semantics (bigbio/qpx#250).
         calculated_mz = self._calculated_mz(identity[1], charge)
         return (*identity, charge, None if calculated_mz is None else float(calculated_mz))
+
+    def _peptide_columns(self, batch: pa.RecordBatch, schema: pa.Schema, row_label: str) -> Optional[BatchColumns]:
+        """The columns on *schema* of the rows of *batch* with a peptide, holding its PEPTIDE_FIELDS; None when no row has one.
+
+        The columns keep those rows as their ``batch``.
+        """
+        found = self._kept_rows(batch, [(["peptide_raw", "charge"], self._peptide)], row_label)
+        if found is None:
+            return None
+        batch, [(peptides, peptide_values)] = found
+        columns = BatchColumns(batch, schema)
+        for position, field in enumerate(PEPTIDE_FIELDS):
+            columns[field] = taken([value[position] for value in peptide_values], peptides, columns.types[field])
+        self._track_scores([{"modifications": value[2]} for value in peptide_values])
+        return columns
 
     def _calculated_mz(self, peptidoform: str, charge: int) -> float | None:
         """Theoretical precursor m/z, computed once per (peptidoform, charge) per conversion."""

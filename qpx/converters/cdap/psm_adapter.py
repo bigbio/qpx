@@ -14,8 +14,8 @@ import numpy as np
 import pyarrow as pa
 
 from qpx.converters.base import resolve_columns
-from qpx.converters.cdap.base_adapter import PEPTIDE_FIELDS, CdapBaseAdapter, scan_lists
-from qpx.converters.columnar import BatchColumns, by_distinct, entry_lists, floats, matrix, taken
+from qpx.converters.cdap.base_adapter import CdapBaseAdapter, scan_lists
+from qpx.converters.columnar import by_distinct, entry_lists, floats, matrix
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.utils import safe_float
 from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
@@ -153,15 +153,10 @@ class CdapPsmAdapter(CdapBaseAdapter):
         DOUBLE in SQL may still hold NaN for unparseable values, which counts as
         missing, as for a null.
         """
-        found = self._kept_rows(batch, [(["peptide_raw", "charge"], self._peptide)], "CDAP PSM")
-        if found is None:
+        columns = self._peptide_columns(batch, schema, "CDAP PSM")
+        if columns is None:
             return None
-        batch, [(peptides, peptide_values)] = found
-        columns = BatchColumns(batch, schema)
-        for position, field in enumerate(PEPTIDE_FIELDS):
-            values = [value[position] for value in peptide_values]
-            columns[field] = taken(values, peptides, columns.types[field])
-        self._track_scores([{"modifications": value[2]} for value in peptide_values])
+        batch = columns.batch
         columns.distinct(("run_file_name",), ["run_file_name"], lambda row: (row["run_file_name"] or "",))
         columns.distinct(("protein_accessions", "is_decoy"), ["protein_cell"], _proteins)
         cv_columns = [column for column in _CV_PARAM_COLUMNS if column in batch.schema.names]
