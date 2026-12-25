@@ -35,7 +35,7 @@ class PG(BaseStructure):
     def by_group(self, accessions: list[str]) -> "PG":
         """Filter to the protein group whose membership is exactly ``accessions``, in any order."""
         members = ", ".join(f"'{_escape_sql_string(accession)}'" for accession in accessions)
-        return self.filter(f"list_sort(pg_accessions) = list_sort([{members}])")
+        return self.filter(f"list_sort(list_distinct(pg_accessions)) = list_sort(list_distinct([{members}]))")
 
     def by_run(self, run_file_name: str) -> "PG":
         """Filter to protein groups whose grouped_runs contains the given run file."""

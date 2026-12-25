@@ -87,7 +87,7 @@ _PER_FRACTION_PG_CAUSE = (
 # anchor protein, is the analyte: groups can share a leader.
 _PROTEIN_ABUNDANCE_SQL = """
     SELECT us.sample_accession,
-           array_to_string(list_sort(p.pg_accessions), ';') AS feature_id,
+           array_to_string(list_sort(list_distinct(p.pg_accessions)), ';') AS feature_id,
            p.intensity,
            us.unit_runs || '|' || p.label AS quantification_unit
     FROM $source p
@@ -216,8 +216,10 @@ class _DatasetQueryMixin:
     def _feature_pg_link_sql(self, group: list[str] | None = None) -> str:
         """The softlink query, on ``pg_group_id`` when every row of both views with members has it, optionally of one protein group."""
         by_id = all(self._holds_group_ids(view) for view in ("feature", "pg"))
-        feature_membership = "f.pg_group_id" if by_id else "list_sort(list_transform(f.pg_accessions, lambda x: x.accession))"
-        pg_membership = "p.pg_group_id" if by_id else "list_sort(p.pg_accessions)"
+        feature_membership = (
+            "f.pg_group_id" if by_id else "list_sort(list_distinct(list_transform(f.pg_accessions, lambda x: x.accession)))"
+        )
+        pg_membership = "p.pg_group_id" if by_id else "list_sort(list_distinct(p.pg_accessions))"
         feature_filter = pg_filter = ""
         if group is not None:
             members = "[" + ", ".join(f"'{_escape_sql_string(accession)}'" for accession in sorted(group)) + "]"
@@ -460,7 +462,7 @@ class _DatasetQueryMixin:
         key : str | None
             The peptide analyte: ``"peptidoform"`` (default), ``"precursor"``
             (peptidoform and charge) or ``"sequence"``. Proteins are keyed by their
-            group membership, the sorted ``pg_accessions`` joined by ``;``.
+            group membership, the sorted distinct ``pg_accessions`` joined by ``;``.
 
         Returns
         -------

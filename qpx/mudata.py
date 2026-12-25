@@ -182,7 +182,7 @@ _PRECURSOR_IMPUTED_QUERY = """
 # led by the same protein. The pg view is flattened: one row per label, scalar
 # label and intensity. Rows without grouped_runs (empty or null) belong to no unit.
 _UNIT_SQL = f"array_to_string(list_sort(list_distinct(p.grouped_runs)), '{UNIT_SEPARATOR}')"
-_GROUP_SQL = "array_to_string(list_sort(p.pg_accessions), ';')"
+_GROUP_SQL = "array_to_string(list_sort(list_distinct(p.pg_accessions)), ';')"
 _PG_ROWS_SQL = "$decoy_filter AND len(p.grouped_runs) > 0 AND $label"
 
 _PROTEIN_QUERY = f"""
@@ -487,7 +487,7 @@ def _build_protein_adata(
     """Build AnnData from pg.parquet.
 
     obs = quantification units (one label) or unit/label pairs (all labels);
-    var = protein groups (sorted ``pg_accessions`` joined by ``;``) with
+    var = protein groups (sorted distinct ``pg_accessions`` joined by ``;``) with
     ``anchor_protein`` and ``gene_name`` (and ``is_decoy`` when decoys are
     included); X = sparse intensity matrix; layers = the additional intensities
     by name.
@@ -560,7 +560,8 @@ def _build_feature_mapping(engine: DuckDBEngine, mdata) -> sparse.csr_matrix:
     sql = """
     SELECT DISTINCT
            f.peptidoform || '|' || CAST(f.charge AS VARCHAR) AS precursor_id,
-           array_to_string(list_sort(list_transform(f.pg_accessions, lambda x: x.accession)), ';') AS protein_group
+           array_to_string(list_sort(list_distinct(list_transform(f.pg_accessions, lambda x: x.accession))), ';')
+               AS protein_group
     FROM feature f
     """
     df = engine.execute(sql).fetchdf()

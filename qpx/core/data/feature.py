@@ -23,7 +23,8 @@ def pg_softlink(feature: str, pg: str) -> str:
     The same members, the feature's run among the pg row's grouped_runs, and a label the feature carries.
     """
     return (
-        f"list_sort(list_transform({feature}.pg_accessions, lambda x: x.accession)) = list_sort({pg}.pg_accessions)"
+        f"list_sort(list_distinct(list_transform({feature}.pg_accessions, lambda x: x.accession)))"
+        f" = list_sort(list_distinct({pg}.pg_accessions))"
         f" AND list_contains({pg}.grouped_runs, {feature}.run_file_name)"
         f" AND len(list_filter({feature}.intensities, lambda i: i.label IS NOT DISTINCT FROM {pg}.label)) > 0"
     )
@@ -61,7 +62,9 @@ class Feature(BaseStructure):
     def by_group(self, accessions: list[str]) -> Feature:
         """Filter to the features of the protein group whose membership is exactly ``accessions``, in any order."""
         members = ", ".join(f"'{_escape_sql_string(accession)}'" for accession in accessions)
-        return self.filter(f"list_sort(list_transform(pg_accessions, lambda x: x.accession)) = list_sort([{members}])")
+        return self.filter(
+            f"list_sort(list_distinct(list_transform(pg_accessions, lambda x: x.accession))) = list_sort(list_distinct([{members}]))"
+        )
 
     def by_run(self, run_file_name: str) -> Feature:
         """Filter features by run file."""

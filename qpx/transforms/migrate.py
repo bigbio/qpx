@@ -102,9 +102,9 @@ _REPEATED_ROWS_SQL = (
     "WHERE copy > 1 ORDER BY position"
 )
 _GROUP_QVALUE_JOIN = (
-    "LEFT JOIN (SELECT list_sort(pg_accessions) AS members, min(global_qvalue) AS qvalue "
+    "LEFT JOIN (SELECT list_sort(list_distinct(pg_accessions)) AS members, min(global_qvalue) AS qvalue "
     "FROM read_parquet($pg) GROUP BY members) AS g "
-    "ON list_sort([member.accession FOR member IN v.pg_accessions]) = g.members"
+    "ON list_sort(list_distinct([member.accession FOR member IN v.pg_accessions])) = g.members"
 )
 
 
