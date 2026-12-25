@@ -143,9 +143,8 @@ class ModificationView(BaseView):
         SELECT m.name AS modification_name,
                m.accession AS modification_accession,
                COUNT(*) AS n_psms,
-               COUNT(DISTINCT p.sequence) AS n_peptides
-        FROM psm p, UNNEST(p.modifications) AS _t(m)
-        WHERE p.modifications IS NOT NULL AND NOT p.is_decoy
+               COUNT(DISTINCT sequence) AS n_peptides
+        FROM (SELECT sequence, UNNEST(modifications) AS m FROM psm WHERE modifications IS NOT NULL AND NOT is_decoy)
         GROUP BY m.name, m.accession
         ORDER BY n_psms DESC
         """

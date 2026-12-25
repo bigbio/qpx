@@ -80,11 +80,14 @@ class Feature(BaseStructure):
         Flatten intensities: one row per (peptide, label, intensity).
         Useful for downstream analysis and plotting.
         """
+        # UNNEST stays in the select list: a filter on a lateral UNNEST, as QueryResult.filter() adds, runs several times slower.
         stmt = sql_build(
             """SELECT sequence, peptidoform, charge, anchor_protein,
                run_file_name, i.label, i.intensity
-        FROM $src,
-             UNNEST(intensities) AS _t(i)""",
+        FROM (
+            SELECT sequence, peptidoform, charge, anchor_protein, run_file_name, UNNEST(intensities) AS i
+            FROM $src
+        )""",
             src=self._query.source,
         )
         return QueryResult(self._engine.connection, stmt)
@@ -93,7 +96,7 @@ class Feature(BaseStructure):
         """One row per feature with one intensity column per label; *labels* picks the columns, default all."""
         if labels is None:
             stmt = sql_build(
-                "SELECT DISTINCT i.label FROM $src, UNNEST(intensities) AS t(i) WHERE i.label IS NOT NULL ORDER BY 1",
+                "SELECT DISTINCT i.label FROM (SELECT UNNEST(intensities) AS i FROM $src) WHERE i.label IS NOT NULL ORDER BY 1",
                 src=self._query.source,
             )
             labels = [row[0] for row in self._engine.execute(stmt).fetchall()]
@@ -103,7 +106,7 @@ class Feature(BaseStructure):
         )
         stmt = sql_build(
             "SELECT feature_id, peptidoform, charge, anchor_protein, run_file_name$columns "
-            "FROM $src, UNNEST(intensities) AS t(i) "
+            "FROM (SELECT feature_id, peptidoform, charge, anchor_protein, run_file_name, UNNEST(intensities) AS i FROM $src) "
             "GROUP BY feature_id, peptidoform, charge, anchor_protein, run_file_name",
             src=self._query.source,
             columns=columns,

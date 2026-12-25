@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - FragPipe PXD041421: 52.8 s against 11.8 s.
   - Proteome Discoverer PXD081613: 23.5 s against 10.7 s, 2.0 GiB against 1.5 GiB; PXD073725: 8.1 s against 4.6 s.
   - quantms-msstats PXD036786: 21.2 s against 7.7 s; PXD014750 (TMT): 10.0 s against 6.7 s.
+- **`qpxc migrate`, `validate --check-identity`, `transform gene-map` and the queries that unnest lists are faster.** `migrate` converted each value of a batch to Python on its own, and the garbage collections that scanned the millions of records of a batch took a fifth to two fifths of its time; it now converts whole columns, normalizes each peptidoform and label once, and pauses the cyclic collector while it migrates a view. The writers build a table of records with one struct conversion, where `Table.from_pylist()` gathered every column in Python first. `validate --check-identity` derives the ids of a batch at once, as the writers do. `transform gene-map` writes the struct lists of a view stored in the layout all its files share as they are, instead of reading them back as lists and packing them again. `Feature.peptide_intensities()` and `intensities_wide()`, `PG.join()` of runs, `design_matrix()` with an additional intensity, `ModificationView.frequency()` and the pg references that `qpxc validate` checks unnest their lists in a subquery, as DuckDB runs a filter on a lateral `UNNEST` several times slower and holds its rows in memory. Output is unchanged. Wall time on 12 CPUs of a shared machine, before against after:
+  - `migrate` of a DIA-NN dataset of QPX 1.1 with 382,192 features (PXD024742): 101 s against 29 s; with 539,604 features (PXD022992): 149 s against 55 s.
+  - `validate --check-identity` of a DIA-NN dataset of 6,775,234 features (PXD071205): 65 s against 30 s; `transform gene-map` of it: 67 s against 36 s.
+  - On that dataset, `intensities_wide()` filtered to one run: 12.3 s against 0.4 s, at a peak of 2.9 GiB against 0.2 GiB; `peptide_intensities()` filtered by intensity: 5.9 s against 0.5 s; `design_matrix()` of an additional intensity: 4.4 s against 2.0 s.
 
 ### Fixed
 

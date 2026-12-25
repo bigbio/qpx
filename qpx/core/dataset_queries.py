@@ -23,12 +23,15 @@ _PEPTIDE_KEYS = {
 }
 # pg and feature with an additional intensity ($name) in place of the primary one.
 # A pg row carries the additional intensities of its own label.
+# UNNEST stays in the select list: a filter on a lateral CROSS JOIN UNNEST runs several times slower.
 _PG_ADDITIONAL_SQL = """(
-    SELECT p.* REPLACE (x.intensity_value AS intensity)
-    FROM pg p
-    CROSS JOIN UNNEST(p.additional_intensities) AS _a(a)
-    CROSS JOIN UNNEST(a.intensities) AS _x(x)
-    WHERE a.label = p.label AND x.intensity_name = '$name'
+    SELECT * EXCLUDE (_x) REPLACE (_x.intensity_value AS intensity)
+    FROM (
+        SELECT * EXCLUDE (_a), UNNEST(_a.intensities) AS _x
+        FROM (SELECT *, UNNEST(additional_intensities) AS _a FROM pg)
+        WHERE _a.label = label
+    )
+    WHERE _x.intensity_name = '$name'
 )"""
 _FEATURE_ADDITIONAL_SQL = """(
     SELECT * REPLACE (
@@ -222,8 +225,8 @@ class _DatasetQueryMixin:
         pg_membership = "p.pg_group_id" if by_id else "list_sort(list_distinct(p.pg_accessions))"
         feature_filter = pg_filter = ""
         if group is not None:
-            members = "[" + ", ".join(f"'{_escape_sql_string(accession)}'" for accession in sorted(group)) + "]"
-            key = str(derive_id([sorted(group)])) if by_id else members
+            members = "[" + ", ".join(f"'{_escape_sql_string(accession)}'" for accession in sorted(set(group))) + "]"
+            key = str(derive_id([sorted(set(group))])) if by_id else members
             feature_filter = f"WHERE {feature_membership} = {key}"
             pg_filter = f"WHERE {pg_membership} = {key}"
         return sql_build(

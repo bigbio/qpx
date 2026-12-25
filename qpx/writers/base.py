@@ -47,6 +47,11 @@ def _cast_column(column: pa.ChunkedArray, target: pa.DataType) -> pa.ChunkedArra
         return pa.array(column.to_pylist(), type=target)
 
 
+def records_table(records: list[dict], schema: pa.Schema) -> pa.Table:
+    """``pa.Table.from_pylist(records, schema=schema)``, reading each record once: from_pylist gathers every column in Python first."""
+    return pa.Table.from_struct_array(pa.array(records, type=pa.struct(list(schema)))).replace_schema_metadata(schema.metadata)
+
+
 @dataclass
 class _IdentityState:
     """A writer's identity composite override, whether it re-derives provided ids, and where the ids written so far came from."""
@@ -559,7 +564,7 @@ class BaseWriter(IdentityMixin):
     def _build_table(self, records: list[dict], schema: pa.Schema) -> pa.Table:
         """Arrow table of *records*, naming the column and row of a value the schema cannot hold."""
         try:
-            return pa.Table.from_pylist(records, schema=schema)
+            return records_table(records, schema)
         except (pa.ArrowInvalid, pa.ArrowTypeError, pa.ArrowNotImplementedError) as exc:
             problem = self._records_problem(records, schema)
             raise ValueError(f"Cannot write {self._schema_class.view_name} records: {problem or exc}") from exc

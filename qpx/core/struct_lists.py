@@ -125,6 +125,50 @@ def restore_table(con, table: pa.Table, layouts: dict[str, list[dict]]) -> pa.Ta
     return table
 
 
+# Types whose values numpy turns into the Python objects that to_pylist() gives.
+_NUMPY_TYPES = frozenset({pa.float32(), pa.float64(), pa.bool_()})
+_STRING_TYPES = frozenset({pa.string(), pa.large_string()})
+
+
+def table_records(table: pa.Table) -> list[dict]:
+    """``table.to_pylist()``, built from whole columns: pyarrow converts each value of a struct list on its own."""
+    names = table.column_names
+    columns = [[value for chunk in column.chunks for value in _values(chunk)] for column in table.columns]
+    return [dict(zip(names, row)) for row in zip(*columns)]
+
+
+def _values(array: pa.Array) -> list:
+    """``array.to_pylist()``, from its children, offsets and numpy arrays."""
+    kind = array.type
+    if pa.types.is_struct(kind) and kind.num_fields:
+        values = _struct_values(array)
+    elif pa.types.is_list(kind) or pa.types.is_large_list(kind):
+        values = _list_values(array)
+    elif kind in _STRING_TYPES:
+        return array.to_numpy(zero_copy_only=False).tolist()
+    elif pa.types.is_integer(kind) or kind in _NUMPY_TYPES:
+        if not array.null_count:
+            return array.to_numpy(zero_copy_only=False).tolist()
+        values = array.fill_null(pa.scalar(0).cast(kind)).to_numpy(zero_copy_only=False).tolist()
+    else:
+        return array.to_pylist()
+    if array.null_count:
+        values = [value if valid else None for value, valid in zip(values, array.is_valid().to_numpy(zero_copy_only=False))]
+    return values
+
+
+def _struct_values(array: pa.StructArray) -> list:
+    names = [field.name for field in array.type]
+    return [dict(zip(names, row)) for row in zip(*(_values(array.field(index)) for index in range(len(names))))]
+
+
+def _list_values(array: pa.ListArray) -> list:
+    offsets = array.offsets.to_numpy().tolist()
+    first = offsets[0]
+    items = _values(array.values.slice(first, offsets[-1] - first))
+    return [items[start - first : end - first] for start, end in zip(offsets, offsets[1:])]
+
+
 def is_struct(column_type: str) -> bool:
     """Whether the DuckDB *column_type* is a struct; a list or array of structs ends with ``]``."""
     return column_type.startswith("STRUCT") and not column_type.endswith("]")

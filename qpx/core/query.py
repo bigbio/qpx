@@ -83,10 +83,9 @@ class LazyQuery:
         """Join rows by expanding a list column and matching each member."""
         stmt = sql_build(
             """
-            SELECT a.*, b.*
-            FROM $src_a a
-            CROSS JOIN UNNEST(a.$list_col) AS _items(item)
-            JOIN $src_b b ON _items.item = b.$value_col
+            SELECT a.* EXCLUDE (_qpx_member), b.*
+            FROM (SELECT *, UNNEST($list_col) AS _qpx_member FROM $src_a) a
+            JOIN $src_b b ON a._qpx_member = b.$value_col
             """,
             src_a=self.source,
             src_b=other.source,
