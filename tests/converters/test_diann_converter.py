@@ -1523,13 +1523,18 @@ class TestDiannReportLoading:
         assert _largest_batch(collections.Counter(a=40, b=50), 10) == 50
 
     def test_batches_shrink_under_a_memory_limit_below_16gb(self):
-        """Under --max-memory a batch holds one report row per 15 KB of the limit, at most BATCH_ROWS."""
+        """Under --max-memory a batch holds one report row per 15 KB of the limit, at most BATCH_ROWS, rounded down to a step."""
         from qpx.converters.diann.base_adapter import BATCH_ROWS
         from qpx.converters.diann.base_adapter import report_batch_rows as rows
 
         assert rows(None) == rows("16GB") == rows("1TB") == BATCH_ROWS
-        assert rows("2GiB") == (2 << 30) // 15_000
+        # 143,165 rows lie between the steps 131,072 and 163,840, four per power of two.
+        assert rows("2GiB") == 131_072
         assert rows("1GB") < rows("2GB") < rows("8GB") < BATCH_ROWS
+        # Shares a few megabytes apart, as the baselines of two runs leave, give the same batches.
+        assert rows("2000MB") == rows("2010MB")
+        for limit in range(10**6, 15 * 10**9, 299_999_999):
+            assert 0.8 * (limit // 15_000) < rows(f"{limit}B") <= limit // 15_000
 
 
 # ---------------------------------------------------------------------------
