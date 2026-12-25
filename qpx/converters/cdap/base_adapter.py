@@ -15,7 +15,11 @@ import math
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable, Optional
+from typing import Iterable, Optional
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 
 from qpx.converters.base import BaseConverter
 from qpx.converters.cdap.constants import (
@@ -23,12 +27,10 @@ from qpx.converters.cdap.constants import (
     DECOY_PREFIX,
 )
 from qpx.converters.cdap.peptidoform import cdap_to_proforma, strip_label_tags
+from qpx.converters.columnar import BatchColumns, by_distinct, taken
 from qpx.converters.ptm import compute_precursor_mz, from_proforma
 from qpx.core.files import run_file_stem
 from qpx.core.sql import literal_path, sql_build, validate_table
-
-if TYPE_CHECKING:
-    import pandas as pd
 
 # CDAP protein cell format: ``ACC(pre=X,post=Y)`` -- pre/post are flanking
 # residues used for digestion/peptide-position context.  The accession can
@@ -38,6 +40,9 @@ _PROTEIN_TOKEN_RE = re.compile(r"^(.+?)\(pre=([^,]+),post=([^)]+)\)$")
 
 # Channel header detection: token must start with one of the known prefixes.
 _CHANNEL_PREFIX_RE = re.compile(r"^(?:TMT\d+|TMTXX|iTRAQ)")
+
+# The fields that the peptide and charge of a PSM or feature give, in the order CdapBaseAdapter._peptide gives them.
+PEPTIDE_FIELDS = ("sequence", "peptidoform", "modifications", "charge", "calculated_mz")
 
 
 class CdapBaseAdapter(BaseConverter):
@@ -168,56 +173,6 @@ class CdapBaseAdapter(BaseConverter):
         return "" if filename is None else run_file_stem(filename)
 
     # ------------------------------------------------------------------
-    # Shared record field builder
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _common_record_fields(identity, charge, is_decoy, mz_values, run_file_name) -> dict:
-        """Build the common field dict shared by PSM and Feature records.
-
-        Args:
-            identity: ``(sequence, peptidoform, modifications)`` tuple from
-                :meth:`_parse_peptide_identity`.
-            charge: Precursor charge state.
-            is_decoy: Whether the record is a decoy hit.
-            mz_values: ``(calculated_mz, observed_mz, mass_error_ppm,
-                additional_scores)`` tuple.
-            run_file_name: Source run file name.
-        """
-        sequence, peptidoform, modifications = identity
-        calculated_mz, observed_mz, mass_error_ppm, additional_scores = mz_values
-        return {
-            "sequence": sequence,
-            "peptidoform": peptidoform,
-            "modifications": modifications,
-            "charge": charge,
-            "posterior_error_probability": None,
-            "is_decoy": is_decoy,
-            "calculated_mz": float(calculated_mz) if calculated_mz is not None else None,
-            "observed_mz": observed_mz,
-            "mass_error_ppm": mass_error_ppm,
-            "additional_scores": additional_scores or None,
-            "predicted_rt": None,
-            "run_file_name": run_file_name,
-        }
-
-    # ------------------------------------------------------------------
-    # Shared score extraction
-    # ------------------------------------------------------------------
-
-    def _extract_scores_from_columns(self, row: dict, score_defs: Iterable[tuple[str, str, bool]]) -> list[dict]:
-        """Build additional_scores list from *score_defs*.
-
-        Each element of *score_defs* is ``(column_key, score_name, higher_better)``.
-        """
-        scores: list[dict] = []
-        for col_key, score_name, higher_better in score_defs:
-            value = self._optional_float(row.get(col_key))
-            if value is not None:
-                scores.append({"score_name": score_name, "score_value": value, "higher_better": higher_better})
-        return scores
-
-    # ------------------------------------------------------------------
     # Shared peptide identity parsing
     # ------------------------------------------------------------------
 
@@ -240,6 +195,34 @@ class CdapBaseAdapter(BaseConverter):
                 self._identities[peptide_raw] = (sequence, peptidoform, modifications)
         return self._identities[peptide_raw]
 
+    def _peptide(self, row: dict) -> Optional[tuple]:
+        """The PEPTIDE_FIELDS of a row's ``peptide_raw`` and ``charge``; None without a peptide."""
+        identity = self._parse_peptide_identity(row)
+        if identity is None:
+            return None
+        charge = int_or_zero(row.get("charge"))
+        # ``calculated_mz`` is a THEORETICAL mass. When the peptidoform carries
+        # an unparseable token (e.g. a name without a known mass), keep it NULL
+        # rather than falling back to a measured precursor m/z, which would
+        # silently corrupt the theoretical-mass semantics (bigbio/qpx#250).
+        calculated_mz = self._calculated_mz(identity[1], charge)
+        return (*identity, charge, None if calculated_mz is None else float(calculated_mz))
+
+    def _peptide_columns(self, batch: pa.RecordBatch, schema: pa.Schema, row_label: str) -> Optional[BatchColumns]:
+        """The columns on *schema* of the rows of *batch* with a peptide, holding its PEPTIDE_FIELDS; None when no row has one.
+
+        The columns keep those rows as their ``batch``.
+        """
+        found = self._kept_rows(batch, [(["peptide_raw", "charge"], self._peptide)], row_label)
+        if found is None:
+            return None
+        batch, [(peptides, peptide_values)] = found
+        columns = BatchColumns(batch, schema)
+        for position, field in enumerate(PEPTIDE_FIELDS):
+            columns[field] = taken([value[position] for value in peptide_values], peptides, columns.types[field])
+        self._track_scores([{"modifications": value[2]} for value in peptide_values])
+        return columns
+
     def _calculated_mz(self, peptidoform: str, charge: int) -> float | None:
         """Theoretical precursor m/z, computed once per (peptidoform, charge) per conversion."""
         if not peptidoform or not charge:
@@ -249,95 +232,31 @@ class CdapBaseAdapter(BaseConverter):
             self._precursor_mzs[key] = compute_precursor_mz(peptidoform, charge)
         return self._precursor_mzs[key]
 
-    # ------------------------------------------------------------------
-    # Stream-transform-write loop (shared across adapters)
-    # ------------------------------------------------------------------
 
-    def _stream_transform_write(self, sql: str, writer, chunksize: int) -> None:
-        """Execute *sql* in batches, transform, track scores, and write.
+def int_or_zero(value) -> int:
+    """Return *value* as int if valid, otherwise ``0``."""
+    if value is None:
+        return 0
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if math.isnan(f):
+        return 0
+    return int(f)
 
-        Subclasses override ``_transform_batch`` to provide the actual
-        per-batch transformation logic.
-        """
-        for batch in self._query_batched(sql, chunksize):
-            df = batch.to_pandas()
-            records = self._transform_batch(df)
-            if records:
-                self._track_scores(records)
-                writer.write_batch(records)
 
-    def _transform_batch(self, df: "pd.DataFrame") -> list[dict]:
-        """Override in subclass."""
-        raise NotImplementedError
+def scan_lists(batch: pa.RecordBatch, name: str, kind: pa.ListType) -> pa.Array:
+    """``[scan]`` for each row whose *name* column holds a scan number other than 0, else an empty list.
 
-    # ------------------------------------------------------------------
-    # Batch transformation with skip-counting (shared across adapters)
-    # ------------------------------------------------------------------
-
-    def _transform_batch_with_skip(
-        self,
-        df: "pd.DataFrame",
-        transform_fn,
-        row_label: str = "row",
-    ) -> list[dict]:
-        """Apply *transform_fn* to each row of *df*, tolerating per-row errors.
-
-        Returns successful records. Supported row errors are counted and logged;
-        rows returning ``None`` are ignored.
-
-        Args:
-            df: pandas DataFrame (one DuckDB batch).
-            transform_fn: Callable accepting a ``dict`` row and returning a
-                record dict or ``None``.
-            row_label: Label used in log messages (e.g. "PSM", "feature").
-        """
-        col_arrays = {col: df[col].values for col in df.columns}
-        rows = ({col: vals[i] for col, vals in col_arrays.items()} for i in range(len(df)))
-        return self._transform_rows_with_skip(rows, transform_fn, f"CDAP {row_label}", f" {row_label}")
-
-    # ------------------------------------------------------------------
-    # NaN-safe value extraction helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _finite_float(value, default: float = 0.0) -> float:
-        """Return *value* as float if finite, otherwise *default*.
-
-        DuckDB TRY_CAST may produce ``None`` (SQL NULL) or ``float('nan')``
-        for unparseable/missing values; this helper normalises both cases.
-        """
-        if value is None:
-            return default
-        try:
-            f = float(value)
-        except (TypeError, ValueError):
-            return default
-        if math.isnan(f):
-            return default
-        return f
-
-    @staticmethod
-    def _optional_float(value) -> Optional[float]:
-        """Return *value* as float if finite, otherwise ``None``."""
-        if value is None:
-            return None
-        try:
-            f = float(value)
-        except (TypeError, ValueError):
-            return None
-        if math.isnan(f):
-            return None
-        return f
-
-    @staticmethod
-    def _int_or_zero(value) -> int:
-        """Return *value* as int if valid, otherwise ``0``."""
-        if value is None:
-            return 0
-        try:
-            f = float(value)
-        except (TypeError, ValueError):
-            return 0
-        if math.isnan(f):
-            return 0
-        return int(f)
+    A number is read as :func:`int_or_zero` reads it.
+    """
+    column = batch.column(name)
+    if pa.types.is_integer(column.type):
+        values = pc.fill_null(column, 0).to_numpy(zero_copy_only=False)
+    else:
+        scans, numbers = by_distinct(batch, [name], lambda row: int_or_zero(row[name]))
+        values = np.array(numbers, dtype=np.int64)[scans]
+    scanned = values != 0
+    offsets = pa.array(np.concatenate([[0], np.cumsum(scanned)]), type=pa.int32())
+    return pa.ListArray.from_arrays(offsets, pa.array(values[scanned]).cast(kind.value_type), type=kind)

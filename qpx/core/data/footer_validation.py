@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from qpx.core.data.identity import SET_VALUED_FIELDS, derive_composite_id
+import pyarrow as pa
+import pyarrow.compute as pc
+
+from qpx.core.data.identity import SET_VALUED_FIELDS, derive_composite_id, derive_composite_ids
 from qpx.core.data.schema import SOURCE_DATASET_COLUMN
 from qpx.core.data.validation import ValidationIssue, _issue
 from qpx.core.sql import sql_build, validate_identifier
@@ -117,9 +120,13 @@ def stale_identity_issues(engine, query: str, view, columns: list[str], footers,
     reader = engine.connection.sql(sql_build("SELECT $selected FROM ($query)", selected=selected, query=query))
     rows = stale = 0
     for batch in reader.to_arrow_reader(_CHECK_IDENTITY_BATCH_ROWS):
-        for row in batch.to_pylist():
-            rows += 1
-            stale += row[id_field] != derive_composite_id(row, composite)
+        rows += batch.num_rows
+        derived = derive_composite_ids({name: batch.column(name) for name in composite}, composite, batch.num_rows)
+        if derived is None:
+            stale += sum(row[id_field] != derive_composite_id(row, composite) for row in batch.to_pylist())
+        else:
+            matched = pc.sum(pc.fill_null(pc.equal(batch.column(id_field), pa.array(derived)), False)).as_py() or 0
+            stale += batch.num_rows - matched
     if not stale:
         return []
     message = f"{stale} of {rows} {id_field} values do not match the declared composite ({', '.join(composite)})"

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import re
 import shutil
 import uuid
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Sequence
@@ -27,7 +29,7 @@ from qpx.core.engine import create_connection
 from qpx.core.scan import scan_from_native_id
 from qpx.core.semantic_validation import _CANONICAL, _TAGS
 from qpx.core.sql import sql_build, validate_identifier
-from qpx.core.struct_lists import file_layouts, restore_table
+from qpx.core.struct_lists import file_layouts, restore_table, table_records
 from qpx.dataset import Dataset
 from qpx.transforms.accession_normalizer import ACCESSION_VIEWS, _entry_names, with_accessions
 from qpx.transforms.measured_mz import RowFix, follow_measured_mz
@@ -102,12 +104,13 @@ _REPEATED_ROWS_SQL = (
     "WHERE copy > 1 ORDER BY position"
 )
 _GROUP_QVALUE_JOIN = (
-    "LEFT JOIN (SELECT list_sort(pg_accessions) AS members, min(global_qvalue) AS qvalue "
+    "LEFT JOIN (SELECT list_sort(list_distinct(pg_accessions)) AS members, min(global_qvalue) AS qvalue "
     "FROM read_parquet($pg) GROUP BY members) AS g "
-    "ON list_sort([member.accession FOR member IN v.pg_accessions]) = g.members"
+    "ON list_sort(list_distinct([member.accession FOR member IN v.pg_accessions])) = g.members"
 )
 
 
+@lru_cache(maxsize=1024)
 def _label(value):
     return value if value is None else normalize_label(_LABEL_ERRATA.get(value, value))
 
@@ -120,6 +123,22 @@ def _footer(path: Path) -> dict[bytes, bytes]:
     return pq.read_metadata(path).metadata or {}
 
 
+@contextmanager
+def _collections_paused():
+    """No cyclic garbage collection within, and collection as it was after.
+
+    A batch is millions of dicts and lists, which reference counting frees; the collections that scanned
+    them took a fifth to two fifths of a migration.
+    """
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
 def _batches(path: Path):
     """The records of *path*, with its struct lists read back as lists."""
     source = pq.ParquetFile(path)
@@ -127,7 +146,7 @@ def _batches(path: Path):
     try:
         with create_connection() as con:
             for batch in source.iter_batches(_BATCH_ROWS):
-                yield restore_table(con, pa.Table.from_batches([batch]), layouts).to_pylist()
+                yield table_records(restore_table(con, pa.Table.from_batches([batch]), layouts))
     finally:
         source.close()
 
@@ -135,10 +154,12 @@ def _batches(path: Path):
 def _keep_schema_fields(writer, records: list[dict], named: set[str]) -> list[dict]:
     """Drop columns the current schema no longer has, naming those not in *named* and adding them to it."""
     names = set(writer.arrow_schema.names)
-    dropped = {key for record in records for key in record} - names
+    dropped = set().union(*records) - names
     if dropped - named:
         logger.warning("Dropping columns outside the schema: %s", sorted(dropped - named))
         named |= dropped
+    if not dropped:
+        return records
     return [{key: value for key, value in record.items() if key in names} for record in records]
 
 
@@ -178,6 +199,7 @@ def _modification(entry: dict) -> dict:
     return {**entry, "name": name, "accession": accession, "positions": positions}
 
 
+@lru_cache(maxsize=65536)
 def _peptidoform(peptidoform: str) -> str:
     """The canonical peptidoform; MSNet wrote ProForma tags after the mzTab dot of the N-terminus, .[Acetyl]PEPTIDE."""
     if peptidoform.startswith("."):
@@ -521,17 +543,18 @@ def _migrate_view(
         # The rows are now those that qpx writes for the creator, and the andes fix sets unique itself.
         without = (b"software_provider", UNIQUE_DEFINITION_FOOTER_KEY) if _written_by_andes(footer) else (b"software_provider",)
         writer.keep_footer(footer | unique_definition_footer(writer.arrow_schema.names, footer), without)
-        for records in _batches(source):
-            pairs = _migrated_pairs(view, footer, records, fixes)
-            respell_runs(pairs, spellings)
-            _follow_ids(pairs, references)
-            if keep_ids:
-                _keep_psm_ids(pairs, source_rows)
-            if track:
-                old_ids.extend(record.get(ORDINAL_IDS[view]) for record, _ in pairs)
-            writer.write_batch(_keep_schema_fields(writer, [row for _, row in pairs], dropped))
-            rows += len(pairs)
-            source_rows += len(records)
+        with _collections_paused():
+            for records in _batches(source):
+                pairs = _migrated_pairs(view, footer, records, fixes)
+                respell_runs(pairs, spellings)
+                _follow_ids(pairs, references)
+                if keep_ids:
+                    _keep_psm_ids(pairs, source_rows)
+                if track:
+                    old_ids.extend(record.get(ORDINAL_IDS[view]) for record, _ in pairs)
+                writer.write_batch(_keep_schema_fields(writer, [row for _, row in pairs], dropped))
+                rows += len(pairs)
+                source_rows += len(records)
     if view == "feature" and source_rows > rows:
         logger.warning("Dropped %d features of %s that hold a label twice", source_rows - rows, source.name)
     if track:

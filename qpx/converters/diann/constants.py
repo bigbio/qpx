@@ -58,7 +58,8 @@ def to_proforma(modified_sequence: str, mod_masses: tuple[tuple[str, float], ...
     return _tagged_proforma(modified_sequence, mod_masses)
 
 
-@lru_cache(maxsize=8192)
+# Holds the modified sequences of a large report: the pg view parses them again for every batch of runs.
+@lru_cache(maxsize=1 << 17)
 def _tagged_proforma(modified_sequence: str, mod_masses: tuple[tuple[str, float], ...]) -> str:
     """The ProForma string of a Modified.Sequence that carries modification tags."""
     masses = dict(mod_masses)

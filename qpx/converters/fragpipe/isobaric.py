@@ -7,12 +7,11 @@ from pathlib import Path
 import duckdb
 
 from qpx.converters.channel_labels import normalize_label
-from qpx.converters.utils import safe_float
 from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path
 
 TMT_REPORT_INTENSITY = "tmt_integrator_log2_abundance"
-_MS1_INTENSITY = "ms1_intensity"
+MS1_INTENSITY = "ms1_intensity"
 
 
 def load_channel_annotation(path: str | Path) -> dict[str, str]:
@@ -39,24 +38,6 @@ def plex_runs(psm_path: str) -> list[str]:
         FROM read_csv('{escape_path(psm_path)}', delim='\t', header=true, all_varchar=true) ORDER BY run"""
     ).fetchall()
     return [run for (run,) in rows if run]
-
-
-def channel_intensities(row, channels: dict[str, str]) -> list[dict] | None:
-    """One entry per channel, null for FragPipe's zero; ``None`` when no channel was quantified."""
-    entries = []
-    for column, label in channels.items():
-        value = safe_float(row.get(column))
-        entries.append({"label": label, "intensity": value if value is not None and value > 0 else None})
-    return entries if any(entry["intensity"] is not None for entry in entries) else None
-
-
-def ms1_additional_intensity(row, intensities: list[dict]) -> list[dict] | None:
-    """The precursor's MS1 intensity, once per feature under its first quantified channel."""
-    ms1 = safe_float(row.get("Intensity"))
-    if ms1 is None or ms1 <= 0:
-        return None
-    label = next(entry["label"] for entry in intensities if entry["intensity"] is not None)
-    return [{"label": label, "intensities": [{"intensity_name": _MS1_INTENSITY, "intensity_value": ms1}]}]
 
 
 def load_tmt_report(path: str | Path, channels: dict[str, str]) -> dict[str, dict[str, float]]:

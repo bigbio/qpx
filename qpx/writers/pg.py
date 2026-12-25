@@ -20,7 +20,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from qpx.core.data import PgSchema
-from qpx.writers.base import BaseWriter
+from qpx.writers.base import BaseWriter, records_table
 from qpx.writers.derived import fill_anchor_run, fill_group_ids
 
 
@@ -135,7 +135,7 @@ class PgWriter(BaseWriter):
     def _write_batch(self, records: list[dict]):
         """Explode ``intensities`` into one row per label, then buffer/flush."""
         schema = self._relaxed_id_schema()
-        self._buffer_rows(_explode_pg_table(pa.Table.from_pylist(records, schema=_record_schema(schema)), schema))
+        self._buffer_rows(_explode_pg_table(records_table(records, _record_schema(schema)), schema))
 
     def _buffer_rows(self, table: pa.Table) -> None:
         """Buffer exploded rows; full batches of ``batch_size`` rows are written as for any other view."""

@@ -7,7 +7,11 @@ from abc import ABC
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
+import numpy as np
+import pyarrow as pa
+
 from qpx.converters.base import BaseConverter, resolve_columns
+from qpx.converters.columnar import by_distinct, entry_lists, taken
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.ptm import build_proforma, from_proforma, modification_tag, position_site
 from qpx.core.files import RUN_FILE_SUFFIX_PATTERN, run_file_stem
@@ -142,33 +146,61 @@ class PdPsmTable(BaseConverter, ABC):
         ).fetchall()
         return dict(rows)
 
-    def spectrum_fields(self, row: dict) -> dict:
-        """The PSM's precursor, retention time and search values."""
-        r = self._resolved
-        return {
-            "run_file_name": row["_run"],
-            "scan": [int(row["_scan"])],
-            "observed_mz": _number(row, r, "observed_mz"),
-            "mass_error_ppm": _number(row, r, "mass_error_ppm"),
-            "rt": _seconds(_number(row, r, "rt")),
-            "posterior_error_probability": _number(row, r, "posterior_error_probability"),
-            "missed_cleavages": _integer(_number(row, r, "missed_cleavages")),
-            "ion_mobility": _number(row, r, "ion_mobility"),
-        }
+    def row_checks(self) -> list[tuple[list[str], object]]:
+        """The groups of _kept_rows for what skips a PSM: a scan that is no number, and missed cleavages, in a tuple."""
+        column = self._resolved.get("missed_cleavages")
+        return [
+            (["_scan"], lambda row: int(row["_scan"])),
+            ([column] if column else [], lambda row: (_integer(_float(row.get(column))),)),
+        ]
 
-    def search_scores(self, row: dict) -> list[dict] | None:
-        """The search engine scores, the rank, and the precursor's share of the isolation window."""
-        scores = []
-        for sources, name, higher_better in _SCORES:
-            for column in sources:
-                value = _float(row.get(column))
-                if value is not None:
-                    scores.append({"score_name": name, "score_value": value, "higher_better": higher_better})
-                    break
-        interference = _number(row, self._resolved, "isolation_interference")
-        if interference is not None:
-            scores.append({"score_name": "parent_ion_fraction", "score_value": 1 - interference / 100, "higher_better": True})
-        return scores or None
+    def spectrum_columns(
+        self, batch: pa.RecordBatch, types: dict, missed: tuple[np.ndarray, list], apex: np.ndarray | None = None
+    ) -> dict[str, pa.Array]:
+        """The run, scan, precursor, retention time (in seconds) and search value columns of the PSMs of *batch*.
+
+        *missed* are the combinations and values of the missed cleavages check; the *apex*
+        retention time in minutes, NaN for none, is the rt where given.
+        """
+        r = self._resolved
+        columns = {
+            "run_file_name": batch.column("_run").cast(types["run_file_name"]),
+            "scan": pa.ListArray.from_arrays(
+                pa.array(np.arange(batch.num_rows + 1), pa.int32()),
+                batch.column("_scan").cast(types["scan"].value_type),
+                type=types["scan"],
+            ),
+        }
+        for field in ("observed_mz", "mass_error_ppm", "posterior_error_probability", "ion_mobility"):
+            columns[field] = _masked(*_numbers(batch, r.get(field)), types[field])
+        minutes, known = _numbers(batch, r.get("rt"))
+        if apex is not None:
+            minutes, known = np.where(np.isnan(apex), minutes, apex), known | ~np.isnan(apex)
+        columns["rt"] = _masked(minutes * 60, known, types["rt"])
+        combinations, values = missed
+        columns["missed_cleavages"] = taken([value[0] for value in values], combinations, types["missed_cleavages"])
+        return columns
+
+    def score_columns(self, batch: pa.RecordBatch) -> tuple[np.ndarray, np.ndarray, list[str], list[bool]]:
+        """Per row and score, whether the PSM has it and its value; the names and directions.
+
+        The scores are the search engine scores, the rank, and the precursor's share of the isolation window.
+        """
+        keep, values = [], []
+        for sources, _, _ in _SCORES:
+            value, known = np.zeros(batch.num_rows), np.zeros(batch.num_rows, dtype=bool)
+            # The first source with a value gives it.
+            for column in reversed(sources):
+                found, given = _numbers(batch, column)
+                value, known = np.where(given, found, value), known | given
+            keep.append(known)
+            values.append(value)
+        interference, known = _numbers(batch, self._resolved.get("isolation_interference"))
+        keep.append(known)
+        values.append(1 - interference / 100)
+        names = [name for _, name, _ in _SCORES] + ["parent_ion_fraction"]
+        higher = [higher_better for _, _, higher_better in _SCORES] + [True]
+        return np.column_stack(keep), np.column_stack(values), names, higher
 
 
 _SCORES = (
@@ -194,13 +226,33 @@ def _float(value: object) -> float | None:
         return None
 
 
-def _number(row: dict, resolved: dict, field: str) -> float | None:
-    return _float(row.get(resolved.get(field)))
+def _numbers(batch: pa.RecordBatch, column: str | None) -> tuple[np.ndarray, np.ndarray]:
+    """The *column* as _float reads each value, and whether it gives one; none without the column."""
+    if column is None or column not in batch.schema.names:
+        return np.zeros(batch.num_rows), np.zeros(batch.num_rows, dtype=bool)
+    inverse, values = by_distinct(batch, [column], lambda row: _float(row[column]))
+    numbers = np.array([0.0 if value is None else value for value in values], dtype=np.float64)
+    return numbers[inverse], np.array([value is not None for value in values], dtype=bool)[inverse]
+
+
+def _masked(values: np.ndarray, known: np.ndarray, kind: pa.DataType) -> pa.Array:
+    """*values* as an array of *kind*, null where not *known*; a NaN that is known stays NaN."""
+    return pa.array(values, mask=~known).cast(kind)
+
+
+def score_entries(kind: pa.ListType, keep: np.ndarray, values: np.ndarray, names: list[str], higher: list[bool]) -> pa.Array:
+    """The scores of each row that *keep* marks, in score order; null where it has none."""
+    return entry_lists(
+        kind,
+        keep,
+        {
+            "score_name": np.array(names, dtype=object),
+            # Given per kept entry, so that a NaN score stays a value.
+            "score_value": pa.array(values[keep], pa.float64()),
+            "higher_better": np.array(higher, dtype=bool),
+        },
+    )
 
 
 def _integer(value: float | None) -> int | None:
     return None if value is None else int(value)
-
-
-def _seconds(minutes: float | None) -> float | None:
-    return None if minutes is None else minutes * 60

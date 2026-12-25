@@ -8,6 +8,9 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from string import whitespace
 
+import pyarrow as pa
+import pyarrow.compute as pc
+
 from qpx.converters.base import BaseConverter
 from qpx.converters.channel_labels import (
     experiment_type_from_labels,
@@ -15,6 +18,7 @@ from qpx.converters.channel_labels import (
     read_sdrf_labels,
     resolve_channel_labels,
 )
+from qpx.converters.columnar import BatchColumns, scan_lists
 from qpx.converters.openms_consensus.feature_adapter import to_modifications, to_proforma
 from qpx.converters.quantms_msstats.queries import _NORMALIZED_SQL
 from qpx.converters.sdrf import _SENTINELS, _is_sentinel
@@ -115,6 +119,24 @@ def _split_proteins(values: Iterable[str]) -> list[str]:
 def _is_decoy(accessions: list[str]) -> bool:
     """Return true only when every reported protein is a decoy accession."""
     return bool(accessions) and all(accession.lower().startswith(_DECOY_PREFIXES) for accession in accessions)
+
+
+def _protein_fields(row: dict) -> tuple:
+    """pg_accessions, anchor_protein and is_decoy of a feature's ProteinNames, joined by ``;``."""
+    accessions = _split_proteins([row["proteins"]] if row["proteins"] else [])
+    pg_accessions = [{"accession": accession, "start": None, "end": None, "pre": None, "post": None} for accession in accessions]
+    return pg_accessions, accessions[0] if accessions else None, _is_decoy(accessions)
+
+
+def _intensities(labels: pa.ListArray, values: pa.ListArray, kind: pa.ListType) -> pa.Array:
+    """The intensity of each label of a feature; MSstats writes 0 for a channel without a quantity."""
+    quantities = values.flatten()
+    quantities = pc.if_else(pc.equal(quantities, 0), pa.scalar(None, quantities.type), quantities)
+    entry = kind.value_type
+    entries = pa.StructArray.from_arrays(
+        [labels.flatten().cast(entry.field("label").type), quantities.cast(entry.field("intensity").type)], fields=list(entry)
+    )
+    return pa.ListArray.from_arrays(pc.subtract(labels.offsets, labels.offsets[0]), entries, type=kind)
 
 
 def _as_channel_position(value: object) -> int | None:
@@ -507,42 +529,36 @@ class QuantmsMsstatsFeatureAdapter(BaseConverter):
             batch_size=chunksize,
             identity_composite=FEATURE_IDENTITY_COMPOSITE,
         ) as writer:
+            schema = writer.record_schema
             for batch in self._query_batched(query, chunksize):
-                records = [self._feature_record(row) for row in batch.to_pylist()]
-                writer.write_batch(records)
-                written += len(records)
+                writer.write_record_table(self._feature_table(batch, schema))
+                written += batch.num_rows
         if not written:
             raise ValueError("QuantMS MSstats conversion produced no Feature rows")
         self.logger.info("Wrote %d Features to %s", written, output_path)
 
-    def _feature_record(self, row: dict) -> dict:
-        accessions = _split_proteins(row["protein_names"] or [])
-        pg_accessions = [
-            {"accession": accession, "start": None, "end": None, "pre": None, "post": None} for accession in accessions
-        ]
-        scan_number = row["scan_number"]
-        return {
-            "sequence": row["sequence"],
-            "peptidoform": row["peptidoform"],
-            "modifications": self._modifications[row["peptide_raw"]],
-            "charge": row["charge"],
-            "is_decoy": _is_decoy(accessions),
-            "calculated_mz": None,
-            "observed_mz": None,
-            "run_file_name": row["run_file_name"],
-            "scan": [scan_number] if scan_number is not None else [],
-            "rt": row["rt"],
-            # MSstats writes 0 for a channel without a quantity.
-            "intensities": [
-                {"label": label, "intensity": intensity or None}
-                for label, intensity in zip(row["labels"], row["intensity_values"], strict=True)
-            ],
-            "pg_accessions": pg_accessions,
-            "anchor_protein": accessions[0] if accessions else None,
-            "unique": row["is_unique"],
-            "is_group_unique": row["is_group_unique"],
-            "id_run_file_name": row["run_file_name"],
-        }
+    def _feature_table(self, batch: pa.RecordBatch, schema: pa.Schema) -> pa.Table:
+        """The features of a batch of grouped MSstats rows on *schema*."""
+        batch = batch.append_column("proteins", pc.binary_join(batch.column("protein_names"), ";"))
+        columns = BatchColumns(batch, schema)
+        columns.distinct(("pg_accessions", "anchor_protein", "is_decoy"), ["proteins"], _protein_fields)
+        columns.distinct(("modifications",), ["peptide_raw"], lambda row: (self._modifications[row["peptide_raw"]],))
+        for field, name in (
+            ("sequence", "sequence"),
+            ("peptidoform", "peptidoform"),
+            ("charge", "charge"),
+            ("run_file_name", "run_file_name"),
+            ("id_run_file_name", "run_file_name"),
+            ("rt", "rt"),
+            ("unique", "is_unique"),
+            ("is_group_unique", "is_group_unique"),
+        ):
+            columns[field] = batch.column(name).cast(columns.types[field])
+        columns["scan"] = scan_lists(batch, "scan_number", columns.types["scan"])
+        columns["intensities"] = _intensities(
+            batch.column("labels"), batch.column("intensity_values"), columns.types["intensities"]
+        )
+        return columns.table()
 
     def _register_frame(self, name: str, frame: pd.DataFrame) -> None:
         table = validate_table(name)
