@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 import re
+from typing import Optional
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 
 from qpx.converters.channel_labels import normalize_label
-from qpx.converters.proteome_discoverer.reports import PdPsmTable, peptide_identity, split_accessions
+from qpx.converters.columnar import (
+    BatchColumns,
+    additional_lists,
+    entry_lists,
+    floats,
+    matrix,
+    named_entries,
+    single_entry_lists,
+    taken,
+)
+from qpx.converters.proteome_discoverer.reports import PdPsmTable, peptide_identity, score_entries, split_accessions
 from qpx.converters.ptm import compute_precursor_mz
-from qpx.converters.utils import peptide_specificity, protein_groups_of, safe_float
+from qpx.converters.utils import peptide_specificity, protein_groups_of
+from qpx.core.lazy_pandas import pd
 from qpx.core.sql import sql_build
 from qpx.writers.feature import FeatureWriter
 
@@ -28,24 +44,10 @@ _FEATURE_SQL = """SELECT * FROM pd_psms JOIN (
 ORDER BY _row"""
 
 
-def _feature_scores(scores: list[dict] | None) -> tuple[list[dict] | None, float | None]:
-    """A PSM's scores without parent_ion_fraction, and that value.
-
-    On a feature the precursor's share of the isolation window is a column, not a score (scores.md).
-    """
-    kept = [score for score in scores or [] if score["score_name"] != "parent_ion_fraction"]
-    fraction = next((score["score_value"] for score in scores or [] if score["score_name"] == "parent_ion_fraction"), None)
-    return kept or None, fraction
-
-
-def _precursor_proteins(row: dict) -> tuple[set[str], list[str]]:
-    """The master proteins of a precursor's PSMs, and the proteins it maps to: none when no PSM lists any."""
-    masters, mapped = (
-        {accession for accessions in row[name] or () for accession in split_accessions(accessions)}
-        for name in ("_masters", "_mapped")
-    )
-    # A master protein of any PSM is one the peptide maps to, also where that PSM lists no proteins.
-    return masters, sorted(mapped | masters) if mapped else []
+def _joined(lists: pa.Array) -> pa.Array:
+    """The cells of each list joined by ``;``, a missing cell as an empty one; null for a missing list."""
+    cells = pa.ListArray.from_arrays(lists.offsets, pc.fill_null(lists.values, ""), mask=lists.is_null())
+    return pc.binary_join(cells, ";")
 
 
 def reporter_channels(columns) -> dict[str, str]:
@@ -76,11 +78,11 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
             self.logger.warning("This PSM export has no abundance columns, so no feature view is written")
             return False
         with FeatureWriter(output_path, creator="proteome_discoverer", struct_tables="proteome_discoverer") as writer:
+            schema = writer.record_schema
             for batch in self._query_batched(self._query(ms1), chunksize):
-                records = self._transform_rows_with_skip(batch.to_pylist(), self._record, "Proteome Discoverer feature")
-                if records:
-                    self._track_scores(records)
-                    writer.write_batch(records)
+                table = self._feature_table(batch, schema)
+                if table is not None:
+                    writer.write_record_table(table)
         return True
 
     def write_pepmap(self, output_path: str) -> bool:
@@ -131,70 +133,123 @@ class ProteomeDiscovererFeatureAdapter(PdPsmTable):
             candidate=self._candidate_order(),
         )
 
-    def _quantities(self, row: dict) -> tuple[list[dict] | None, list[dict] | None]:
-        ms1 = row["_ms1"] if row["_ms1"] and row["_ms1"] > 0 else None
-        if not self._channels:
-            if ms1 is None:
-                return None, None
-            additional = [{"intensity_name": "spectral_count", "intensity_value": float(row["_psm_count"])}]
-            return [{"label": "LFQ", "intensity": ms1}], [{"label": "LFQ", "intensities": additional}]
-        intensities = []
-        for position, label in enumerate(self._channels.values()):
-            value = row[f"_channel_{position}"]
-            intensities.append({"label": label, "intensity": value if value and value > 0 else None})
-        quantified = next((entry["label"] for entry in intensities if entry["intensity"] is not None), None)
-        if quantified is None:
-            return None, None
-        if ms1 is None:
-            return intensities, None
-        return intensities, [{"label": quantified, "intensities": [{"intensity_name": "ms1_intensity", "intensity_value": ms1}]}]
-
-    def _record(self, row: dict) -> dict | None:
-        intensities, additional = self._quantities(row)
-        if intensities is None:
+    def _feature_table(self, batch: pa.RecordBatch, schema: pa.Schema) -> Optional[pa.Table]:
+        """The features of *batch* on *schema*: those of the precursors with a quantity."""
+        quantified = self._quantities(batch)[0]
+        if not quantified.all():
+            batch = batch.filter(pa.array(quantified))
+        batch = batch.append_column("_master_cells", _joined(batch.column("_masters")))
+        batch = batch.append_column("_mapped_cells", _joined(batch.column("_mapped")))
+        anchor_column = self._resolved.get("anchor_protein")
+        found = self._kept_rows(
+            batch,
+            [
+                (["_sequence", "_modifications", "_charge"], self._peptide),
+                *self.row_checks(),
+                ([*filter(None, [anchor_column]), "_master_cells", "_mapped_cells"], self._proteins),
+            ],
+            "Proteome Discoverer feature",
+        )
+        if found is None:
             return None
+        batch, [(peptides, peptide_values), _, missed, (proteins, protein_values)] = found
+        self._track_scores([{"modifications": value[1]} for value in peptide_values])
+        self._note_peptides(batch.column("_sequence").to_pylist(), peptides, peptide_values, proteins, protein_values)
+        columns = BatchColumns(batch, schema)
+        types = columns.types
+        for position, field in enumerate(("peptidoform", "modifications", "calculated_mz")):
+            columns[field] = taken([value[position] for value in peptide_values], peptides, types[field])
+        for position, field in enumerate(("pg_accessions", "anchor_protein", "unique", "is_group_unique", "gg_names")):
+            columns[field] = taken([value[position] for value in protein_values], proteins, types[field])
+        apex_column = self._resolved.get("apex_rt")
+        columns |= self.spectrum_columns(batch, types, missed, floats(batch, apex_column) if apex_column else None)
+        keep, values, names, higher = self.score_columns(batch)
+        # On a feature the precursor's share of the isolation window is a column, not a score (scores.md).
+        self._discovered_scores.update(name for name, present in zip(names[:-1], keep[:, :-1].any(axis=0)) if present)
+        columns["additional_scores"] = score_entries(
+            types["additional_scores"], keep[:, :-1], values[:, :-1], names[:-1], higher[:-1]
+        )
+        columns["parent_ion_fraction"] = pa.array(values[:, -1], mask=~keep[:, -1]).cast(types["parent_ion_fraction"])
+        columns |= self._intensities(batch, types)
+        columns |= {
+            "sequence": batch.column("_sequence").cast(types["sequence"]),
+            "charge": batch.column("_charge").cast(types["charge"]),
+            "precursor_qvalue": batch.column("_qvalue").cast(types["precursor_qvalue"]),
+            "is_decoy": pa.array(np.zeros(batch.num_rows, dtype=bool)),
+            "id_run_file_name": batch.column("_run").cast(types["id_run_file_name"]),
+            "identification_type": pa.repeat("direct", batch.num_rows).cast(types["identification_type"]),
+        }
+        return columns.table()
+
+    def _quantities(self, batch: pa.RecordBatch) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """Whether each precursor has a quantity, its largest MS1 abundance (NaN for none) and its reporter sums.
+
+        A label-free precursor has one with an MS1 abundance; a reporter one with any channel above zero.
+        """
+        ms1 = batch.column("_ms1").to_numpy(zero_copy_only=False)
+        ms1 = np.where(ms1 > 0, ms1, np.nan)
+        if not self._channels:
+            return ~np.isnan(ms1), ms1, None
+        values = matrix(
+            [batch.column(f"_channel_{position}").to_numpy(zero_copy_only=False) for position in range(len(self._channels))],
+            batch.num_rows,
+        )
+        return (values > 0).any(axis=1), ms1, values
+
+    def _intensities(self, batch: pa.RecordBatch, types: dict) -> dict[str, pa.Array]:
+        """intensities and additional_intensities: the MS1 abundance with the spectral count, or the reporter sums with it."""
+        _, ms1, values = self._quantities(batch)
+        kind, additional = types["intensities"], types["additional_intensities"]
+        if values is None:
+            label = pa.repeat("LFQ", batch.num_rows)
+            counts = batch.column("_psm_count").to_numpy(zero_copy_only=False).astype(np.float64)
+            return {
+                "intensities": single_entry_lists(kind, label, ms1),
+                "additional_intensities": additional_lists(
+                    additional, label, named_entries(additional, "spectral_count", counts, np.ones(batch.num_rows, dtype=bool))
+                ),
+            }
+        labels = np.array(list(self._channels.values()), dtype=object)
+        present = values > 0
+        quantified = pa.array(labels[present.argmax(axis=1)], pa.string())
+        return {
+            "intensities": entry_lists(
+                kind, np.ones(values.shape, dtype=bool), {"label": labels, "intensity": np.where(present, values, np.nan)}
+            ),
+            "additional_intensities": additional_lists(
+                additional, quantified, named_entries(additional, "ms1_intensity", ms1, ~np.isnan(ms1))
+            ),
+        }
+
+    def _peptide(self, row: dict) -> tuple:
+        """Peptidoform, modifications and calculated m/z of a precursor."""
         sequence, charge = row["_sequence"], row["_charge"]
         peptidoform, modifications = peptide_identity(sequence, row["_modifications"])
+        return peptidoform, modifications, compute_precursor_mz(peptidoform, None if pd.isna(charge) else int(charge))
+
+    def _proteins(self, row: dict) -> tuple:
+        """pg_accessions, anchor_protein, unique, is_group_unique and gg_names of a precursor, and the proteins it maps to.
+
+        Its master proteins and those of its PSMs, and the proteins they map to: none when no
+        PSM lists any. A master protein of any PSM is one the peptide maps to, also where that
+        PSM lists no proteins.
+        """
         masters = split_accessions(row.get(self._resolved.get("anchor_protein")))
-        known, mapped = _precursor_proteins(row)
+        known = set(split_accessions(row["_master_cells"]))
+        mapped = set(split_accessions(row["_mapped_cells"]))
+        mapped = sorted(mapped | known) if mapped else []
         anchor = masters[0] if masters else None
-        if mapped:
-            self._pepmap.setdefault(peptidoform, (sequence, set()))[1].update(mapped)
-        spectrum = self.spectrum_fields(row)
-        apex_minutes = safe_float(row.get(self._resolved.get("apex_rt")))
-        if apex_minutes is not None:
-            spectrum["rt"] = apex_minutes * 60
         members = self._protein_groups.get(anchor) or masters
         unique, specific = peptide_specificity(mapped, members, self._groups_of, known=known)
         gene = self._genes.get(anchor)
-        scores, interference = _feature_scores(self.search_scores(row))
-        return {
-            **spectrum,
-            "sequence": sequence,
-            "peptidoform": peptidoform,
-            "modifications": modifications,
-            "charge": charge,
-            "is_decoy": False,
-            "calculated_mz": compute_precursor_mz(peptidoform, charge),
-            "precursor_qvalue": row["_qvalue"],
-            "additional_scores": scores,
-            "predicted_rt": None,
-            "cv_params": None,
-            "intensities": intensities,
-            "additional_intensities": additional,
-            "pg_accessions": [
-                {"accession": accession, "start": None, "end": None, "pre": None, "post": None} for accession in members
-            ]
-            or None,
-            "anchor_protein": anchor,
-            "unique": unique,
-            "is_group_unique": specific,
-            "gg_names": [gene] if gene else None,
-            "id_run_file_name": row["_run"],
-            "identification_type": "direct",
-            "parent_ion_fraction": interference,
-            "ion_mobility_start": None,
-            "ion_mobility_stop": None,
-            "rt_start": None,
-            "rt_stop": None,
-        }
+        pg_accessions = [{"accession": accession, "start": None, "end": None, "pre": None, "post": None} for accession in members]
+        return pg_accessions or None, anchor, unique, specific, [gene] if gene else None, mapped
+
+    def _note_peptides(
+        self, sequences: list[str], peptides: np.ndarray, peptide_values: list, proteins: np.ndarray, protein_values: list
+    ) -> None:
+        """Add the proteins each precursor maps to to its peptidoform's in the pepmap."""
+        for sequence, peptide, protein in zip(sequences, peptides, proteins):
+            mapped = protein_values[protein][5]
+            if mapped:
+                self._pepmap.setdefault(peptide_values[peptide][0], (sequence, set()))[1].update(mapped)
