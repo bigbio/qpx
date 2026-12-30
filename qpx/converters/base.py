@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from itertools import chain
 
 import duckdb
@@ -19,6 +19,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from qpx.converters.channel_labels import sdrf_runs
+from qpx.converters.columnar import by_distinct
 from qpx.converters.ptm import compute_precursor_mz, from_proforma
 from qpx.core.cleavage import count_missed_cleavages
 from qpx.core.engine import create_converter_connection
@@ -27,6 +28,17 @@ from qpx.core.lazy_pandas import pd
 from qpx.core.sql import escape_path, sql_build, validate_identifier, validate_table
 from qpx.core.struct_lists import file_layouts, restore_sql
 from qpx.writers.pepmap import PepMapWriter
+
+# The errors that skip the row they come from, which is counted, rather than stop the conversion.
+ROW_ERRORS = (ValueError, TypeError, KeyError, IndexError, ArithmeticError)
+# What a function of a row's distinct values gives when it raises one of those.
+_FAILED = object()
+
+
+def _kept_combinations(combinations: np.ndarray, values: list) -> tuple[np.ndarray, list]:
+    """The *combinations* renumbered to those they have, and the *values* of those."""
+    have, combinations = np.unique(combinations, return_inverse=True)
+    return combinations.reshape(-1), [values[combination] for combination in have]
 
 
 def resolve_columns(
@@ -264,36 +276,43 @@ class BaseConverter(ABC):
                 columns[field.name] = pa.nulls(len(table), type=field.type)
         return pa.table(columns, schema=target_schema)
 
-    def _transform_rows_with_skip(
-        self,
-        rows: Iterable[dict],
-        transform_fn: Callable[[dict], dict | list[dict] | None],
-        debug_label: str,
-        warning_label: str = "",
-    ) -> list[dict]:
-        """Transform rows, skipping and counting only the supported row errors."""
-        records: list[dict] = []
-        skipped = 0
-        for row in rows:
-            try:
-                rec = transform_fn(row)
-                if isinstance(rec, list):
-                    records.extend(rec)
-                elif rec is not None:
-                    records.append(rec)
-            except (ValueError, TypeError, KeyError, IndexError, ArithmeticError) as exc:
-                skipped += 1
-                self.logger.debug("Skipping %s row: %s", debug_label, exc)
+    def _kept_rows(
+        self, batch: pa.RecordBatch, groups: list[tuple[list[str], Callable[[dict], object]]], row_label: str
+    ) -> tuple[pa.RecordBatch, list[tuple[np.ndarray, list]]] | None:
+        """The rows of *batch* that each of the *groups* keeps, ``(columns, fn)`` with *fn* worked out once per distinct combination.
+
+        Returns those rows and, per group, each kept row's combination and *fn* of each
+        combination they have; None when no row is kept. A combination for which *fn* returns
+        None drops its rows; one on which it raises a row error has its rows skipped and counted.
+        """
+
+        def guarded(fn: Callable[[dict], object]) -> Callable[[dict], object]:
+            def attempt(row: dict) -> object:
+                try:
+                    return fn(row)
+                except ROW_ERRORS as exc:
+                    self.logger.debug("Skipping %s row: %s", row_label, exc)
+                    return _FAILED
+
+            return attempt
+
+        # Per row: 0 when a group failed on it, 1 when one dropped it, 2 when all keep it.
+        outcome = np.full(batch.num_rows, 2, dtype=np.int8)
+        found = []
+        for names, fn in groups:
+            combinations, values = by_distinct(batch, names, guarded(fn))
+            codes = np.array([0 if value is _FAILED else 1 if value is None else 2 for value in values], dtype=np.int8)
+            outcome = np.minimum(outcome, codes[combinations])
+            found.append((combinations, values))
+        kept = outcome == 2
+        skipped = int(np.count_nonzero(outcome == 0))
         if skipped:
-            total = skipped + len(records)
-            self.logger.warning(
-                "Skipped %d / %d%s rows (%.1f%%) in batch",
-                skipped,
-                total,
-                warning_label,
-                100 * skipped / total,
-            )
-        return records
+            total = skipped + int(np.count_nonzero(kept))
+            self.logger.warning("Skipped %d / %d %s rows (%.1f%%) in batch", skipped, total, row_label, 100 * skipped / total)
+        if not kept.all():
+            batch = batch.filter(pa.array(kept))
+            found = [_kept_combinations(combinations[kept], values) for combinations, values in found]
+        return (batch, found) if batch.num_rows else None
 
     def _table_exists(self, name: str) -> bool:
         """Return True if *name* is registered as a DuckDB table or view."""

@@ -20,7 +20,9 @@ dependencies = [
     # Floor at 21.0: struct columns are cast by field name, which older pyarrow refuses
     # when the fields come in another order than the schema's.
     "pyarrow>=21.0",
-    "pyopenms>=3.3.0,<4.0.0",
+    # Floor at 3.4.0: the mz view reads activation methods with Precursor.getActivationMethodsAsString,
+    # which 3.3 does not bind.
+    "pyopenms>=3.4.0,<4.0.0",
     "numpy>=1.24",
     # Floor at 1.5.1: a dataset opened on DuckDB 1.5.0 may be read from the S3 endpoint of the one closed before it.
     "duckdb>=1.5.1",

@@ -203,6 +203,26 @@ def test_the_reporter_scan_level_and_purity_take_their_fields(converted):
     assert "precursor_purity" not in {s["score_name"] for row in features for s in row["additional_scores"]}
 
 
+def test_the_interference_of_andes_is_the_reporter_interference(converted):
+    """andes' share of the reporter signal from co-isolated peptides keeps its value and direction under the QPX name."""
+
+    def scores(rows, name):
+        return sorted(
+            (s["score_value"], s["higher_better"])
+            for row in rows
+            for s in row["additional_scores"] or []
+            if s["score_name"] == name
+        )
+
+    written = pq.read_table(converted / "andes.feature.parquet").to_pylist()
+    source = pq.read_table(ANDES / "quantms.feature.parquet").to_pylist()
+    assert len(scores(written, "reporter_interference")) == 6
+    assert scores(written, "reporter_interference") == scores(source, "interference")
+    assert not scores(written, "interference")
+    ontology = pq.read_table(converted / "andes.ontology.parquet").to_pylist()
+    assert ("reporter_interference", "feature") in {(row["field_name"], row["view"]) for row in ontology}
+
+
 def test_a_feature_transferred_from_another_run_names_no_psm(tmp_path):
     """With --mbr andes clears the psm_ids of a transferred feature and says how it found each one."""
     table = pq.read_table(ANDES / "quantms.feature.parquet")

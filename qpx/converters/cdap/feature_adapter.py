@@ -18,11 +18,14 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+import numpy as np
+import pyarrow as pa
+
 from qpx.converters.base import resolve_columns
-from qpx.converters.cdap.base_adapter import CdapBaseAdapter
+from qpx.converters.cdap.base_adapter import CdapBaseAdapter, int_or_zero, scan_lists
 from qpx.converters.cdap.constants import CANONICAL_LABELS, DECOY_PREFIX
+from qpx.converters.columnar import entry_lists, floats, matrix, taken, value_codes
 from qpx.converters.mappings import get_field_mappings
-from qpx.core.lazy_pandas import pd
 from qpx.writers.feature import FeatureWriter
 
 _FEATURE_MAP = get_field_mappings("cdap", "feature")
@@ -85,7 +88,11 @@ class CdapFeatureAdapter(CdapBaseAdapter):
             creator=creator,
             identity_composite=_FEATURE_IDENTITY_COMPOSITE,
         ) as writer:
-            self._stream_transform_write(agg_sql, writer, chunksize)
+            schema = writer.record_schema
+            for batch in self._query_batched(agg_sql, chunksize):
+                table = self._feature_table(batch, schema)
+                if table is not None:
+                    writer.write_record_table(table)
 
         self.logger.info("CDAP feature conversion complete -> %s", output_path)
 
@@ -154,108 +161,65 @@ class CdapFeatureAdapter(CdapBaseAdapter):
     # Transformation
     # ------------------------------------------------------------------
 
-    def _transform_batch(self, df: pd.DataFrame) -> list[dict]:
-        """Build feature records from one aggregation batch."""
-        channel_cols = self._channel_cols
-        channel_aliases = [self._safe_channel_alias(c) for c in channel_cols]
-        experiment_type = self._experiment_type
-
-        def _row_fn(row: dict):
-            return self._transform_row(row, channel_cols, channel_aliases, experiment_type)
-
-        return self._transform_batch_with_skip(df, _row_fn, "feature")
-
-    def _transform_row(
-        self,
-        row: dict,
-        channel_cols: list[str],
-        channel_aliases: list[str],
-        experiment_type: str,
-    ) -> Optional[dict]:
-        """Materialise one aggregated PSM group into a QPX Feature record.
+    def _feature_table(self, batch: pa.RecordBatch, schema: pa.Schema) -> Optional[pa.Table]:
+        """The features of one aggregation batch, built column by column on *schema*; None when no row has a peptide.
 
         Numeric fields pre-cast to DOUBLE in SQL may be NaN for unparseable
-        values; ``_finite_float`` / ``_optional_float`` normalise them safely.
+        values, which counts as missing, as for a null.
         """
-        identity = self._parse_peptide_identity(row)
-        if identity is None:
+        columns = self._peptide_columns(batch, schema, "CDAP feature")
+        if columns is None:
             return None
-        charge = self._int_or_zero(row.get("charge"))
-        peptidoform = identity[1]
-        run_file_name = self.strip_run_extension(row.get("file_name"))
-
-        scan_val = self._int_or_zero(row.get("best_scan"))
-        scan: list[int] = [scan_val] if scan_val else []
-
-        observed_mz = self._finite_float(row.get("best_observed_mz"))
-        # ``calculated_mz`` is a THEORETICAL mass. When the peptidoform carries
-        # an unparseable token (e.g. a name without a known mass), keep it NULL
-        # rather than falling back to a measured precursor m/z, which would
-        # silently corrupt the theoretical-mass semantics (bigbio/qpx#250).
-        calculated_mz = self._calculated_mz(peptidoform, charge)
-
-        mass_error_ppm = self._optional_float(row.get("best_ppm"))
-        rt = self._optional_float(row.get("best_rt"))
-
-        # Protein + decoy resolution (delegated to sub-method).
-        pg_accessions, anchor_protein, unique, is_decoy = self._resolve_proteins(row)
-
-        # Intensities (delegated to sub-method).
-        intensities = self._collect_intensities(row, channel_cols, channel_aliases)
-
-        # Scores (delegated to sub-method).
-        additional_scores = self._collect_feature_scores(row)
-
-        cv_params = self._feature_cv_params(row, experiment_type)
-
-        mz_values = (calculated_mz, observed_mz, mass_error_ppm, additional_scores)
-        rec = self._common_record_fields(identity, charge, is_decoy, mz_values, run_file_name)
-        rec.update(
+        batch = columns.batch
+        columns.distinct(
+            ("run_file_name", "id_run_file_name"),
+            ["file_name"],
+            lambda row: (self.strip_run_extension(row["file_name"]),) * 2,
+        )
+        cells = [tuple(cells) for cells in batch.column("protein_cells").to_pylist()]
+        proteins = [self._resolve_proteins(distinct) for distinct in dict.fromkeys(cells)]
+        protein_rows = value_codes(cells)
+        for position, field in enumerate(("pg_accessions", "anchor_protein", "unique", "is_decoy")):
+            columns[field] = taken([protein[position] for protein in proteins], protein_rows, columns.types[field])
+        experiment = [{"cv_name": "experiment_type", "cv_value": self._experiment_type}]
+        columns.distinct(
+            ("cv_params",),
+            ["psm_count"],
+            lambda row: ([*experiment, {"cv_name": "psm_count", "cv_value": str(int_or_zero(row["psm_count"]))}],),
+        )
+        columns["scan"] = scan_lists(batch, "best_scan", columns.types["scan"])
+        observed_mz = floats(batch, "best_observed_mz")
+        columns.add_floats(
             {
-                "cv_params": cv_params,
-                "scan": scan,
-                "rt": rt,
-                "ion_mobility": None,
-                "missed_cleavages": None,
-                "intensities": intensities or None,
-                "additional_intensities": None,
-                "pg_accessions": pg_accessions,
-                "anchor_protein": anchor_protein,
-                "unique": unique,
-                "pg_global_qvalue": None,
-                "ion_mobility_start": None,
-                "ion_mobility_stop": None,
-                "gg_accessions": None,
-                "gg_names": None,
-                "id_run_file_name": run_file_name,
-                "identification_type": "direct",
-                "rt_start": None,
-                "rt_stop": None,
+                "observed_mz": np.where(np.isnan(observed_mz), 0.0, observed_mz),
+                "mass_error_ppm": floats(batch, "best_ppm"),
+                "rt": floats(batch, "best_rt"),
             }
         )
-        return rec
+        columns["intensities"] = self._intensities(batch, columns.types["intensities"])
+        columns["additional_scores"] = self._scores(batch, columns.types["additional_scores"])
+        columns["identification_type"] = pa.repeat("direct", batch.num_rows)
+        return columns.table()
 
     # ------------------------------------------------------------------
-    # Sub-methods extracted from _transform_row to reduce CCN
+    # Sub-methods of _feature_table
     # ------------------------------------------------------------------
 
-    def _resolve_proteins(self, row: dict) -> tuple[list[dict] | None, str, bool, bool]:
-        """Parse protein cells, deduplicate, and resolve decoy status.
+    def _resolve_proteins(self, protein_cells: tuple) -> tuple[list[dict] | None, str, bool, bool]:
+        """Parse a feature's protein cells, best PSM first, deduplicate, and resolve decoy status.
 
         Returns (pg_accessions, anchor_protein, unique, is_decoy).
         """
         protein_records: list[dict] = []
         seen_accessions: set[str] = set()
         decoy_flags: list[bool] = []
-        protein_cells = row.get("protein_cells")
-        if protein_cells is not None:
-            for cell in protein_cells:
-                cell_records, cell_is_decoy = self.parse_protein_cell(cell)
-                decoy_flags.append(cell_is_decoy)
-                for rec in cell_records:
-                    if rec["accession"] not in seen_accessions:
-                        seen_accessions.add(rec["accession"])
-                        protein_records.append(rec)
+        for cell in protein_cells:
+            cell_records, cell_is_decoy = self.parse_protein_cell(cell)
+            decoy_flags.append(cell_is_decoy)
+            for rec in cell_records:
+                if rec["accession"] not in seen_accessions:
+                    seen_accessions.add(rec["accession"])
+                    protein_records.append(rec)
         is_decoy = bool(decoy_flags) and all(decoy_flags)
         if not is_decoy:
             # A decoy protein that holds the sequence of a target peptide is not a protein it comes from.
@@ -275,26 +239,23 @@ class CdapFeatureAdapter(CdapBaseAdapter):
         unique = len(protein_records) == 1
         return pg_accessions, anchor_protein, unique, is_decoy
 
-    def _collect_intensities(
-        self,
-        row: dict,
-        channel_cols: list[str],
-        channel_aliases: list[str],
-    ) -> list[dict]:
-        """Extract reporter-ion or LFQ intensities from the row.
+    def _intensities(self, batch: pa.RecordBatch, kind: pa.ListType) -> pa.Array:
+        """The reporter-ion intensities of each feature, or the precursor area of an LFQ study; null without either.
 
         A channel without signal is an identified, unquantified label: CDAP's 0
         is a sentinel, so it becomes a null entry.
         """
-        intensities: list[dict] = []
-        if channel_cols:
-            for col, alias in zip(channel_cols, channel_aliases):
-                val = self._optional_float(row.get(alias))
-                intensities.append({"label": CANONICAL_LABELS[col], "intensity": val if val else None})
-        elif "best_precursor_area" in row:
-            val = self._optional_float(row.get("best_precursor_area"))
-            intensities.append({"label": "LFQ", "intensity": val if val else None})
-        return intensities
+        if self._channel_cols:
+            names = [self._safe_channel_alias(column) for column in self._channel_cols]
+            labels = [CANONICAL_LABELS[column] for column in self._channel_cols]
+        elif "best_precursor_area" in batch.schema.names:
+            names, labels = ["best_precursor_area"], ["LFQ"]
+        else:
+            return pa.nulls(batch.num_rows, kind)
+        values = matrix([floats(batch, name) for name in names], batch.num_rows)
+        values[values == 0] = np.nan
+        listed = np.ones(values.shape, dtype=bool)
+        return entry_lists(kind, listed, {"label": np.array(labels, dtype=object), "intensity": values})
 
     _FEATURE_SCORE_DEFS: tuple[tuple[str, str, bool], ...] = (
         ("best_evalue", "msgf_specevalue", False),
@@ -304,9 +265,14 @@ class CdapFeatureAdapter(CdapBaseAdapter):
         ("best_pep_qvalue", "peptide_level_qvalue", False),
     )
 
-    def _collect_feature_scores(self, row: dict) -> list[dict]:
-        """Extract best-PSM scores for the feature record."""
-        return self._extract_scores_from_columns(row, self._FEATURE_SCORE_DEFS)
+    def _scores(self, batch: pa.RecordBatch, kind: pa.ListType) -> pa.Array:
+        """The scores of each feature's best PSM; the names found are noted."""
+        names = np.array([name for _, name, _ in self._FEATURE_SCORE_DEFS], dtype=object)
+        scores = matrix([floats(batch, column) for column, _, _ in self._FEATURE_SCORE_DEFS], batch.num_rows)
+        scored = ~np.isnan(scores)
+        self._discovered_scores.update(names[scored.any(axis=0)])
+        higher = np.array([higher for _, _, higher in self._FEATURE_SCORE_DEFS], dtype=bool)
+        return entry_lists(kind, scored, {"score_name": names, "score_value": scores, "higher_better": higher})
 
     def _typed_select_columns(self, actual_cols: set[str], channel_cols: list[str]) -> list[str]:
         """Build typed source expressions for aggregation."""
@@ -393,12 +359,3 @@ class CdapFeatureAdapter(CdapBaseAdapter):
             alias = self._safe_channel_alias(col)
             agg_cols.append(f"list_sum(list_sort(list({alias}))) AS {alias}")
         return agg_cols
-
-    def _feature_cv_params(self, row: dict, experiment_type: str) -> list[dict]:
-        """Build experiment and contributing PSM annotations."""
-        psm_count = self._int_or_zero(row.get("psm_count"))
-        cv_params = [
-            {"cv_name": "experiment_type", "cv_value": experiment_type},
-            {"cv_name": "psm_count", "cv_value": str(psm_count)},
-        ]
-        return cv_params

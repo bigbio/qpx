@@ -8,7 +8,8 @@ from qpx.converters.diann.feature_sql import _TYPED_SCORES as DIANN_TYPED
 from qpx.converters.diann.pg_adapter import _ADDITIONAL_SCORES as DIANN_PG_SCORES
 from qpx.converters.diann.pg_adapter import _CHANNEL_SCORES as DIANN_CHANNEL_SCORES
 from qpx.converters.fragpipe.pg_adapter import FragPipePgAdapter
-from qpx.converters.fragpipe.psm_adapter import FragPipePsmAdapter
+from qpx.converters.fragpipe.psm_adapter import _CV_PARAMS as FP_PSM_CV
+from qpx.converters.fragpipe.psm_adapter import _SCORES as FP_PSM_SCORES
 from qpx.converters.maxquant.psm_adapter import _CV_COLUMNS as MQ_PSM_CV
 from qpx.converters.maxquant.psm_adapter import _SCORE_NAMES as MQ_PSM_SCORES
 from qpx.converters.proteome_discoverer.reports import _SCORES as PD_SCORES
@@ -28,6 +29,7 @@ _PD_SCORES = [(name, higher) for _, name, higher in PD_SCORES]
     [
         ("diann", "feature", [(n, h) for _, n, h in DIANN_SCORES if n not in _TYPED], [n for _, n in DIANN_CV]),
         ("diann", "pg", [(n, DIANN_CHANNEL_SCORES[n]) for n in DIANN_PG_SCORES], ["quantification_method"]),
+        ("fragpipe", "psm", [(n, h) for _, n, h in FP_PSM_SCORES], [n for _, n in FP_PSM_CV]),
         ("maxquant", "psm", [(n, True) for n in MQ_PSM_SCORES], [c.lower() for c in MQ_PSM_CV]),
         ("proteome_discoverer", "psm", [*_PD_SCORES, ("parent_ion_fraction", True)], ["identifying_node", "psm_ambiguity"]),
         ("proteome_discoverer", "feature", _PD_SCORES, []),
@@ -57,13 +59,6 @@ def _annotations(scores: list[dict], cv: list[dict] | None) -> tuple[list, list]
     return [(score["score_name"], score["higher_better"]) for score in scores], [entry["cv_name"] for entry in cv or []]
 
 
-def _fragpipe_psm():
-    columns = ("Hyperscore", "Expectation", "Purity", "Glycan Score", "Glycan q-value", "Compensation Voltage")
-    row = {**dict.fromkeys(columns, 0.5), "Number of Missed Cleavages": 0, "Number of Enzymatic Termini": 2}
-    scores, _, cv = FragPipePsmAdapter._psm_annotations(row)
-    return _annotations(scores, cv)
-
-
 def _fragpipe_pg():
     row = {"Protein Length": 300, "Protein Existence": "1:Experimental evidence at protein level"}
     row.update({"Protein Probability": 0.99, "Top Peptide Probability": 0.98})
@@ -73,7 +68,7 @@ def _fragpipe_pg():
 
 @pytest.mark.parametrize(
     ("creator", "view", "annotate"),
-    [("fragpipe", "psm", _fragpipe_psm), ("fragpipe", "pg", _fragpipe_pg)],
+    [("fragpipe", "pg", _fragpipe_pg)],
 )
 def test_layout_matches_the_scores_written_row_by_row(creator, view, annotate):
     """Converters without a source mapping give every layout name, in order and with the layout's direction."""

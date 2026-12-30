@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import re
+from typing import Optional
+
+import numpy as np
+import pyarrow as pa
 
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.channel_labels import normalize_label
+from qpx.converters.columnar import additional_lists, entry_lists, floats, matrix, schema_table, single_entry_lists, taken
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.proteome_discoverer.reports import split_accessions
 from qpx.converters.utils import safe_float
@@ -38,12 +43,14 @@ def master_groups(proteins: pd.DataFrame) -> tuple[dict[str, list[str]], dict[st
             for group in split_accessions(ids):
                 members_by_group.setdefault(group, []).append(name)
     groups, genes = {}, {}
-    for _, row in masters.iterrows():
-        master = row[accession]
-        others = [name for group in split_accessions(row[group_ids]) for name in members_by_group[group]] if group_ids else []
+    absent = [None] * len(masters)
+    for master, ids, name in zip(
+        masters[accession], masters[group_ids] if group_ids else absent, masters[gene] if gene else absent
+    ):
+        others = [member for group in split_accessions(ids) for member in members_by_group[group]] if group_ids else []
         groups[master] = list(dict.fromkeys([master, *others]))
-        if gene and isinstance(row[gene], str):
-            genes[master] = row[gene]
+        if isinstance(name, str):
+            genes[master] = name
     return groups, genes
 
 
@@ -84,43 +91,67 @@ class ProteomeDiscovererPgAdapter(BaseConverter):
             raise ValueError(
                 f"No raw runs for Proteome Discoverer file group(s) {', '.join(unknown)}; pass the InputFiles export"
             )
-        masters = proteins[proteins["Master"] == "IsMasterProtein"].to_dict("records")
+        masters = proteins[proteins["Master"] == "IsMasterProtein"]
         with PgWriter(output_path, creator="proteome_discoverer", struct_tables="proteome_discoverer") as writer:
-            records = self._transform_rows_with_skip(
-                masters, lambda row: self._records(row, primary, additional), "Proteome Discoverer PG"
-            )
-            if records:
-                self._track_scores(records)
-                writer.write_batch(records)
+            table = self._pg_table(masters, writer.record_schema, primary, additional)
+            if table is not None:
+                writer.write_record_table(table)
 
-    def _records(self, row: dict, primary: dict, additional: dict) -> list[dict]:
-        common = self._common_fields(row)
-        if not primary:
+    def _pg_table(self, masters: pd.DataFrame, schema: pa.Schema, primary: dict, additional: dict) -> Optional[pa.Table]:
+        """The records of the master proteins on *schema*, in their order and, within one, in column order."""
+        sources = list(dict.fromkeys(column for column in self._resolved.values() if column in masters.columns))
+        names = list(dict.fromkeys([*sources, *primary, *(column for column, _ in additional.values())]))
+        batch = pa.RecordBatch.from_pandas(
+            masters[names], schema=pa.schema([(name, pa.string()) for name in names]), preserve_index=False
+        )
+        found = self._kept_rows(batch, [(sources, self._common_fields)], "Proteome Discoverer PG")
+        if found is None:
+            return None
+        batch, [(combinations, commons)] = found
+        types = {field.name: field.type for field in schema}
+        if primary:
+            parents, columns = self._quantities(batch, types, primary, additional)
+            if not parents.size:
+                return None
+        else:
             # An identification-only export: the group is known, its quantity is not.
+            parents = np.arange(batch.num_rows)
             runs = sorted(run for group in self._file_groups.values() for run in group)
-            return [
-                {
-                    **common,
-                    "grouped_runs": runs,
-                    "intensities": [{"label": "LFQ", "intensity": None}],
-                    "additional_intensities": None,
-                }
-            ]
-        records = []
-        for column, (_, file_group, channel) in primary.items():
-            value = safe_float(row.get(column))
-            if value is None or value <= 0:
-                continue
-            label = channel or "LFQ"
-            records.append(
-                {
-                    **common,
-                    "grouped_runs": self._file_groups[file_group],
-                    "intensities": [{"label": label, "intensity": value}],
-                    "additional_intensities": _additional_abundances(row, additional, file_group, channel, label),
-                }
-            )
-        return records
+            columns = {
+                "grouped_runs": pa.array([runs] * batch.num_rows, types["grouped_runs"]),
+                "intensities": single_entry_lists(
+                    types["intensities"], pa.repeat("LFQ", batch.num_rows), np.full(batch.num_rows, np.nan)
+                ),
+            }
+        rows = combinations[parents]
+        self._track_scores([commons[index] for index in np.unique(rows)])
+        columns |= {name: taken([common[name] for common in commons], rows, types[name]) for name in commons[0]}
+        return schema_table(columns, schema, len(parents))
+
+    def _quantities(self, batch: pa.RecordBatch, types: dict, primary: dict, additional: dict) -> tuple[np.ndarray, dict]:
+        """The master of each record, one per primary abundance above zero, and the record's quantity columns."""
+        specs = list(primary.values())
+        values = matrix([floats(batch, column) for column in primary], batch.num_rows)
+        parents, positions = np.nonzero(values > 0)
+        at = pa.array(positions)
+        labels = pa.array([channel or "LFQ" for _, _, channel in specs], pa.string()).take(at)
+        extra = [additional.get((file_group, channel)) for _, file_group, channel in specs]
+        reported = matrix(
+            [floats(batch, found[0]) if found else np.full(batch.num_rows, np.nan) for found in extra], batch.num_rows
+        )[parents, positions]
+        names = np.array([found[1] if found else None for found in extra], dtype=object)[positions]
+        entries = entry_lists(
+            types["additional_intensities"].value_type.field("intensities").type,
+            ~np.isnan(reported)[:, None],
+            {"intensity_name": names[:, None], "intensity_value": reported[:, None]},
+        )
+        return parents, {
+            "grouped_runs": pa.array([self._file_groups[file_group] for _, file_group, _ in specs], types["grouped_runs"]).take(
+                at
+            ),
+            "intensities": single_entry_lists(types["intensities"], labels, values[parents, positions]),
+            "additional_intensities": additional_lists(types["additional_intensities"], labels, entries),
+        }
 
     def _common_fields(self, row: dict) -> dict:
         r = self._resolved
@@ -157,17 +188,6 @@ class ProteomeDiscovererPgAdapter(BaseConverter):
             "cv_params": [{"cv_name": "sequence_length", "cv_value": str(length)}] if length is not None else None,
             "additional_scores": scores or None,
         }
-
-
-def _additional_abundances(row: dict, additional: dict, file_group: str, channel: str | None, label: str) -> list[dict] | None:
-    column_and_name = additional.get((file_group, channel))
-    if column_and_name is None:
-        return None
-    column, name = column_and_name
-    value = safe_float(row.get(column))
-    if value is None:
-        return None
-    return [{"label": label, "intensities": [{"intensity_name": name, "intensity_value": value}]}]
 
 
 def _count(row: dict, resolved: dict, field: str) -> int | None:

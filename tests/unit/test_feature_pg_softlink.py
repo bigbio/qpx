@@ -8,6 +8,9 @@ quantified behaviour can be asserted in isolation, without any converter.
 
 from __future__ import annotations
 
+import pyarrow.parquet as pq
+import pytest
+
 from qpx.dataset import Dataset
 from qpx.writers import FeatureWriter, PgWriter
 from tests.conftest import make_feature_record, make_pg_record
@@ -91,3 +94,25 @@ def test_softlink_identified_but_not_quantified_has_no_link(tmp_path):
     assert idonly_id not in linked_ids
     assert idonly_id in unlinked
     assert quantified_id not in unlinked
+
+
+@pytest.mark.parametrize("hashed", [True, False], ids=["group-hash", "membership"])
+def test_softlink_counts_a_repeated_member_once(tmp_path, hashed):
+    """A member written twice is one member: the group hash and the membership a link compares are those of a set."""
+    ds_dir = tmp_path / "repeated"
+    feature = _feature("PEPTIDEF", "run_01", ["L"], ["P2", "P1"], rt=100.0)
+    pg = make_pg_record(
+        pg_accessions=["P1", "P2", "P1"], run_file_name="run_01", intensities=[{"label": "L", "intensity": 100.0}]
+    )
+    _write(ds_dir, [feature], [pg])
+    if not hashed:
+        for path in ds_dir.glob("*.parquet"):
+            table = pq.read_table(path)
+            pq.write_table(table.drop_columns(["pg_group_id"]).replace_schema_metadata(table.schema.metadata), path)
+
+    with Dataset(ds_dir) as ds:
+        if hashed:
+            assert len(ds.sql("SELECT pg_group_id FROM feature UNION SELECT pg_group_id FROM pg").fetchall()) == 1
+        assert len(ds.link_feature_pg().fetchall()) == 1
+        assert ds.feature.join(ds.pg).count() == 1
+        assert ds.pg.by_group(["P2", "P1"]).count() == 1

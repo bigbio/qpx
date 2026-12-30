@@ -12,11 +12,26 @@ Key schema changes:
 from __future__ import annotations
 
 import logging
+from typing import Optional
+
+import numpy as np
+import pyarrow as pa
 
 from qpx.converters.base import BaseConverter, resolve_columns
 from qpx.converters.channel_labels import experiment_runs_from_sdrf, experiment_type_from_labels, read_sdrf_labels
+from qpx.converters.columnar import (
+    additional_lists,
+    by_distinct,
+    entry_lists,
+    floats,
+    matrix,
+    named_entries,
+    schema_table,
+    single_entry_lists,
+    taken,
+)
 from qpx.converters.fragpipe.constants import is_decoy_accession, protein_accessions
-from qpx.converters.fragpipe.isobaric import TMT_REPORT_INTENSITY, channel_intensities, require_channel_columns
+from qpx.converters.fragpipe.isobaric import TMT_REPORT_INTENSITY, require_channel_columns
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.utils import is_contaminant_accession, safe_float
 from qpx.core.files import run_file_stem
@@ -50,31 +65,29 @@ _EXPERIMENT_SUFFIXES = sorted(
 )
 
 
-def _experiment_quantities(row, experiment: str) -> tuple[float | None, list[dict]] | None:
-    """Primary intensity and additional quantities of one experiment; ``None`` without evidence in it.
+# The fields of a protein group that every experiment shares, in the order FragPipePgAdapter._common gives them.
+_COMMON_FIELDS = (
+    "pg_accessions",
+    "pg_names",
+    "gg_accessions",
+    "gg_names",
+    "anchor_protein",
+    "pg_qvalue",
+    "is_decoy",
+    "contaminant",
+    "peptides",
+    "sequence_coverage",
+    "molecular_weight",
+    "cv_params",
+    "additional_scores",
+)
 
-    ``<exp> Intensity`` is the primary quantity (``Total Intensity`` in older
-    reports, else MaxLFQ). A zero intensity is FragPipe's "not quantified" and is
-    left out; spectral counts are kept as counted, zeros included. A group with
-    spectral counts but no intensity in the experiment keeps a row with a null
-    intensity.
-    """
 
-    def value(suffix: str) -> float | None:
-        return safe_float(row.get(f"{experiment} {suffix}"))
-
-    def positive(suffix: str) -> float | None:
-        quantity = value(suffix)
-        return quantity if quantity is not None and quantity > 0 else None
-
-    primary = next(filter(None, map(positive, ("Intensity", "Total Intensity", "MaxLFQ Intensity"))), None)
-    quantities = [(name, positive(suffix)) for suffix, name in _ADDITIONAL_INTENSITIES]
-    counts = [(name, value(suffix)) for suffix, name in _SPECTRAL_COUNTS]
-    if primary is None and not any(count for _, count in counts):
-        return None
-    return primary, [
-        {"intensity_name": name, "intensity_value": quantity} for name, quantity in quantities + counts if quantity is not None
-    ]
+def _peptide_counts(kind: pa.StructType, unique: np.ndarray, total: np.ndarray) -> pa.Array:
+    """peptide_counts of unique and total peptide numbers, null where either is missing."""
+    known = ~np.isnan(unique) & ~np.isnan(total)
+    children = [pa.array(np.where(known, np.trunc(values), 0)).cast(field.type) for values, field in zip((unique, total), kind)]
+    return pa.StructArray.from_arrays(children, fields=list(kind), mask=pa.array(~known))
 
 
 def normalize_run_name(value: str) -> str:
@@ -271,12 +284,11 @@ class FragPipePgAdapter(BaseConverter):
         self.logger.info("Transforming FragPipe protein groups ...")
 
         with PgWriter(output_path, creator=creator, struct_tables="fragpipe") as writer:
+            schema = writer.record_schema
             for batch in self._query_batched("SELECT * FROM fragpipe_proteins", max(1, chunksize // len(experiment_cols))):
-                df = batch.to_pandas()
-                records = self._transform_batch(df, experiment_cols)
-                if records:
-                    self._track_scores(records)
-                    writer.write_batch(records)
+                table = self._pg_table(batch, schema, experiment_cols)
+                if table is not None:
+                    writer.write_record_table(table)
 
         self.logger.info(f"FragPipe PG conversion complete -> {output_path}")
 
@@ -329,100 +341,115 @@ class FragPipePgAdapter(BaseConverter):
     # Transform
     # ------------------------------------------------------------------
 
-    def _transform_batch(self, df: pd.DataFrame, experiments: list[str]) -> list[dict]:
-        return self._transform_rows_with_skip(
-            df.to_dict("records"), lambda row: self._transform_row(row, experiments), "FragPipe PG"
-        )
-
-    def _transform_row(self, row, experiments: list[str]) -> list[dict]:
-        """Transform a single combined_protein.tsv row.
-
-        Expands into one record per experiment (run).
-        """
-        records: list[dict] = []
-        common_fields = self._pg_common_fields(row)
+    def _pg_table(self, batch: pa.RecordBatch, schema: pa.Schema, experiments: list[str]) -> Optional[pa.Table]:
+        """The protein groups of *batch* on *schema*: one per row and experiment, or quantified channel of a one-plex report."""
+        r = self._resolved
+        names = [
+            r.get("pg_accessions", "Protein"),
+            "Indistinguishable Proteins",
+            r.get("gg_accessions", "Gene"),
+            r.get("pg_names", "Description"),
+            r.get("peptide_count_total", "Combined Total Peptides"),
+            r.get("sequence_coverage", "Percent Coverage"),
+            r.get("molecular_weight", "Protein Molecular Weight (Da)"),
+            *filter(None, [r.get("pg_qvalue")]),
+            "Protein Length",
+            "Length",
+            "Protein Existence",
+            "Protein Probability",
+            "Top Peptide Probability",
+        ]
+        found = self._kept_rows(batch, [(names, self._common)], "FragPipe PG")
+        if found is None:
+            return None
+        batch, [(groups, common)] = found
+        types = {field.name: field.type for field in schema}
         if self._channels:
-            return self._channel_records(row, common_fields, experiments[0])
+            rows, columns = self._channel_columns(batch, experiments[0], types)
+        else:
+            rows, columns = self._experiment_columns(batch, experiments, types)
+        if not rows.size:
+            return None
+        scores = _COMMON_FIELDS.index("additional_scores")
+        self._track_scores([{"additional_scores": common[group][scores]} for group in np.unique(groups[rows])])
+        for position, field in enumerate(_COMMON_FIELDS):
+            columns[field] = taken([value[position] for value in common], groups[rows], types[field])
+        return schema_table(columns, schema, len(rows))
 
-        # Expand per experiment
-        for experiment in experiments:
-            quantities = _experiment_quantities(row, experiment)
-            if quantities is None:
-                continue
-            primary_intensity, extra_vals = quantities
+    def _experiment_columns(self, batch: pa.RecordBatch, experiments: list[str], types: dict) -> tuple[np.ndarray, dict]:
+        """The (row, experiment) pairs with evidence, in row order, and their per-experiment fields.
 
-            # Intensities (new schema: {label, intensity})
-            label = "LFQ"
-            intensities = [{"label": label, "intensity": primary_intensity}]
+        ``<exp> Intensity`` is the primary quantity (``Total Intensity`` in older
+        reports, else MaxLFQ). A zero intensity is FragPipe's "not quantified" and is
+        left out; spectral counts are kept as counted, zeros included. A group with
+        spectral counts but no intensity in the experiment keeps a row with a null
+        intensity. FragPipe reports no feature counts.
+        """
 
-            # Additional intensities: MaxLFQ, unique intensities and spectral counts
-            additional_intensities = [{"label": label, "intensities": extra_vals}] if extra_vals else []
+        def values(suffix: str) -> np.ndarray:
+            return matrix([floats(batch, f"{experiment} {suffix}") for experiment in experiments], batch.num_rows)
 
-            # Per-experiment peptide counts; FragPipe reports no feature counts
-            unique_peptides = safe_float(row.get(f"{experiment} Unique Peptides"))
-            total_peptides = safe_float(row.get(f"{experiment} Total Peptides"))
-
-            rec = {
-                **common_fields,
-                # Expand the FragPipe experiment to its member run files (results
-                # mapping, else SDRF); the tool-reported per-experiment intensity
-                # is kept as-is (FragPipe already aggregated across the fractions).
-                "grouped_runs": self._experiment_runs[experiment],
-                "intensities": intensities,
-                "additional_intensities": additional_intensities or None,
-                "peptide_counts": (
-                    None
-                    if unique_peptides is None or total_peptides is None
-                    else {"unique_sequences": int(unique_peptides), "total_sequences": int(total_peptides)}
-                ),
-                "feature_counts": None,
-            }
-            records.append(rec)
-
-        return records
-
-    def _channel_records(self, row, common_fields: dict, plex: str) -> list[dict]:
-        """One record per quantified channel of a one-plex protein.tsv."""
-        unique_peptides, total_peptides = safe_float(row.get("Unique Peptides")), safe_float(row.get("Total Peptides"))
-        peptide_counts = (
-            None
-            if unique_peptides is None or total_peptides is None
-            else {"unique_sequences": int(unique_peptides), "total_sequences": int(total_peptides)}
+        primary = np.full((batch.num_rows, len(experiments)), np.nan)
+        for suffix in ("MaxLFQ Intensity", "Total Intensity", "Intensity"):
+            quantity = values(suffix)
+            primary = np.where(quantity > 0, quantity, primary)
+        extra = [values(suffix) for suffix, _ in _ADDITIONAL_INTENSITIES + _SPECTRAL_COUNTS]
+        counted = [~np.isnan(count) for count in extra[len(_ADDITIONAL_INTENSITIES) :]]
+        listed = [quantity > 0 for quantity in extra[: len(_ADDITIONAL_INTENSITIES)]] + counted
+        evidence = ~np.isnan(primary)
+        for count, known in zip(extra[len(_ADDITIONAL_INTENSITIES) :], counted):
+            evidence |= known & (count != 0)
+        rows, positions = np.nonzero(evidence)
+        label = pa.repeat("LFQ", len(rows))
+        inner = types["additional_intensities"].value_type.field("intensities").type
+        names = np.array([name for _, name in _ADDITIONAL_INTENSITIES + _SPECTRAL_COUNTS], dtype=object)
+        keep = np.column_stack([kept[rows, positions] for kept in listed])
+        entries = entry_lists(
+            inner,
+            keep,
+            {"intensity_name": names, "intensity_value": np.column_stack([value[rows, positions] for value in extra])},
         )
-        report = self._tmt_report.get(row.get("Protein ID"), {})
-        records = []
-        for entry in channel_intensities(row, self._channels) or []:
-            if entry["intensity"] is None:
-                continue
-            abundance = report.get(entry["label"])
-            records.append(
-                {
-                    **common_fields,
-                    "grouped_runs": self._experiment_runs[plex],
-                    "intensities": [entry],
-                    "additional_intensities": (
-                        None
-                        if abundance is None
-                        else [
-                            {
-                                "label": entry["label"],
-                                "intensities": [{"intensity_name": TMT_REPORT_INTENSITY, "intensity_value": abundance}],
-                            }
-                        ]
-                    ),
-                    "peptide_counts": peptide_counts,
-                    "feature_counts": None,
-                }
-            )
-        return records
+        runs = pa.array([self._experiment_runs[experiment] for experiment in experiments], types["grouped_runs"])
+        return rows, {
+            # The experiment stands for its member run files (results mapping, else SDRF);
+            # FragPipe already aggregated its intensity across the fractions.
+            "grouped_runs": runs.take(pa.array(positions)),
+            "intensities": single_entry_lists(types["intensities"], label, primary[rows, positions]),
+            "additional_intensities": additional_lists(types["additional_intensities"], label, entries),
+            "peptide_counts": _peptide_counts(
+                types["peptide_counts"], values("Unique Peptides")[rows, positions], values("Total Peptides")[rows, positions]
+            ),
+        }
+
+    def _channel_columns(self, batch: pa.RecordBatch, plex: str, types: dict) -> tuple[np.ndarray, dict]:
+        """The (row, channel) pairs of each quantified channel of a one-plex protein.tsv, in row order, and their fields.
+
+        FragPipe's zero is no quantity; the TMT-Integrator log2 abundance of the protein
+        and label, when known, is the additional intensity.
+        """
+        labels = list(self._channels.values())
+        values = matrix([floats(batch, column) for column in self._channels], batch.num_rows)
+        reports, report_values = by_distinct(batch, ["Protein ID"], lambda row: self._tmt_report.get(row.get("Protein ID"), {}))
+        abundance = np.array([[report.get(label, np.nan) for label in labels] for report in report_values])[reports]
+        rows, channels = np.nonzero(values > 0)
+        label = pa.array(labels).take(pa.array(channels))
+        reported = abundance[rows, channels]
+        entries = named_entries(types["additional_intensities"], TMT_REPORT_INTENSITY, reported, ~np.isnan(reported))
+        counts = _peptide_counts(types["peptide_counts"], floats(batch, "Unique Peptides"), floats(batch, "Total Peptides"))
+        return rows, {
+            "grouped_runs": pa.array([self._experiment_runs[plex]] * len(rows), types["grouped_runs"]),
+            "intensities": single_entry_lists(types["intensities"], label, values[rows, channels]),
+            "additional_intensities": additional_lists(types["additional_intensities"], label, entries),
+            "peptide_counts": counts.take(pa.array(rows)),
+        }
 
     def _pg_qvalue(self, row: dict) -> float | None:
         """The protein-group q-value column, when the report has one."""
         column = self._resolved.get("pg_qvalue")
         return safe_float(row.get(column)) if column else None
 
-    def _pg_common_fields(self, row: dict) -> dict:
-        """Build protein-group fields shared across experiments."""
+    def _common(self, row: dict) -> tuple:
+        """The _COMMON_FIELDS of a protein group, which every experiment shares."""
         r = self._resolved
         # Protein group identity
         protein_raw = row.get(r.get("pg_accessions", "Protein"))
@@ -433,46 +460,30 @@ class FragPipePgAdapter(BaseConverter):
 
         # Protein description/name
         description = row.get(r.get("pg_names", "Description"), "")
-        pg_names = None
-        if pd.notna(description) and description:
-            pg_names = [str(description)]
-
-        anchor_protein = pg_accessions[0] if pg_accessions else ""
-
-        # Is decoy: detected from a decoy prefix on any RAW accession
-        is_decoy = is_decoy_accession(protein_raw)
+        pg_names = [str(description)] if pd.notna(description) and description else None
 
         # Combined count, the same for every member of an indistinguishable group
         total_peptides = int(row.get(r.get("peptide_count_total", "Combined Total Peptides"), 0) or 0)
 
-        # Sequence coverage
-        seq_coverage = safe_float(row.get(r.get("sequence_coverage", "Percent Coverage")))
-
-        # Molecular weight
+        # Molecular weight, from Da to kDa
         mol_weight = safe_float(row.get(r.get("molecular_weight", "Protein Molecular Weight (Da)")))
-        if mol_weight is not None:
-            mol_weight = mol_weight / 1000.0  # Convert Da to kDa
-
-        pg_qvalue = self._pg_qvalue(row)
-
-        # Peptides per protein
-        peptides = [{"protein_name": acc, "peptide_count": total_peptides} for acc in pg_accessions]
-        return {
-            "pg_accessions": pg_accessions,
-            "pg_names": pg_names,
-            "gg_accessions": gg_accessions,
-            "gg_names": gg_accessions,
-            "gg_qvalue": None,
-            "anchor_protein": anchor_protein,
-            "global_qvalue": None,
-            "pg_qvalue": pg_qvalue,
-            "is_decoy": is_decoy,
-            "contaminant": is_contaminant_accession(protein_raw),
-            "peptides": peptides,
-            "sequence_coverage": seq_coverage,
-            "molecular_weight": mol_weight,
-            **self._pg_annotations(row),
-        }
+        annotations = self._pg_annotations(row)
+        return (
+            pg_accessions,
+            pg_names,
+            gg_accessions,
+            gg_accessions,
+            pg_accessions[0] if pg_accessions else "",
+            self._pg_qvalue(row),
+            # Is decoy: detected from a decoy prefix on any RAW accession
+            is_decoy_accession(protein_raw),
+            is_contaminant_accession(protein_raw),
+            [{"protein_name": acc, "peptide_count": total_peptides} for acc in pg_accessions],
+            safe_float(row.get(r.get("sequence_coverage", "Percent Coverage"))),
+            None if mol_weight is None else mol_weight / 1000.0,
+            annotations["cv_params"],
+            annotations["additional_scores"],
+        )
 
     @staticmethod
     def _pg_annotations(row: dict) -> dict:

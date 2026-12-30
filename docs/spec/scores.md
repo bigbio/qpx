@@ -62,7 +62,8 @@ The following score names are commonly used across QPX views. All names are `sna
 | `msgf_raw_score` | PSM | higher is better | Raw score from MS-GF+ |
 | `msgf_spec_evalue` | PSM | lower is better | Spectral E-value from MS-GF+ |
 | `sage_hyperscore` | PSM | higher is better | Hyperscore from Sage search engine |
-| `parent_ion_fraction` | PSM | higher is better | Fraction of the isolation window's signal from the target precursor, 0-1 (MaxQuant `PIF`, FragPipe `Purity`, CDAP `PrecursorPurity`); on a feature it is the column of that name |
+| `parent_ion_fraction` | PSM | higher is better | Fraction of the isolation window's signal from the target precursor, 0-1 (MaxQuant `PIF`, FragPipe `Purity`, CDAP `PrecursorPurity`, andes `precursor_purity`, Proteome Discoverer `Isolation Interference [%]` as 1 − value/100); on a feature it is the column of that name |
+| `reporter_interference` | Feature | lower is better | Share of the reporter ion signal that comes from peptides co-isolated with the target, 0-1, as the producer estimates it (andes `interference`). It is measured on the reporter ions of the quantifying scan, not on the precursor signal of the isolation window that `parent_ion_fraction` describes, and is not one minus that fraction |
 | `precursor_qvalue` | Feature | lower is better | Run-level precursor q-value (DIA-NN `Q.Value`, Spectronaut `EG.Qvalue`), written to the `precursor_qvalue` column; an exact duplicate is not kept in `additional_scores` |
 | `pg_qvalue` | Feature | lower is better | Run-level protein-group q-value, as emitted by the DIA-NN converter |
 | `pg_pep` | PG | lower is better | Protein-group posterior error probability (`PG.PEP`), as emitted by the DIA-NN converter |

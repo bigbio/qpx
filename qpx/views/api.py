@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 # The summary views count targets only, and count protein groups by membership:
 # an anchor protein can lead several groups.
-_FEATURE_GROUP_SQL = "list_sort(list_transform(f.pg_accessions, lambda x: x.accession))"
+_FEATURE_GROUP_SQL = "list_sort(list_distinct(list_transform(f.pg_accessions, lambda x: x.accession)))"
 
 _RUN_COUNTS_SQL = f"""
         SELECT f.run_file_name,
@@ -50,7 +50,7 @@ class ProteinView(BaseView):
         sql = pg_sample_ctes() + sql_build(
             """
         SELECT p.anchor_protein AS protein_accession,
-               array_to_string(list_sort(p.pg_accessions), ';') AS protein_group,
+               array_to_string(list_sort(list_distinct(p.pg_accessions)), ';') AS protein_group,
                us.sample_accession,
                p.label,
                p.intensity,
@@ -143,9 +143,8 @@ class ModificationView(BaseView):
         SELECT m.name AS modification_name,
                m.accession AS modification_accession,
                COUNT(*) AS n_psms,
-               COUNT(DISTINCT p.sequence) AS n_peptides
-        FROM psm p, UNNEST(p.modifications) AS _t(m)
-        WHERE p.modifications IS NOT NULL AND NOT p.is_decoy
+               COUNT(DISTINCT sequence) AS n_peptides
+        FROM (SELECT sequence, UNNEST(modifications) AS m FROM psm WHERE modifications IS NOT NULL AND NOT is_decoy)
         GROUP BY m.name, m.accession
         ORDER BY n_psms DESC
         """
@@ -255,7 +254,7 @@ class SampleSummaryView(BaseView):
         sql = (
             pg_sample_ctes()
             + """
-        SELECT rs.sample_accession, COUNT(DISTINCT list_sort(p.pg_accessions)) AS n_proteins
+        SELECT rs.sample_accession, COUNT(DISTINCT list_sort(list_distinct(p.pg_accessions))) AS n_proteins
         FROM pg p
         JOIN run_samples rs
           ON rs.run_file_name = p.grouped_runs[1]

@@ -454,7 +454,7 @@ class _DatasetValidationMixin:
             dangling_pg_ids = self._engine.execute(
                 """
                 SELECT DISTINCT referenced_pg_id
-                FROM feature f, UNNEST(f.pg_ids) AS _u(referenced_pg_id)
+                FROM (SELECT UNNEST(pg_ids) AS referenced_pg_id FROM feature)
                 WHERE referenced_pg_id IS NOT NULL
                   AND NOT EXISTS (SELECT 1 FROM pg p WHERE p.pg_id = referenced_pg_id)
                 ORDER BY referenced_pg_id

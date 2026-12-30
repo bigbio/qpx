@@ -65,6 +65,9 @@ _CALIBRATED_RT_COLUMN = "Calibrated retention time"
 _ANDES_IDENTIFICATION_TYPES = {"identified": "direct", "transfer_ms1": "transferred", "transfer_ms2": "transferred"}
 _ANDES_QUANT_PARAMS = ("quant_scan", "quant_ms_level")
 _ANDES_PURITY = "precursor_purity"
+# andes' score of the share of the reporter signal from co-isolated peptides, and its QPX name.
+_ANDES_INTERFERENCE = "interference"
+_REPORTER_INTERFERENCE = "reporter_interference"
 # The other --mbr columns of andes, which have no field of their own: the q-value of a transferred feature's
 # quantity and its standard error become scores, the ion whose isotope peak claims the feature's trace and
 # whether its apex coincides become cv parameters.
@@ -543,7 +546,8 @@ def _quantms_pg_row(row: dict) -> dict:
 def _andes_quant_fields(row: dict) -> dict:
     """The reporter scan and its MS level, which andes writes as cv_params, and its isolation purity score, in their fields.
 
-    A label-free feature has none of them.
+    Its interference score, the share of the reporter signal from co-isolated peptides, takes the QPX name
+    ``reporter_interference``. A label-free feature has none of them.
     """
     cv_params, scores = row.get("cv_params") or [], row.get("additional_scores") or []
     params = {entry["cv_name"]: entry["cv_value"] for entry in cv_params}
@@ -552,7 +556,12 @@ def _andes_quant_fields(row: dict) -> dict:
         "quant_ms_level": int(params["quant_ms_level"]) if "quant_ms_level" in params else None,
         "parent_ion_fraction": next((score["score_value"] for score in scores if score["score_name"] == _ANDES_PURITY), None),
         "cv_params": [entry for entry in cv_params if entry["cv_name"] not in _ANDES_QUANT_PARAMS] or None,
-        "additional_scores": [score for score in scores if score["score_name"] != _ANDES_PURITY] or None,
+        "additional_scores": [
+            {**score, "score_name": _REPORTER_INTERFERENCE} if score["score_name"] == _ANDES_INTERFERENCE else score
+            for score in scores
+            if score["score_name"] != _ANDES_PURITY
+        ]
+        or None,
     }
 
 

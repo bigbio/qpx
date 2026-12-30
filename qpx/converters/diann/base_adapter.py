@@ -58,10 +58,20 @@ _LIMIT_BYTES_PER_BATCH_ROW = 15_000
 
 
 def report_batch_rows(memory_limit: str | None) -> int:
-    """Report rows per batch: :data:`BATCH_ROWS`, or fewer under a *memory_limit* below 15GB."""
+    """Report rows per batch: :data:`BATCH_ROWS`, or fewer under a *memory_limit* below 15GB.
+
+    Fewer rows are rounded down to one of four steps per power of two. DuckDB's share of a
+    --max-memory follows the memory the process holds at the start, which differs a little
+    between runs; the steps keep such a difference from moving the batches of runs, and with
+    them the order of the feature rows, unless the share lies at a step.
+    """
     if memory_limit is None:
         return BATCH_ROWS
-    return min(BATCH_ROWS, memory_limit_bytes(memory_limit) // _LIMIT_BYTES_PER_BATCH_ROW)
+    rows = memory_limit_bytes(memory_limit) // _LIMIT_BYTES_PER_BATCH_ROW
+    if rows >= BATCH_ROWS:
+        return BATCH_ROWS
+    step = 1 << max(rows.bit_length() - 3, 0)
+    return rows - rows % step
 
 
 # Rows per row group of a report's temporary Parquet copy, DuckDB's own row group size.

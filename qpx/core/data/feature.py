@@ -23,7 +23,8 @@ def pg_softlink(feature: str, pg: str) -> str:
     The same members, the feature's run among the pg row's grouped_runs, and a label the feature carries.
     """
     return (
-        f"list_sort(list_transform({feature}.pg_accessions, lambda x: x.accession)) = list_sort({pg}.pg_accessions)"
+        f"list_sort(list_distinct(list_transform({feature}.pg_accessions, lambda x: x.accession)))"
+        f" = list_sort(list_distinct({pg}.pg_accessions))"
         f" AND list_contains({pg}.grouped_runs, {feature}.run_file_name)"
         f" AND len(list_filter({feature}.intensities, lambda i: i.label IS NOT DISTINCT FROM {pg}.label)) > 0"
     )
@@ -61,7 +62,9 @@ class Feature(BaseStructure):
     def by_group(self, accessions: list[str]) -> Feature:
         """Filter to the features of the protein group whose membership is exactly ``accessions``, in any order."""
         members = ", ".join(f"'{_escape_sql_string(accession)}'" for accession in accessions)
-        return self.filter(f"list_sort(list_transform(pg_accessions, lambda x: x.accession)) = list_sort([{members}])")
+        return self.filter(
+            f"list_sort(list_distinct(list_transform(pg_accessions, lambda x: x.accession))) = list_sort(list_distinct([{members}]))"
+        )
 
     def by_run(self, run_file_name: str) -> Feature:
         """Filter features by run file."""
@@ -77,11 +80,14 @@ class Feature(BaseStructure):
         Flatten intensities: one row per (peptide, label, intensity).
         Useful for downstream analysis and plotting.
         """
+        # UNNEST stays in the select list: a filter on a lateral UNNEST, as QueryResult.filter() adds, runs several times slower.
         stmt = sql_build(
             """SELECT sequence, peptidoform, charge, anchor_protein,
                run_file_name, i.label, i.intensity
-        FROM $src,
-             UNNEST(intensities) AS _t(i)""",
+        FROM (
+            SELECT sequence, peptidoform, charge, anchor_protein, run_file_name, UNNEST(intensities) AS i
+            FROM $src
+        )""",
             src=self._query.source,
         )
         return QueryResult(self._engine.connection, stmt)
@@ -90,7 +96,7 @@ class Feature(BaseStructure):
         """One row per feature with one intensity column per label; *labels* picks the columns, default all."""
         if labels is None:
             stmt = sql_build(
-                "SELECT DISTINCT i.label FROM $src, UNNEST(intensities) AS t(i) WHERE i.label IS NOT NULL ORDER BY 1",
+                "SELECT DISTINCT i.label FROM (SELECT UNNEST(intensities) AS i FROM $src) WHERE i.label IS NOT NULL ORDER BY 1",
                 src=self._query.source,
             )
             labels = [row[0] for row in self._engine.execute(stmt).fetchall()]
@@ -100,7 +106,7 @@ class Feature(BaseStructure):
         )
         stmt = sql_build(
             "SELECT feature_id, peptidoform, charge, anchor_protein, run_file_name$columns "
-            "FROM $src, UNNEST(intensities) AS t(i) "
+            "FROM (SELECT feature_id, peptidoform, charge, anchor_protein, run_file_name, UNNEST(intensities) AS i FROM $src) "
             "GROUP BY feature_id, peptidoform, charge, anchor_protein, run_file_name",
             src=self._query.source,
             columns=columns,

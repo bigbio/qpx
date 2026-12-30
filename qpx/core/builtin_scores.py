@@ -66,14 +66,22 @@ BUILTIN_SCORES: dict[str, dict] = {
         "description": "Sage hyperscore (higher is better)",
         "higher_better": True,
     },
-    # --- QPX-internal metrics ---
+    # --- Isolation and reporter measures ---
     "parent_ion_fraction": {
-        "ontology_name": "parent ion fraction",
-        "ontology_accession": None,
-        "ontology_source": None,
+        "ontology_name": "MSn-1 isolation window precursor purity",
+        "ontology_accession": "MS:1003167",
+        "ontology_source": "MS",
         "description": "Fraction of target peak intensity in isolation window (higher is better)",
         "higher_better": True,
     },
+    "reporter_interference": {
+        "ontology_name": "reporter interference",
+        "ontology_accession": None,
+        "ontology_source": None,
+        "description": "Share of the reporter ion signal from peptides co-isolated with the target, 0-1 (lower is better)",
+        "higher_better": False,
+    },
+    # --- QPX-internal metrics ---
     "consensus_support": {
         "ontology_name": "consensus support",
         "ontology_accession": None,

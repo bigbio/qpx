@@ -199,8 +199,9 @@ def _shared_struct_layouts(file_paths) -> dict[str, list[dict]]:
     return common or {}
 
 
-def _view_batches(file_paths):
-    """Tables of bounded size read from a view's Parquet files, in order, with struct lists read back as lists."""
+def _view_batches(file_paths, packed: dict[str, list[dict]]):
+    """Tables of bounded size read from a view's Parquet files, in order, with struct lists read back as lists
+    but for those of the *packed* layouts, which the writer writes as they are."""
     from qpx.core.engine import create_connection
     from qpx.core.struct_lists import restore_table
     from qpx.transforms.protein_properties import _rewrite_batch_rows
@@ -208,10 +209,20 @@ def _view_batches(file_paths):
     with create_connection() as con:
         for path in file_paths:
             parquet = pq.ParquetFile(path)
-            layouts = file_layouts(parquet.metadata.metadata)
+            layouts = {
+                column: layout for column, layout in file_layouts(parquet.metadata.metadata).items() if column not in packed
+            }
             for group in range(parquet.num_row_groups):
                 for batch in parquet.iter_batches(batch_size=_rewrite_batch_rows(parquet, group), row_groups=[group]):
                     yield restore_table(con, pa.Table.from_batches([batch]), layouts)
+
+
+def _aligned(writer, table: pa.Table, packed: dict[str, list[dict]]) -> pa.Table:
+    """*table* aligned to the schema of *writer*, keeping the struct lists of the *packed* layouts, which it writes as given."""
+    aligned = writer.align_table_to_schema(table.drop_columns(list(packed)))
+    for name in packed:
+        aligned = aligned.set_column(aligned.schema.get_field_index(name), name, table.column(name))
+    return aligned
 
 
 def _annotate_table(table: pa.Table, gene_map: dict[str, set[str]], names_type: pa.DataType) -> tuple[pa.Table, int]:
@@ -401,9 +412,9 @@ class GeneMappingTransform:
         ) as writer:
             writer.keep_footer(footer)
             names_type = writer.arrow_schema.field("gg_names").type
-            for table in _view_batches(file_paths):
+            for table in _view_batches(file_paths, struct_layouts):
                 table, mapped = _annotate_table(table, gene_map, names_type)
-                writer.write_table(writer.align_table_to_schema(table))
+                writer.write_table(_aligned(writer, table, struct_layouts))
                 n_mapped += mapped
                 n_rows += table.num_rows
             if not n_rows:

@@ -10,12 +10,15 @@ from __future__ import annotations
 
 from typing import Optional
 
+import numpy as np
+import pyarrow as pa
+
 from qpx.converters.base import resolve_columns
-from qpx.converters.cdap.base_adapter import CdapBaseAdapter
+from qpx.converters.cdap.base_adapter import CdapBaseAdapter, scan_lists
+from qpx.converters.columnar import by_distinct, entry_lists, floats, matrix
 from qpx.converters.mappings import get_field_mappings
 from qpx.converters.utils import safe_float
 from qpx.core.files import RUN_FILE_SUFFIX_PATTERN
-from qpx.core.lazy_pandas import pd
 from qpx.writers.psm import PsmWriter
 
 _PSM_MAP = get_field_mappings("cdap", "psm")
@@ -40,6 +43,9 @@ _SCORE_COLUMNS: tuple[tuple[str, str, bool], ...] = (
     ("Qvalue", "psm_level_qvalue", False),
     ("PepQvalue", "peptide_level_qvalue", False),
 )
+# The names of the additional scores, in their order on a PSM, and whether higher is better.
+_SCORE_NAMES = np.array([name for _, name, _ in _SCORE_COLUMNS] + ["parent_ion_fraction"], dtype=object)
+_HIGHER_BETTER = np.array([higher for _, _, higher in _SCORE_COLUMNS] + [True], dtype=bool)
 
 
 def _parent_ion_fraction(purity) -> float | None:
@@ -92,10 +98,14 @@ class CdapPsmAdapter(CdapBaseAdapter):
         # simple derived columns so the Python row loop does minimal work.
         sql = self._build_typed_sql(actual_cols)
 
-        # Step 4: stream batches and transform.
+        # Step 4: stream batches, each built column by column.
         self.logger.info("Transforming CDAP PSMs ...")
         with PsmWriter(output_path, creator=creator) as writer:
-            self._stream_transform_write(sql, writer, chunksize)
+            schema = writer.record_schema
+            for batch in self._query_batched(sql, chunksize):
+                table = self._psm_table(batch, schema)
+                if table is not None:
+                    writer.write_record_table(table)
 
         self.logger.info("CDAP PSM conversion complete -> %s", output_path)
 
@@ -135,69 +145,45 @@ class CdapPsmAdapter(CdapBaseAdapter):
     # Transformation
     # ------------------------------------------------------------------
 
-    def _transform_batch(self, df: pd.DataFrame) -> list[dict]:
-        """Vectorised per-row transformation of a DuckDB batch."""
-        return self._transform_batch_with_skip(df, self._transform_row, "PSM")
+    def _psm_table(self, batch: pa.RecordBatch, schema: pa.Schema) -> Optional[pa.Table]:
+        """The PSMs of one batch, built column by column on *schema*; None when no row has a peptide.
 
-    def _transform_row(self, row: dict) -> Optional[dict]:
-        """Convert a single ``.psm`` row into a QPX PSM record.
-
-        Column names match the aliases produced by :meth:`_build_typed_sql`.
-        Numeric fields are pre-cast to DOUBLE/INTEGER in SQL but may still be
-        NaN for unparseable values; use ``_finite_float`` / ``_optional_float``
-        / ``_int_or_zero`` helpers to normalise them safely.
+        Fields read from text columns are worked out once per distinct value of
+        those columns; the numbers are computed as arrays. Columns pre-cast to
+        DOUBLE in SQL may still hold NaN for unparseable values, which counts as
+        missing, as for a null.
         """
-        identity = self._parse_peptide_identity(row)
-        if identity is None:
+        columns = self._peptide_columns(batch, schema, "CDAP PSM")
+        if columns is None:
             return None
-        peptidoform = identity[1]
-        charge = self._int_or_zero(row.get("charge"))
-        run_file_name = row.get("run_file_name") or ""
-
-        scan_val = self._int_or_zero(row.get("scan_num"))
-        scan: list[int] = [scan_val] if scan_val else []
-
-        observed_mz = self._finite_float(row.get("observed_mz"))
-        # ``calculated_mz`` is a THEORETICAL mass. When the peptidoform carries
-        # an unparseable token (e.g. a name without a known mass), keep it NULL
-        # rather than falling back to a measured precursor m/z, which would
-        # silently corrupt the theoretical-mass semantics (bigbio/qpx#250).
-        calculated_mz = self._calculated_mz(peptidoform, charge)
-
-        mass_error_ppm = self._optional_float(row.get("mass_error_ppm"))
-        rt = self._optional_float(row.get("rt"))
-
-        protein_records, is_decoy = self.parse_protein_cell(row.get("protein_cell"))
-        protein_accessions = [rec["accession"] for rec in protein_records] or None
-
-        additional_scores = self._extract_scores(row)
-        purity = _parent_ion_fraction(row.get("PrecursorPurity"))
-        if purity is not None:
-            additional_scores.append({"score_name": "parent_ion_fraction", "score_value": purity, "higher_better": True})
-        cv_params = self._extract_cv_params(row)
-
-        rec = self._common_record_fields(
-            identity,
-            charge,
-            is_decoy,
-            (calculated_mz, observed_mz, mass_error_ppm, additional_scores),
-            run_file_name,
-        )
-        rec.update(
+        batch = columns.batch
+        columns.distinct(("run_file_name",), ["run_file_name"], lambda row: (row["run_file_name"] or "",))
+        columns.distinct(("protein_accessions", "is_decoy"), ["protein_cell"], _proteins)
+        cv_columns = [column for column in _CV_PARAM_COLUMNS if column in batch.schema.names]
+        columns.distinct(("cv_params",), cv_columns, lambda row: (self._extract_cv_params(row) or None,))
+        columns["scan"] = scan_lists(batch, "scan_num", columns.types["scan"])
+        observed_mz = floats(batch, "observed_mz")
+        columns.add_floats(
             {
-                "cv_params": cv_params or None,
-                "scan": scan,
-                "rt": rt,
-                "ion_mobility": None,
-                "missed_cleavages": None,
-                "protein_accessions": protein_accessions,
+                "observed_mz": np.where(np.isnan(observed_mz), 0.0, observed_mz),
+                "mass_error_ppm": floats(batch, "mass_error_ppm"),
+                "rt": floats(batch, "rt"),
             }
         )
-        return rec
+        columns["additional_scores"] = self._scores(batch, columns.types["additional_scores"])
+        return columns.table()
 
-    def _extract_scores(self, row: dict) -> list[dict]:
-        """Extract additional_scores from pre-cast DOUBLE columns."""
-        return self._extract_scores_from_columns(row, _SCORE_COLUMNS)
+    def _scores(self, batch: pa.RecordBatch, kind: pa.ListType) -> pa.Array:
+        """The MS-GF+ scores of a batch's PSMs and the fraction of their precursor; the names found are noted."""
+        if "PrecursorPurity" in batch.schema.names:
+            purities, values = by_distinct(batch, ["PrecursorPurity"], lambda row: _parent_ion_fraction(row["PrecursorPurity"]))
+            purity = np.array(values, dtype=np.float64)[purities]
+        else:
+            purity = np.full(batch.num_rows, np.nan)
+        scores = matrix([floats(batch, column) for column, _, _ in _SCORE_COLUMNS] + [purity], batch.num_rows)
+        scored = ~np.isnan(scores)
+        self._discovered_scores.update(_SCORE_NAMES[scored.any(axis=0)])
+        return entry_lists(kind, scored, {"score_name": _SCORE_NAMES, "score_value": scores, "higher_better": _HIGHER_BETTER})
 
     def _extract_cv_params(self, row: dict) -> list[dict]:
         """Extract CV params from string columns."""
@@ -207,3 +193,9 @@ class CdapPsmAdapter(CdapBaseAdapter):
             if value is not None and value != "" and str(value) != "nan":
                 params.append({"cv_name": cv_name, "cv_value": str(value)})
         return params
+
+
+def _proteins(row: dict) -> tuple[Optional[list[str]], bool]:
+    """The accessions of a ``Protein`` cell, None without any, and whether all of them are decoys."""
+    records, is_decoy = CdapBaseAdapter.parse_protein_cell(row["protein_cell"])
+    return [record["accession"] for record in records] or None, is_decoy

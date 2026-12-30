@@ -138,6 +138,52 @@ def entry_lists(kind: pa.ListType, keep: np.ndarray, fields: dict) -> pa.Array:
     return pa.ListArray.from_arrays(offsets, entries, type=kind, mask=pa.array(counts == 0))
 
 
+def single_entry_lists(kind: pa.ListType, label: pa.Array, intensity: np.ndarray) -> pa.Array:
+    """``[{label, intensity}]`` per row, the intensity null where NaN and any other field null."""
+    entry = kind.value_type
+    given = {"label": label.cast(entry.field("label").type), "intensity": float_array(intensity, entry.field("intensity").type)}
+    entries = pa.StructArray.from_arrays(
+        [given[field.name] if field.name in given else pa.nulls(len(intensity), field.type) for field in entry],
+        fields=list(entry),
+    )
+    return pa.ListArray.from_arrays(pa.array(np.arange(len(intensity) + 1), pa.int32()), entries, type=kind)
+
+
+def additional_lists(kind: pa.ListType, label: pa.Array, entries: pa.Array) -> pa.Array:
+    """``[{label, intensities}]`` per row with additional intensity *entries*, null where it has none."""
+    have = entries.is_valid().to_numpy(zero_copy_only=False)
+    outer = kind.value_type
+    structs = pa.StructArray.from_arrays(
+        [label.filter(pa.array(have)).cast(outer.field("label").type), entries.filter(pa.array(have))], fields=list(outer)
+    )
+    offsets = pa.array(np.concatenate([[0], np.cumsum(have)]), pa.int32())
+    return pa.ListArray.from_arrays(offsets, structs, type=kind, mask=pa.array(~have))
+
+
+def named_entries(kind: pa.ListType, name: str, values: np.ndarray, keep: np.ndarray) -> pa.Array:
+    """The additional intensity *name* of each row that *keep* marks, as a one-entry list; null for the others."""
+    entries = kind.value_type.field("intensities").type
+    return entry_lists(
+        entries, keep[:, None], {"intensity_name": np.array([name], dtype=object), "intensity_value": values[:, None]}
+    )
+
+
+def schema_table(columns: dict[str, pa.Array], schema: pa.Schema, num_rows: int) -> pa.Table:
+    """The *columns* on *schema*; a field without one is null.
+
+    A null struct still holds values in its fields, as one that is not nullable must.
+    """
+    arrays = []
+    for field in schema:
+        if field.name in columns:
+            arrays.append(columns[field.name])
+        elif pa.types.is_struct(field.type):
+            arrays.append(pa.array([None] * num_rows, field.type))
+        else:
+            arrays.append(pa.nulls(num_rows, field.type))
+    return pa.Table.from_arrays(arrays, schema=schema)
+
+
 class BatchColumns(dict):
     """The columns of a batch on *schema*, by field name, as the batch's text and number columns fill them."""
 
@@ -166,5 +212,4 @@ class BatchColumns(dict):
 
     def table(self) -> pa.Table:
         """The batch on the schema; a field without a column is null."""
-        arrays = [self[field.name] if field.name in self else pa.nulls(self.batch.num_rows, field.type) for field in self.schema]
-        return pa.Table.from_arrays(arrays, schema=self.schema)
+        return schema_table(self, self.schema, self.batch.num_rows)

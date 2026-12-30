@@ -133,7 +133,7 @@ def _row_group_ids(column: pa.ChunkedArray) -> pa.Array:
     for entry in column.to_pylist():
         members = _members(entry) if entry else ()
         if members and members not in ids:
-            ids[members] = derive_id([sorted(members)])
+            ids[members] = derive_id([sorted(set(members))])
         values.append(ids[members] if members else None)
     return pa.array(values, type=pa.int64())
 
@@ -158,7 +158,7 @@ def _distinct_group_ids(column: pa.ChunkedArray) -> pa.Array | None:
         )
         for key in encoded.dictionary.to_pylist():
             if key not in ids:
-                ids[key] = derive_id([sorted(key.split(_MEMBER_SEPARATOR))])
+                ids[key] = derive_id([sorted(set(key.split(_MEMBER_SEPARATOR)))])
         # A row without members has no id; its empty key is never looked up.
         distinct = np.array([ids[key] for key in encoded.dictionary.to_pylist()] + [0], dtype=np.int64)
         empty = lengths == 0
@@ -169,7 +169,7 @@ def _distinct_group_ids(column: pa.ChunkedArray) -> pa.Array | None:
 
 
 def fill_group_ids(table: pa.Table) -> pa.Table:
-    """Fill ``pg_group_id`` with the hash of the group's sorted membership; null without a membership."""
+    """Fill ``pg_group_id`` with the hash of the group's sorted members, each once; null without a membership."""
     index = table.schema.get_field_index("pg_group_id")
     if index < 0 or "pg_accessions" not in table.schema.names:
         return table
