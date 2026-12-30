@@ -155,7 +155,7 @@ Each entry in `pg_positions` contains:
 
 | Field | Description | Type | Required |
 |-------|-------------|------|----------|
-| `parent_ion_fraction` | Fraction of the isolation window's signal from the target precursor, 0-1. Isolation interference is one minus this. | float, null | Optional |
+| `parent_ion_fraction` | Fraction of the isolation window's signal from the target precursor, 0-1; one minus this is the share of other ions in the window. The share of the reporter signal from co-isolated peptides is the score [`reporter_interference`](scores.md#recommended-score-names). | float, null | Optional |
 | `quant_scan` | Scan the reporter intensities were read from, as the integer components `scan` uses. Differs from `scan` under SPS-MS3. | array[int32], null | Optional |
 | `quant_ms_level` | MS level of that scan, 2 or 3, when the producer records it | int32, null | Optional |
 

@@ -255,7 +255,7 @@ fields:
     optional: true
     minimum: 0
     maximum: 1
-    doc: "Fraction of the isolation window's signal from the target precursor (0-1); isolation interference is one minus this"
+    doc: "Fraction of the isolation window's signal from the target precursor (0-1); one minus this is the share of other ions in the window"
   quant_scan:
     type: "list<int32>"
     nullable: true

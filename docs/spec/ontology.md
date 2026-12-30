@@ -316,6 +316,7 @@ Score names used in `additional_scores` or the [typed q-value columns](scores.md
 | `comet_deltacn` | Comet:deltacn | `MS:1002253` | higher is better |
 | `comet_expect` | Comet:expectation value | `MS:1002257` | lower is better |
 | `msgf_spec_evalue` | MS-GF:SpecEValue | `MS:1002052` | lower is better |
+| `parent_ion_fraction` | MSn-1 isolation window precursor purity | `MS:1003167` | higher is better |
 | `sage_hyperscore` | Sage:hyperscore | --- | higher is better |
 | `diann_cscore` | --- | --- | higher is better |
 | `consensus_support` | --- | --- | higher is better |
@@ -343,7 +344,7 @@ Fields defined by QPX without standardized ontology terms.
 | `id_run_file_name` | Feature | Run file of the best PSM for the feature |
 | `protein_accessions` | PSM | Protein accessions (optional column) |
 | `charge_array` / `ion_type_array` / `ion_mobility_array` | PSM | Fragment ion annotation arrays |
-| `parent_ion_fraction` | Score | Fraction of target peak intensity in the isolation window |
+| `reporter_interference` | Score | Share of the reporter ion signal from peptides co-isolated with the target (lower is better) |
 | `glycan_score` | Score | Score of the glycan composition assignment (higher is better) |
 | `glycan_qvalue` | Score | Q-value of the glycan composition assignment (lower is better) |
 | `precursor_quantification_score` | Score | QuantUMS-derived quantification confidence: 1.0 / (1.0 + SD). In the `cv_params` of DIA-NN files from qpx 1.3.0 and earlier; qpx 1.4.0 writes it only as the score `diann_quantity_quality` |
